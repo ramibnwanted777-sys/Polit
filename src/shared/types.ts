@@ -132,6 +132,7 @@ export interface Message {
   senderType: 'customer' | 'ai' | 'human' | 'internal_note';
   text: string;
   deliveryStatus: 'pending' | 'sent' | 'delivered' | 'failed' | 'simulated';
+  deliveryError?: string;
   idempotencyKey?: string;
   providerUsed?: string;
   modelUsed?: string;
@@ -145,12 +146,14 @@ export interface Conversation {
   customerId: string;
   customerName: string;
   customerPhone?: string;
+  externalParticipantId?: string;
   channel: ChannelType;
   status: 'open' | 'pending_human' | 'resolved';
   priority: 'low' | 'normal' | 'high' | 'urgent';
   aiPaused: boolean;
   unreadCount: number;
   lastMessage: string;
+  lastError?: string;
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];
@@ -372,6 +375,9 @@ export interface ChannelIntegration {
   accountName: string;
   pageOrPhoneId?: string;
   webhookVerified: boolean;
+  tokenStatus?: 'valid' | 'expired' | 'permission_error' | 'error';
+  aiAutoReplyEnabled?: boolean;
+  connectedAt?: string;
   lastCheckedAt?: string;
   lastError?: string;
   updatedAt: string;
@@ -444,6 +450,7 @@ export type SuperAdminTab =
   | 'plans'
   | 'payment_requests'
   | 'ai_providers'
+  | 'meta_settings'
   | 'usage_limits'
   | 'system_health'
   | 'audit_logs'
@@ -581,6 +588,7 @@ export interface AdminAuditLog {
     | 'subscription'
     | 'payment_request'
     | 'ai_provider'
+    | 'meta_config'
     | 'system'
     | 'admin';
   targetId: string;
@@ -588,6 +596,30 @@ export interface AdminAuditLog {
   details: string;
   ipAddress?: string;
   timestamp: string;
+}
+
+export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
+
+export interface MetaPlatformConfigStatus {
+  appId: string;
+  appIdSource: MetaConfigFieldSource;
+  hasAppSecret: boolean;
+  maskedAppSecret?: string;
+  appSecretSource: MetaConfigFieldSource;
+  hasWebhookVerifyToken: boolean;
+  maskedWebhookVerifyToken?: string;
+  webhookVerifyTokenSource: MetaConfigFieldSource;
+  graphApiVersion: string;
+  graphApiVersionSource: MetaConfigFieldSource;
+  oauthRedirectUri: string;
+  webhookCallbackUrl: string;
+  configStatus: 'configured' | 'partial' | 'unconfigured' | 'error';
+  lastTestAt?: string;
+  lastTestOk?: boolean;
+  lastTestMessage?: string;
+  lastTestAppName?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface AdminDashboardStats {

@@ -28,10 +28,24 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSuperAdmin() {
+      return isVerified() && (
+        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com'] ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin' &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
     function isPlatformAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'ramibusnes@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com'] ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active'
+        )
       );
     }
 
@@ -76,6 +90,8 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.preferredLanguage in ['ar', 'fr', 'en'] &&
         (!('activeBusinessId' in data) || (data.activeBusinessId is string && data.activeBusinessId.size() <= 128)) &&
+        (!('status' in data) || data.status in ['active', 'suspended', 'deactivated']) &&
+        (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -97,6 +113,8 @@ service cloud.firestore {
         data.currency in ['DZD', 'EUR', 'USD', 'MAD', 'TND', 'SAR', 'AED'] &&
         data.onboardingCompleted is bool &&
         (!('onboardingStep' in data) || (data.onboardingStep is number && data.onboardingStep >= 1 && data.onboardingStep <= 13)) &&
+        (!('isSuspended' in data) || data.isSuspended is bool) &&
+        (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -293,25 +311,210 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAdminRole(data, adminUid) {
+      return data.uid is string && data.uid == adminUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.role in ['super_admin', 'platform_admin', 'billing_admin', 'support_admin'] &&
+        data.status in ['active', 'revoked'] &&
+        (!('grantedBy' in data) || (data.grantedBy is string && data.grantedBy.size() <= 254)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionPlan(data, planId) {
+      return data.id is string && data.id == planId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.tier in ['free', 'starter', 'pro', 'business', 'custom'] &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 600)) &&
+        data.priceMonthly is number && data.priceMonthly >= 0 &&
+        data.priceYearly is number && data.priceYearly >= 0 &&
+        data.currency in ['DZD', 'EUR', 'USD', 'MAD', 'TND', 'SAR', 'AED'] &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650 &&
+        data.messagesPerMonth is number && data.messagesPerMonth >= -1 &&
+        data.dailyUsageLimit is number && data.dailyUsageLimit >= -1 &&
+        (!('maxActiveConversations' in data) || (data.maxActiveConversations is number && data.maxActiveConversations >= -1)) &&
+        (!('allowedFeatures' in data) || (data.allowedFeatures is list && data.allowedFeatures.size() <= 10 && (data.allowedFeatures.size() == 0 || data.allowedFeatures[0] is string))) &&
+        (!('advancedAiAccess' in data) || data.advancedAiAccess is bool) &&
+        data.productLimit is number && data.productLimit >= -1 &&
+        data.teamMemberLimit is number && data.teamMemberLimit >= -1 &&
+        data.channelLimit is number && data.channelLimit >= 1 &&
+        data.enabled is bool &&
+        (!('isPopular' in data) || data.isPopular is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessSubscription(data, businessId) {
+      return data.id is string && data.id == businessId &&
+        data.businessId is string && data.businessId == businessId &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 140)) &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 254)) &&
+        data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128 &&
+        data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 120 &&
+        data.status in ['trialing', 'active', 'expired', 'suspended', 'cancelled'] &&
+        data.billingCycle in ['monthly', 'yearly'] &&
+        data.startDate is timestamp &&
+        data.expiresAt is timestamp &&
+        data.pricePaid is number && data.pricePaid >= 0 &&
+        data.currency in ['DZD', 'EUR', 'USD', 'MAD', 'TND', 'SAR', 'AED'] &&
+        data.autoRenew is bool &&
+        (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, requestId) {
+      return data.id is string && data.id == requestId &&
+        data.businessId is string && isValidId(data.businessId) &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140 &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254 &&
+        data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128 &&
+        data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 120 &&
+        data.billingCycle in ['monthly', 'yearly'] &&
+        data.amount is number && data.amount >= 0 &&
+        data.currency in ['DZD', 'EUR', 'USD', 'MAD', 'TND', 'SAR', 'AED'] &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CANCELLED'] &&
+        (!('proofData' in data) || (data.proofData is string && data.proofData.size() <= 150000)) &&
+        (!('proofFileName' in data) || (data.proofFileName is string && data.proofFileName.size() <= 200)) &&
+        (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 120)) &&
+        (!('customerNotes' in data) || (data.customerNotes is string && data.customerNotes.size() <= 1000)) &&
+        (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 1000)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 254)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        (!('activatedSubscriptionId' in data) || (data.activatedSubscriptionId is string && data.activatedSubscriptionId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformAuditLog(data, logId) {
+      return data.id is string && data.id == logId &&
+        data.adminUid is string && isValidId(data.adminUid) &&
+        data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 254 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.targetType in ['user', 'business', 'subscription', 'plan', 'payment_request', 'ai_provider', 'admin_role'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        (!('targetName' in data) || (data.targetName is string && data.targetName.size() <= 160)) &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
     // ── Health Check ────────────────────────────────────────────────────────
     match /test/connection {
       allow get: if true;
     }
 
+    // ── Platform Administration & Subscriptions ─────────────────────────────
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isUserOwner(adminUid) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow create: if isSuperAdmin() && isValidId(adminUid) &&
+        isValidAdminRole(incoming(), adminUid) &&
+        incoming().keys().hasAll(['uid', 'email', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(adminUid) &&
+        isValidAdminRole(incoming(), adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'grantedBy', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(adminUid);
+    }
+
+    match /subscriptionPlans/{planId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSuperAdmin() && isValidId(planId) &&
+        isValidSubscriptionPlan(incoming(), planId) &&
+        incoming().keys().hasAll(['id', 'name', 'tier', 'priceMonthly', 'priceYearly', 'currency', 'durationDays', 'messagesPerMonth', 'dailyUsageLimit', 'productLimit', 'teamMemberLimit', 'channelLimit', 'enabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'tier', 'description', 'priceMonthly', 'priceYearly', 'currency', 'durationDays', 'messagesPerMonth', 'dailyUsageLimit', 'maxActiveConversations', 'allowedFeatures', 'advancedAiAccess', 'productLimit', 'teamMemberLimit', 'channelLimit', 'enabled', 'isPopular', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(planId) &&
+        isValidSubscriptionPlan(incoming(), planId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tier', 'description', 'priceMonthly', 'priceYearly', 'currency', 'durationDays', 'messagesPerMonth', 'dailyUsageLimit', 'maxActiveConversations', 'allowedFeatures', 'advancedAiAccess', 'productLimit', 'teamMemberLimit', 'channelLimit', 'enabled', 'isPopular', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(planId);
+    }
+
+    match /businessSubscriptions/{businessId} {
+      allow get: if isValidId(businessId) && (isBusinessMember(businessId) || isPlatformAdmin());
+      allow list: if isVerified() && (isPlatformAdmin() || existing().ownerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(businessId) &&
+        isValidBusinessSubscription(incoming(), businessId) &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+        (
+          isPlatformAdmin() ||
+          (isBusinessOwner(businessId) && incoming().ownerId == request.auth.uid && incoming().planId == 'free' && incoming().status == 'trialing' && incoming().pricePaid == 0)
+        );
+      allow update: if isPlatformAdmin() && isValidId(businessId) &&
+        isValidBusinessSubscription(incoming(), businessId) &&
+        incoming().id == existing().id &&
+        incoming().businessId == existing().businessId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(businessId);
+    }
+
+    match /paymentRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isPlatformAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isVerified() && (isPlatformAdmin() || existing().ownerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(requestId) &&
+        isValidPaymentRequest(incoming(), requestId) &&
+        incoming().ownerId == request.auth.uid &&
+        isBusinessOwner(incoming().businessId) &&
+        incoming().status == 'PENDING' &&
+        incoming().keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'proofData', 'proofFileName', 'referenceNumber', 'customerNotes', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isPlatformAdmin() && isValidId(requestId) &&
+        isValidPaymentRequest(incoming(), requestId) &&
+        incoming().id == existing().id &&
+        incoming().businessId == existing().businessId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'reviewedBy', 'reviewedAt', 'activatedSubscriptionId', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow get, list: if isPlatformAdmin();
+      allow create: if isPlatformAdmin() && isValidId(logId) &&
+        isValidPlatformAuditLog(incoming(), logId) &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().keys().hasAll(['id', 'adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'targetName', 'details', 'createdAt']) &&
+        incoming().createdAt == request.time;
+    }
+
     // ── Users & Isolated PII ────────────────────────────────────────────────
     match /users/{userId} {
       allow get: if isValidId(userId) && (isUserOwner(userId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
       allow create: if isVerified() && isValidId(userId) && isUserOwner(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().keys().hasAll(['uid', 'displayName', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['uid', 'displayName', 'preferredLanguage', 'activeBusinessId', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(userId) && isUserOwner(userId) &&
+      allow update: if isVerified() && isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'activeBusinessId', 'updatedAt']);
+        (
+          (isUserOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'activeBusinessId', 'updatedAt'])) ||
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'suspendedReason', 'updatedAt']))
+        );
       allow delete: if isVerified() && isValidId(userId) && (isUserOwner(userId) || isPlatformAdmin());
 
       match /private/{docId} {
@@ -331,7 +534,7 @@ service cloud.firestore {
     // ── Multi-Tenant Businesses ─────────────────────────────────────────────
     match /businesses/{businessId} {
       allow get: if isValidId(businessId) && (isBusinessMember(businessId) || isPlatformAdmin());
-      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isPlatformAdmin());
       allow create: if isVerified() && isValidId(businessId) &&
         isValidBusiness(incoming(), businessId) &&
         incoming().ownerId == request.auth.uid &&
@@ -340,12 +543,14 @@ service cloud.firestore {
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(businessId) &&
         isValidBusiness(incoming(), businessId) &&
-        (isBusinessOwner(businessId) || isPlatformAdmin()) &&
         incoming().id == existing().id &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'updatedAt']);
+        (
+          (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'updatedAt'])) ||
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isSuspended', 'suspendedReason', 'updatedAt']))
+        );
       allow delete: if isVerified() && isValidId(businessId) && (isBusinessOwner(businessId) || isPlatformAdmin());
 
       match /members/{memberId} {
@@ -592,16 +797,15 @@ service cloud.firestore {
       }
 
       match /subscriptions/{subId} {
-        allow get: if isValidId(businessId) && isValidId(subId) && isBusinessMember(businessId);
+        allow get: if isValidId(businessId) && isValidId(subId) && (isBusinessMember(businessId) || isPlatformAdmin());
         allow create: if isVerified() && isValidId(businessId) && isValidId(subId) &&
           isValidSubscription(incoming(), businessId) &&
-          isBusinessOwner(businessId) &&
           incoming().keys().hasAll(['businessId', 'plan', 'status', 'updatedAt']) &&
           incoming().keys().hasOnly(['businessId', 'plan', 'status', 'updatedAt']) &&
-          incoming().updatedAt == request.time;
-        allow update: if isVerified() && isValidId(businessId) && isValidId(subId) &&
+          incoming().updatedAt == request.time &&
+          (isPlatformAdmin() || (isBusinessOwner(businessId) && incoming().plan == 'free_trial' && incoming().status == 'trialing'));
+        allow update: if isPlatformAdmin() && isValidId(businessId) && isValidId(subId) &&
           isValidSubscription(incoming(), businessId) &&
-          isBusinessOwner(businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'status', 'updatedAt']);

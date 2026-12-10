@@ -549,6 +549,114 @@ export function registerOrUpdateBusiness(business: {
   writeJsonFile(BUSINESSES_REGISTRY_FILE, all);
 }
 
+export function getRegisteredBusiness(businessId: string): RegisteredBusinessRecord | undefined {
+  const all = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
+  return all.find((b) => b.id === businessId);
+}
+
+function getFirebaseConfigForRest(): { projectId: string; databaseId: string } | null {
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (parsed.projectId && parsed.firestoreDatabaseId) {
+      return { projectId: parsed.projectId, databaseId: parsed.firestoreDatabaseId };
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export async function verifyStoreOwnership(params: {
+  businessId: string;
+  uid: string;
+  email?: string;
+  idToken?: string;
+}): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const { businessId, uid, email, idToken } = params;
+  if (!businessId || !uid) {
+    return { ok: false, status: 400, error: 'businessId and authenticated user are required.' };
+  }
+
+  const existing = getRegisteredBusiness(businessId);
+  if (existing) {
+    if (existing.ownerId === uid) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      status: 403,
+      error: 'Forbidden: You do not own this store account.',
+    };
+  }
+
+  // Fallback: verify directly against Firestore business document using caller's ID token
+  const fb = getFirebaseConfigForRest();
+  if (fb && idToken) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fb.projectId
+      )}/databases/${encodeURIComponent(fb.databaseId)}/documents/businesses/${encodeURIComponent(
+        businessId
+      )}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${idToken}` },
+          signal: controller.signal,
+        });
+        if (resp.ok) {
+          const docData = (await resp.json()) as {
+            fields?: {
+              ownerId?: { stringValue?: string };
+              name?: { stringValue?: string };
+              category?: { stringValue?: string };
+              description?: { stringValue?: string };
+              language?: { stringValue?: string };
+              currency?: { stringValue?: string };
+            };
+          };
+          const ownerId = docData.fields?.ownerId?.stringValue || '';
+          if (ownerId && ownerId === uid) {
+            registerOrUpdateBusiness({
+              id: businessId,
+              ownerId: uid,
+              ownerEmail: email,
+              name: docData.fields?.name?.stringValue || `Store #${businessId.slice(0, 8)}`,
+              category: docData.fields?.category?.stringValue || 'General Store',
+              description: docData.fields?.description?.stringValue || '',
+              language: docData.fields?.language?.stringValue || 'ar',
+              currency: (docData.fields?.currency?.stringValue as Currency) || 'DZD',
+            });
+            return { ok: true };
+          }
+          if (ownerId && ownerId !== uid) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Forbidden: You do not own this store account.',
+            };
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Fall through cleanly
+    }
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: 'Forbidden: Store ownership could not be verified for this account.',
+  };
+}
+
 export function setBusinessSuspension(params: {
   businessId: string;
   suspended: boolean;
@@ -860,7 +968,7 @@ export function recordAuditLog(log: {
   adminEmail: string;
   adminUid: string;
   action: string;
-  targetType: 'user' | 'business' | 'plan' | 'subscription' | 'payment_request' | 'ai_provider' | 'system' | 'admin';
+  targetType: 'user' | 'business' | 'plan' | 'subscription' | 'payment_request' | 'ai_provider' | 'meta_config' | 'system' | 'admin';
   targetId: string;
   targetName?: string;
   details: string;

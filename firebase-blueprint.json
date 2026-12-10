@@ -9,6 +9,8 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "preferredLanguage": { "type": "string", "enum": ["ar", "fr", "en"] },
         "activeBusinessId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "suspended", "deactivated"] },
+        "suspendedReason": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -40,6 +42,8 @@
         "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
         "onboardingCompleted": { "type": "boolean" },
         "onboardingStep": { "type": "number" },
+        "isSuspended": { "type": "boolean" },
+        "suspendedReason": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -345,6 +349,121 @@
         "videoUrl": { "type": "string", "maxLength": 500 }
       },
       "required": ["id", "category", "title"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Platform administrator authorization record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["super_admin", "platform_admin", "billing_admin", "support_admin"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "grantedBy": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Configurable SaaS subscription plan with AI and store quotas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tier": { "type": "string", "enum": ["free", "starter", "pro", "business", "custom"] },
+        "description": { "type": "string", "maxLength": 600 },
+        "priceMonthly": { "type": "number" },
+        "priceYearly": { "type": "number" },
+        "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
+        "durationDays": { "type": "number" },
+        "messagesPerMonth": { "type": "number" },
+        "dailyUsageLimit": { "type": "number" },
+        "maxActiveConversations": { "type": "number" },
+        "allowedFeatures": { "type": "array" },
+        "advancedAiAccess": { "type": "boolean" },
+        "productLimit": { "type": "number" },
+        "teamMemberLimit": { "type": "number" },
+        "channelLimit": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "isPopular": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "tier", "priceMonthly", "priceYearly", "currency", "durationDays", "messagesPerMonth", "dailyUsageLimit", "productLimit", "teamMemberLimit", "channelLimit", "enabled", "createdAt", "updatedAt"]
+    },
+    "BusinessSubscription": {
+      "title": "BusinessSubscription",
+      "description": "Authoritative subscription status and period for a business",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 254 },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["trialing", "active", "expired", "suspended", "cancelled"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "startDate": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "pricePaid": { "type": "number" },
+        "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
+        "autoRenew": { "type": "boolean" },
+        "suspendedReason": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "planId", "planName", "status", "billingCycle", "startDate", "expiresAt", "pricePaid", "currency", "autoRenew", "createdAt", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "Manual subscription payment request submitted by store owner for Super Admin review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 254 },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 120 },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED"] },
+        "proofData": { "type": "string", "maxLength": 150000 },
+        "proofFileName": { "type": "string", "maxLength": 200 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "customerNotes": { "type": "string", "maxLength": 1000 },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 254 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "activatedSubscriptionId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "businessName", "ownerId", "ownerEmail", "planId", "planName", "billingCycle", "amount", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformAuditLog": {
+      "title": "PlatformAuditLog",
+      "description": "Immutable Super Admin action audit log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["user", "business", "subscription", "plan", "payment_request", "ai_provider", "admin_role"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "adminUid", "adminEmail", "action", "targetType", "targetId", "details", "createdAt"]
     }
   },
   "firestore": {
@@ -435,6 +554,26 @@
     "/videoLessons/{lessonId}": {
       "schema": { "$ref": "#/entities/VideoLesson" },
       "description": "Shared Academy video lesson definitions"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Platform admin role assignments controlled strictly by Super Admin"
+    },
+    "/subscriptionPlans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Platform subscription plans and AI/resource limits"
+    },
+    "/businessSubscriptions/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessSubscription" },
+      "description": "Authoritative subscription records per business"
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Manual payment proof requests for subscription activation"
+    },
+    "/platformAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PlatformAuditLog" },
+      "description": "Immutable Super Admin audit trail"
     }
   }
 }

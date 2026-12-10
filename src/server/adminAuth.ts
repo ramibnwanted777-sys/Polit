@@ -6,14 +6,19 @@ import { getAllAdminRoles } from './superAdminSystem';
 const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
 
 let cachedFirebaseWebApiKey: string | null = null;
+let cachedConfigMtimeMs = 0;
 
 function getFirebaseWebApiKey(): string {
-  if (cachedFirebaseWebApiKey) return cachedFirebaseWebApiKey;
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const stat = fs.statSync(configPath);
+    if (cachedFirebaseWebApiKey && stat.mtimeMs === cachedConfigMtimeMs) {
+      return cachedFirebaseWebApiKey;
+    }
     const raw = fs.readFileSync(configPath, 'utf8');
     const parsed = JSON.parse(raw) as { apiKey?: string };
     cachedFirebaseWebApiKey = parsed.apiKey || '';
+    cachedConfigMtimeMs = stat.mtimeMs;
     return cachedFirebaseWebApiKey;
   } catch {
     return '';
@@ -58,6 +63,12 @@ export function getAuthorizedAdminEmails(): Set<string> {
   return result;
 }
 
+export interface AuthenticatedUserContext {
+  uid: string;
+  email: string;
+  idToken: string;
+}
+
 export interface VerifiedAdminContext {
   uid: string;
   email: string;
@@ -66,20 +77,20 @@ export interface VerifiedAdminContext {
 }
 
 /**
- * Verifies a Firebase Auth ID token server-side via Google Identity Toolkit lookup
- * and checks whether the verified account email is in the authorized platform admin list.
+ * Verifies any signed-in Firebase Auth user's Bearer ID token server-side
+ * via Google Identity Toolkit lookup.
  */
-export async function verifyAdminBearerToken(
+export async function verifyFirebaseIdToken(
   authHeader?: string
 ): Promise<
-  | { ok: true; admin: VerifiedAdminContext }
+  | { ok: true; user: AuthenticatedUserContext }
   | { ok: false; status: number; error: string }
 > {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return {
       ok: false,
       status: 401,
-      error: 'Authentication required. Sign in with an authorized administrator account.',
+      error: 'Authentication required. Please sign in to manage store integrations.',
     };
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
@@ -126,42 +137,80 @@ export async function verifyAdminBearerToken(
     const uid = user?.localId || '';
 
     if (!uid || !email) {
-      return { ok: false, status: 401, error: 'Verified account email not found.' };
+      return { ok: false, status: 401, error: 'Verified account identity not found.' };
     }
 
-    const admins = getAuthorizedAdminEmails();
-    if (!admins.has(email)) {
-      return {
-        ok: false,
-        status: 403,
-        error: 'Forbidden: Only authorized platform administrators can access Super Admin Control Panel.',
-      };
-    }
-
-    // Determine admin role
-    const adminRoles = getAllAdminRoles();
-    const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
-    const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
-    const isSuperAdmin =
-      roleRecord?.role === 'super_admin' ||
-      email === superAdminEnv ||
-      email === 'ramimc679@gmail.com' ||
-      email === 'ramibusnes@gmail.com';
-
-    const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
-
-    return {
-      ok: true,
-      admin: {
-        uid,
-        email,
-        role,
-        isSuperAdmin,
-      },
-    };
+    return { ok: true, user: { uid, email, idToken } };
   } catch {
-    return { ok: false, status: 503, error: 'Unable to verify administrator identity right now.' };
+    return { ok: false, status: 503, error: 'Unable to verify user identity right now.' };
   }
+}
+
+export async function requireAuthenticatedUser(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  const result = await verifyFirebaseIdToken(req.header('authorization'));
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
+  }
+  (req as Request & { authUser?: AuthenticatedUserContext }).authUser = result.user;
+  return next();
+}
+
+/**
+ * Verifies a Firebase Auth ID token server-side via Google Identity Toolkit lookup
+ * and checks whether the verified account email is in the authorized platform admin list.
+ */
+export async function verifyAdminBearerToken(
+  authHeader?: string
+): Promise<
+  | { ok: true; admin: VerifiedAdminContext }
+  | { ok: false; status: number; error: string }
+> {
+  const userCheck = await verifyFirebaseIdToken(authHeader);
+  if (!userCheck.ok) {
+    return {
+      ok: false,
+      status: userCheck.status,
+      error:
+        userCheck.status === 401 && !authHeader
+          ? 'Authentication required. Sign in with an authorized administrator account.'
+          : userCheck.error,
+    };
+  }
+
+  const { uid, email } = userCheck.user;
+  const admins = getAuthorizedAdminEmails();
+  if (!admins.has(email)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Forbidden: Only authorized platform administrators can access Super Admin Control Panel.',
+    };
+  }
+
+  const adminRoles = getAllAdminRoles();
+  const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
+  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+  const isSuperAdmin =
+    roleRecord?.role === 'super_admin' ||
+    email === superAdminEnv ||
+    email === 'ramimc679@gmail.com' ||
+    email === 'ramibusnes@gmail.com';
+
+  const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
+
+  return {
+    ok: true,
+    admin: {
+      uid,
+      email,
+      role,
+      isSuperAdmin,
+    },
+  };
 }
 
 export async function requirePlatformAdmin(

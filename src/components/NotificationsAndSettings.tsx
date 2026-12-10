@@ -29,6 +29,14 @@ import type {
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
 import { AiProvidersPage } from './AiProvidersPage';
+import {
+  auth,
+  createPaymentRequestInFirestore,
+  getDefaultSubscriptionPlans,
+  loadBusinessPaymentRequestsFromFirestore,
+  loadBusinessSubscriptionFromFirestore,
+  loadSubscriptionPlansFromFirestore,
+} from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface NotificationsPageProps {
@@ -222,7 +230,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Live Subscription & Payment Request States
-  const [livePlans, setLivePlans] = useState<SubscriptionPlan[]>([]);
+  const [livePlans, setLivePlans] = useState<SubscriptionPlan[]>(() => getDefaultSubscriptionPlans());
   const [liveSub, setLiveSub] = useState<BusinessSubscriptionRecord | null>(null);
   const [daysRemaining, setDaysRemaining] = useState<number | null>(null);
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
@@ -236,49 +244,117 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [submittingPayment, setSubmittingPayment] = useState(false);
 
   useEffect(() => {
-    if (sectionTab === 'billing') {
-      void (async () => {
+    if (sectionTab !== 'billing') return;
+    void (async () => {
+      const currentUser = auth.currentUser;
+      if (currentUser && !workspace.business.isDemo) {
         try {
-          const [plansRes, subRes, reqsRes] = await Promise.all([
-            fetch('/api/plans'),
-            fetch(`/api/subscriptions/${workspace.business.id}`),
-            fetch(`/api/payment-requests/${workspace.business.id}`),
+          const [plansList, subState, reqsList] = await Promise.all([
+            loadSubscriptionPlansFromFirestore(true),
+            loadBusinessSubscriptionFromFirestore(workspace.business.id, {
+              ownerId: workspace.business.ownerId,
+              businessName: workspace.business.name,
+              ownerEmail: currentUser.email || workspace.subscription.billingEmail,
+            }),
+            loadBusinessPaymentRequestsFromFirestore(currentUser.uid, workspace.business.id),
           ]);
-          if (plansRes.ok) {
-            const data = await plansRes.json();
-            if (data.plans) setLivePlans(data.plans);
+          setLivePlans(plansList.length > 0 ? plansList : getDefaultSubscriptionPlans());
+          if (subState.subscription) {
+            setLiveSub(subState.subscription);
+            setDaysRemaining(subState.daysRemaining);
           }
-          if (subRes.ok) {
-            const data = await subRes.json();
-            if (data.subscription) {
-              setLiveSub(data.subscription);
-              setDaysRemaining(data.daysRemaining);
-            }
-          }
-          if (reqsRes.ok) {
-            const data = await reqsRes.json();
-            if (data.requests) setPaymentRequests(data.requests);
-          }
+          setPaymentRequests(reqsList);
+          return;
         } catch {
-          // Fallback to static
+          // Fall back gracefully to server/defaults below
         }
-      })();
-    }
-  }, [sectionTab, workspace.business.id]);
+      }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+      try {
+        const [plansRes, subRes, reqsRes] = await Promise.all([
+          fetch('/api/plans'),
+          fetch(`/api/subscriptions/${workspace.business.id}`),
+          fetch(`/api/payment-requests/${workspace.business.id}`),
+        ]);
+        if (plansRes.ok) {
+          const data = await plansRes.json();
+          if (data.plans) setLivePlans(data.plans);
+        }
+        if (subRes.ok) {
+          const data = await subRes.json();
+          if (data.subscription) {
+            setLiveSub(data.subscription);
+            setDaysRemaining(data.daysRemaining);
+          }
+        }
+        if (reqsRes.ok) {
+          const data = await reqsRes.json();
+          if (data.requests) setPaymentRequests(data.requests);
+        }
+      } catch {
+        setLivePlans(getDefaultSubscriptionPlans());
+      }
+    })();
+  }, [sectionTab, workspace.business.id, workspace.business.isDemo, workspace.business.name, workspace.business.ownerId, workspace.subscription.billingEmail]);
+
+  const compressImageDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!file.type.startsWith('image/')) {
+          resolve(dataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(dataUrl);
+        img.onload = () => {
+          const maxDim = 960;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let out = canvas.toDataURL('image/jpeg', 0.72);
+          if (out.length > 140000) {
+            out = canvas.toDataURL('image/jpeg', 0.45);
+          }
+          resolve(out);
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       onToast(language === 'ar' ? 'حجم الملف يجب ألا يتجاوز 5 ميغابايت.' : 'File size must be under 5MB.', 'error');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPaymentProofData(reader.result as string);
+    try {
+      const processed = await compressImageDataUrl(file);
+      if (processed.length > 148000) {
+        onToast(
+          language === 'ar'
+            ? 'حجم الملف بعد الضغط ما زال كبيراً. يرجى اختيار صورة أصغر للإيصال.'
+            : 'Receipt file is too large for cloud storage. Please upload a smaller image.',
+          'error'
+        );
+        return;
+      }
+      setPaymentProofData(processed);
       setPaymentProofFileName(file.name);
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      onToast(language === 'ar' ? 'تعذر قراءة ملف الإيصال.' : 'Unable to read receipt file.', 'error');
+    }
   };
 
   const handleSubmitPaymentRequest = async (e: React.FormEvent) => {
@@ -286,27 +362,69 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (!selectedPlanForPayment) return;
     setSubmittingPayment(true);
     try {
-      const res = await fetch('/api/payment-requests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const currentUser = auth.currentUser;
+      if (currentUser && !workspace.business.isDemo) {
+        const created = await createPaymentRequestInFirestore({
           businessId: workspace.business.id,
           businessName: workspace.business.name,
-          ownerId: workspace.business.ownerId,
-          ownerEmail: workspace.subscription.billingEmail || '',
-          planId: selectedPlanForPayment.id,
+          ownerId: currentUser.uid,
+          ownerEmail: currentUser.email || workspace.subscription.billingEmail || '',
+          plan: selectedPlanForPayment,
           billingCycle: paymentCycle,
           proofData: paymentProofData,
           proofFileName: paymentProofFileName,
           referenceNumber: paymentRefNumber.trim(),
           customerNotes: paymentNotes.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        onToast(data.error || 'Failed to submit payment request.', 'error');
-        return;
+        });
+
+        // Fire-and-forget sync to local server vault
+        void fetch('/api/payment-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: workspace.business.id,
+            businessName: workspace.business.name,
+            ownerId: currentUser.uid,
+            ownerEmail: currentUser.email || workspace.subscription.billingEmail || '',
+            planId: selectedPlanForPayment.id,
+            billingCycle: paymentCycle,
+            proofData: paymentProofData,
+            proofFileName: paymentProofFileName,
+            referenceNumber: paymentRefNumber.trim(),
+            customerNotes: paymentNotes.trim(),
+          }),
+        }).catch(() => {});
+
+        setPaymentRequests((prev) => [created, ...prev]);
+      } else {
+        const res = await fetch('/api/payment-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: workspace.business.id,
+            businessName: workspace.business.name,
+            ownerId: workspace.business.ownerId,
+            ownerEmail: workspace.subscription.billingEmail || 'demo@orderpilot.local',
+            planId: selectedPlanForPayment.id,
+            billingCycle: paymentCycle,
+            proofData: paymentProofData,
+            proofFileName: paymentProofFileName,
+            referenceNumber: paymentRefNumber.trim(),
+            customerNotes: paymentNotes.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          onToast(data.error || 'Failed to submit payment request.', 'error');
+          return;
+        }
+        const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`);
+        if (reqsRes.ok) {
+          const d = await reqsRes.json();
+          setPaymentRequests(d.requests || []);
+        }
       }
+
       onToast(
         language === 'ar'
           ? 'تم إرسال طلب الدفع بنجاح! سيقوم المشرف بمراجعته وتفعيل اشتراكك قريباً.'
@@ -318,14 +436,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setPaymentNotes('');
       setPaymentProofData(undefined);
       setPaymentProofFileName(undefined);
-      // Refresh requests
-      const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`);
-      if (reqsRes.ok) {
-        const d = await reqsRes.json();
-        setPaymentRequests(d.requests || []);
-      }
     } catch {
-      onToast('Connection error submitting payment request.', 'error');
+      onToast(
+        language === 'ar'
+          ? 'تعذر إرسال طلب الدفع. تأكد من اتصالك بالإنترنت.'
+          : 'Connection error submitting payment request.',
+        'error'
+      );
     } finally {
       setSubmittingPayment(false);
     }

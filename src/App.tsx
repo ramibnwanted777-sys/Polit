@@ -34,18 +34,31 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { Language, NavSectionId, Product, ThemeMode, UiMode } from './shared/types';
+import type {
+  ChannelIntegration,
+  Conversation,
+  Customer,
+  Language,
+  NavSectionId,
+  Product,
+  ThemeMode,
+  UiMode,
+} from './shared/types';
 import { getTranslations } from './shared/i18n';
 import { createDemoWorkspace, type WorkspaceState } from './data/demoSeed';
 import {
   auth,
+  checkCurrentUserAdminStatusInFirestore,
   createBusinessInFirestore,
   ensureUserProfileInFirestore,
+  loadBusinessConversationsAndIntegrationsFromFirestore,
   loadBusinessProductsFromFirestore,
+  loadBusinessSubscriptionFromFirestore,
   loadUserBusinessesFromFirestore,
   logoutFirebaseUser,
   onAuthStateChanged,
   signInWithGooglePopup,
+  syncMessengerStateToFirestore,
   testFirestoreConnection,
   updateBusinessInFirestore,
 } from './services/firebaseClient';
@@ -160,7 +173,12 @@ function buildCloudStarterWorkspace(
   businessDoc: Record<string, unknown>,
   user: User,
   language: Language,
-  products: Product[]
+  products: Product[],
+  cloudMessenger?: {
+    integrations: Partial<Record<'instagram' | 'whatsapp' | 'messenger', Partial<ChannelIntegration>>>;
+    customers: Customer[];
+    conversations: Conversation[];
+  } | null
 ): WorkspaceState {
   const base = createDemoWorkspace();
   const businessId = String(businessDoc.id);
@@ -186,18 +204,22 @@ function buildCloudStarterWorkspace(
       updatedAt: new Date().toISOString(),
     },
     products,
-    customers: [],
-    conversations: [],
+    customers: cloudMessenger?.customers || [],
+    conversations: cloudMessenger?.conversations || [],
     orders: [],
     notifications: [],
     aiUsageRecords: [],
-    integrations: base.integrations.map((i) => ({
-      ...i,
-      businessId,
-      status: 'disconnected',
-      accountName: '',
-      webhookVerified: false,
-    })),
+    integrations: base.integrations.map((i) => {
+      const saved = cloudMessenger?.integrations?.[i.channel];
+      return {
+        ...i,
+        businessId,
+        status: saved?.status || 'disconnected',
+        accountName: saved?.accountName || '',
+        webhookVerified: saved?.status === 'connected',
+        updatedAt: saved?.updatedAt || i.updatedAt,
+      };
+    }),
     aiProviders: base.aiProviders.map((p) => ({
       ...p,
       businessId,
@@ -318,50 +340,53 @@ export function AppContent() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const hydrationInFlightRef = React.useRef<Map<string, Promise<void>>>(new Map());
+  const lastMessengerFirestoreSyncRef = React.useRef<string>('');
+
   const hydrateCloudWorkspace = useCallback(
     async (user: User) => {
-      await ensureUserProfileInFirestore(user, language);
-      const businesses = await loadUserBusinessesFromFirestore(user.uid);
-      if (businesses && businesses.length > 0) {
-        const b = businesses[0] as Record<string, unknown>;
-        const rawProducts = await loadBusinessProductsFromFirestore(String(b.id));
-        const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => ({
-          id: String(p.id),
-          businessId: String(p.businessId || b.id),
-          name: String(p.name || ''),
-          description: String(p.description || ''),
-          sku: String(p.sku || ''),
-          category: String(p.category || ''),
-          price: Number(p.price || 0),
-          salePrice: typeof p.salePrice === 'number' ? p.salePrice : undefined,
-          stockQuantity: Number(p.stockQuantity || 0),
-          available: Boolean(p.available),
-          sizes: Array.isArray(p.sizes) ? (p.sizes as string[]) : [],
-          colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }));
-        const ws = buildCloudStarterWorkspace(b, user, language, products);
-        setWorkspace(ws);
-        setShowOnboarding(!ws.business.onboardingCompleted);
-        setMode('cloud');
-      } else {
-        const newId = `biz_${user.uid.slice(0, 12)}_${Date.now().toString(36)}`;
-        const starterName = `${user.displayName || 'My'} Store`;
-        await createBusinessInFirestore({
-          id: newId,
-          ownerId: user.uid,
-          name: starterName,
-          category: 'Clothing & Accessories',
-          description: '',
-          language,
-          currency: 'DZD',
-          onboardingCompleted: false,
-          onboardingStep: 1,
-        });
-        const ws = buildCloudStarterWorkspace(
-          {
+      const existingPromise = hydrationInFlightRef.current.get(user.uid);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const task = (async () => {
+        await ensureUserProfileInFirestore(user, language);
+        const businesses = await loadUserBusinessesFromFirestore(user.uid);
+        if (businesses && businesses.length > 0) {
+          const b = businesses[0] as Record<string, unknown>;
+          const bizId = String(b.id);
+          const [rawProducts, cloudMessenger] = await Promise.all([
+            loadBusinessProductsFromFirestore(bizId),
+            loadBusinessConversationsAndIntegrationsFromFirestore(bizId).catch(() => null),
+          ]);
+          const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            businessId: String(p.businessId || bizId),
+            name: String(p.name || ''),
+            description: String(p.description || ''),
+            sku: String(p.sku || ''),
+            category: String(p.category || ''),
+            price: Number(p.price || 0),
+            salePrice: typeof p.salePrice === 'number' ? p.salePrice : undefined,
+            stockQuantity: Number(p.stockQuantity || 0),
+            available: Boolean(p.available),
+            sizes: Array.isArray(p.sizes) ? (p.sizes as string[]) : [],
+            colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }));
+          const ws = buildCloudStarterWorkspace(b, user, language, products, cloudMessenger);
+          setWorkspace(ws);
+          setShowOnboarding(!ws.business.onboardingCompleted);
+          setMode('cloud');
+        } else {
+          const newId = `biz_${user.uid.slice(0, 12)}_${Date.now().toString(36)}`;
+          const starterName = `${user.displayName || 'My'} Store`;
+          await createBusinessInFirestore({
             id: newId,
+            ownerId: user.uid,
+            ownerEmail: user.email || '',
             name: starterName,
             category: 'Clothing & Accessories',
             description: '',
@@ -369,15 +394,55 @@ export function AppContent() {
             currency: 'DZD',
             onboardingCompleted: false,
             onboardingStep: 1,
-          },
-          user,
-          language,
-          []
-        );
-        setWorkspace(ws);
-        setShowOnboarding(true);
-        setMode('cloud');
+          });
+          const ws = buildCloudStarterWorkspace(
+            {
+              id: newId,
+              name: starterName,
+              category: 'Clothing & Accessories',
+              description: '',
+              language,
+              currency: 'DZD',
+              onboardingCompleted: false,
+              onboardingStep: 1,
+            },
+            user,
+            language,
+            []
+          );
+          setWorkspace(ws);
+          setShowOnboarding(true);
+          setMode('cloud');
+        }
+      })().finally(() => {
+        hydrationInFlightRef.current.delete(user.uid);
+      });
+
+      hydrationInFlightRef.current.set(user.uid, task);
+      return task;
+    },
+    [language]
+  );
+
+  const formatAuthError = useCallback(
+    (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
+      if (raw.includes('auth/unauthorized-domain')) {
+        return language === 'ar'
+          ? 'هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع الحالي. يرجى تحديث ربط Firebase أو استخدام الوضع التجريبي.'
+          : 'This domain is not authorized in the current Firebase Auth settings. Please re-link Firebase or use Demo Mode.';
       }
+      if (raw.includes('auth/popup-blocked')) {
+        return language === 'ar'
+          ? 'تم حظر نافذة تسجيل الدخول المنبثقة من المتصفح. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.'
+          : 'The sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+      }
+      if (raw.includes('auth/popup-closed-by-user')) {
+        return language === 'ar'
+          ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.'
+          : 'Sign-in popup was closed before completing authentication.';
+      }
+      return raw;
     },
     [language]
   );
@@ -390,44 +455,272 @@ export function AppContent() {
       if (user) {
         try {
           await hydrateCloudWorkspace(user);
-          const token = await user.getIdToken();
-          const res = await fetch('/api/admin/ai/session', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const sessionData = await res.json().catch(() => ({}));
-          const adminOk = res.ok && Boolean(sessionData.isAdmin);
-          setIsPlatformAdmin(adminOk);
-          setIsSuperAdmin(Boolean(sessionData.isSuperAdmin));
+          const [fsAdmin, sessionRes] = await Promise.all([
+            checkCurrentUserAdminStatusInFirestore(),
+            user.getIdToken().then((token) =>
+              fetch('/api/admin/ai/session', {
+                headers: { Authorization: `Bearer ${token}` },
+              }).catch(() => null)
+            ),
+          ]);
+          const sessionData = sessionRes ? await sessionRes.json().catch(() => ({})) : {};
+          const serverAdminOk = Boolean(sessionRes?.ok && sessionData.isAdmin);
+          setIsPlatformAdmin(fsAdmin.isAdmin || serverAdminOk);
+          setIsSuperAdmin(fsAdmin.isSuperAdmin || Boolean(sessionData.isSuperAdmin));
         } catch (err) {
           setIsPlatformAdmin(false);
           setIsSuperAdmin(false);
-          setAuthError(err instanceof Error ? err.message : 'Failed to load workspace');
+          setAuthError(formatAuthError(err));
         }
       } else {
         setIsPlatformAdmin(false);
         setIsSuperAdmin(false);
+        setMode((prev) => (prev === 'cloud' ? 'auth' : prev));
       }
     });
     return () => unsub();
-  }, [hydrateCloudWorkspace]);
+  }, [hydrateCloudWorkspace, formatAuthError]);
 
-  // Check subscription & suspension status
-  useEffect(() => {
-    if (workspace?.business?.id) {
-      void (async () => {
-        try {
-          const res = await fetch(`/api/subscriptions/${workspace.business.id}`);
-          if (res.ok) {
-            const data = await res.json();
-            setBusinessSuspended(Boolean(data.isSuspended));
-            setSubExpired(Boolean(data.isExpired));
-          }
-        } catch {
-          // ignore
-        }
-      })();
+  const getIdToken = useCallback(
+    () => (firebaseUser ? firebaseUser.getIdToken() : Promise.resolve(null)),
+    [firebaseUser]
+  );
+
+  const syncStoreContextNow = useCallback(async () => {
+    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    try {
+      const token = await firebaseUser.getIdToken();
+      await fetch('/api/sync/business', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          id: workspace.business.id,
+          ownerId: firebaseUser.uid,
+          ownerEmail: firebaseUser.email || '',
+          name: workspace.business.name,
+          category: workspace.business.category,
+          description: workspace.business.description,
+          language: workspace.business.language,
+          currency: workspace.business.currency,
+        }),
+      });
+      await fetch('/api/sync/store-context', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          businessName: workspace.business.name,
+          language: workspace.business.language,
+          products: workspace.products,
+          knowledge: workspace.knowledge,
+          aiSettings: workspace.aiSettings,
+          deliveryAreas: workspace.business.deliveryAreas,
+        }),
+      });
+    } catch {
+      // Non-blocking background sync
     }
-  }, [workspace?.business?.id]);
+  }, [
+    mode,
+    firebaseUser,
+    workspace?.business,
+    workspace?.products,
+    workspace?.knowledge,
+    workspace?.aiSettings,
+  ]);
+
+  const refreshMessengerLiveState = useCallback(async () => {
+    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    try {
+      const token = await firebaseUser.getIdToken();
+      const bizId = encodeURIComponent(workspace.business.id);
+      const [statusRes, convRes] = await Promise.all([
+        fetch(`/api/integrations/messenger/status?businessId=${bizId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`/api/integrations/messenger/conversations?businessId=${bizId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+
+      const statusData = statusRes.ok
+        ? ((await statusRes.json().catch(() => null)) as {
+            ok?: boolean;
+            integration?: {
+              status: 'connected' | 'disconnected' | 'error';
+              accountName: string;
+              pageOrPhoneId: string;
+              webhookVerified: boolean;
+              tokenStatus?: 'valid' | 'expired' | 'permission_error' | 'error';
+              aiAutoReplyEnabled: boolean;
+              lastCheckedAt?: string;
+              lastError?: string;
+              connectedAt?: string;
+            };
+          } | null)
+        : null;
+
+      const convData = convRes.ok
+        ? ((await convRes.json().catch(() => null)) as {
+            ok?: boolean;
+            customers?: WorkspaceState['customers'];
+            conversations?: WorkspaceState['conversations'];
+          } | null)
+        : null;
+
+      let updatedMessengerIntegration: ChannelIntegration | undefined;
+      const syncedCustomers = convData?.ok && Array.isArray(convData.customers) ? convData.customers : [];
+      const syncedConversations =
+        convData?.ok && Array.isArray(convData.conversations) ? convData.conversations : [];
+
+      if (statusData?.ok && statusData.integration) {
+        const s = statusData.integration;
+        updatedMessengerIntegration = {
+          businessId: workspace.business.id,
+          channel: 'messenger',
+          status: s.status,
+          accountName: s.accountName,
+          pageOrPhoneId: s.pageOrPhoneId,
+          webhookVerified: s.webhookVerified,
+          tokenStatus: s.tokenStatus,
+          aiAutoReplyEnabled: s.aiAutoReplyEnabled,
+          lastCheckedAt: s.lastCheckedAt,
+          lastError: s.lastError,
+          connectedAt: s.connectedAt,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
+      setWorkspace((prev) => {
+        if (prev.business.id !== workspace.business.id) return prev;
+        let nextIntegrations = prev.integrations;
+        if (statusData?.ok && statusData.integration) {
+          const s = statusData.integration;
+          nextIntegrations = prev.integrations.map((intg) =>
+            intg.channel === 'messenger'
+              ? {
+                  ...intg,
+                  status: s.status,
+                  accountName: s.accountName,
+                  pageOrPhoneId: s.pageOrPhoneId,
+                  webhookVerified: s.webhookVerified,
+                  tokenStatus: s.tokenStatus,
+                  aiAutoReplyEnabled: s.aiAutoReplyEnabled,
+                  lastCheckedAt: s.lastCheckedAt,
+                  lastError: s.lastError,
+                  connectedAt: s.connectedAt,
+                }
+              : intg
+          );
+        }
+
+        let nextConversations = prev.conversations;
+        if (convData?.ok && Array.isArray(convData.conversations)) {
+          const liveMsgIds = new Set(convData.conversations.map((c) => c.id));
+          const preservedOtherAndHistory = prev.conversations.filter((c) => !liveMsgIds.has(c.id));
+          nextConversations = [...convData.conversations, ...preservedOtherAndHistory].sort(
+            (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+          );
+        }
+
+        let nextCustomers = prev.customers;
+        if (convData?.ok && Array.isArray(convData.customers)) {
+          const liveCustIds = new Set(convData.customers.map((c) => c.id));
+          const preservedCusts = prev.customers.filter((c) => !liveCustIds.has(c.id));
+          nextCustomers = [...convData.customers, ...preservedCusts];
+        }
+
+        return {
+          ...prev,
+          integrations: nextIntegrations,
+          conversations: nextConversations,
+          customers: nextCustomers,
+        };
+      });
+
+      const syncSig = JSON.stringify({
+        b: workspace.business.id,
+        s: updatedMessengerIntegration?.status,
+        a: updatedMessengerIntegration?.accountName,
+        c: syncedCustomers.length,
+        m: syncedConversations.map((c) => `${c.id}:${c.messages.length}:${c.updatedAt}:${c.aiPaused}:${c.unreadCount}:${c.status}`),
+      });
+      const hasContentToSync =
+        (updatedMessengerIntegration && updatedMessengerIntegration.status !== 'disconnected') ||
+        syncedCustomers.length > 0 ||
+        syncedConversations.length > 0 ||
+        (lastMessengerFirestoreSyncRef.current !== '' && lastMessengerFirestoreSyncRef.current !== syncSig);
+
+      if (hasContentToSync && syncSig !== lastMessengerFirestoreSyncRef.current) {
+        lastMessengerFirestoreSyncRef.current = syncSig;
+        void syncMessengerStateToFirestore(workspace.business.id, {
+          integration: updatedMessengerIntegration,
+          customers: syncedCustomers,
+          conversations: syncedConversations,
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore transient background poll errors
+    }
+  }, [mode, firebaseUser, workspace?.business?.id]);
+
+  // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies
+  useEffect(() => {
+    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    const timer = window.setTimeout(() => {
+      void syncStoreContextNow();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [mode, firebaseUser, workspace?.business?.id, syncStoreContextNow]);
+
+  // Load and poll live Facebook Messenger state & incoming conversations
+  useEffect(() => {
+    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    void refreshMessengerLiveState();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshMessengerLiveState();
+      }
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [mode, firebaseUser, workspace?.business?.id, refreshMessengerLiveState]);
+
+  // Check subscription & suspension status (Firestore in cloud mode, server registry in demo)
+  useEffect(() => {
+    if (!workspace?.business?.id) return;
+    void (async () => {
+      if (mode === 'cloud' && firebaseUser) {
+        try {
+          const subState = await loadBusinessSubscriptionFromFirestore(workspace.business.id, {
+            ownerId: firebaseUser.uid,
+            businessName: workspace.business.name,
+            ownerEmail: firebaseUser.email || '',
+          });
+          setBusinessSuspended(subState.isSuspended);
+          setSubExpired(subState.isExpired);
+          return;
+        } catch {
+          // Fall back to backend endpoint below
+        }
+      }
+      try {
+        const res = await fetch(`/api/subscriptions/${workspace.business.id}`);
+        if (res.ok) {
+          const data = await res.json();
+          setBusinessSuspended(Boolean(data.isSuspended));
+          setSubExpired(Boolean(data.isExpired));
+        }
+      } catch {
+        // ignore
+      }
+    })();
+  }, [mode, firebaseUser, workspace?.business?.id, workspace?.business?.name, activeSection]);
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
@@ -440,7 +733,7 @@ export function AppContent() {
         'success'
       );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      setAuthError(formatAuthError(err));
     } finally {
       setAuthLoading(false);
     }
@@ -490,6 +783,7 @@ export function AppContent() {
     'orders',
     'products',
     'ai_employee',
+    'integrations',
     'settings',
   ];
 
@@ -1144,6 +1438,9 @@ export function AppContent() {
                 <InboxPage
                   workspace={workspace}
                   language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  getIdToken={getIdToken}
+                  onRefreshInbox={refreshMessengerLiveState}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -1209,6 +1506,10 @@ export function AppContent() {
                 <IntegrationsPage
                   workspace={workspace}
                   language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  getIdToken={getIdToken}
+                  onSyncStoreContext={syncStoreContextNow}
+                  onRefreshMessengerStatus={refreshMessengerLiveState}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}

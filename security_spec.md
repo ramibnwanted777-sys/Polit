@@ -7,6 +7,8 @@
 4. **Role Escalation Prevention**: A user cannot create or modify a `BusinessMember` record to elevate themselves to `owner` or `admin` unless they are already the verified `ownerId` of `/businesses/{businessId}`.
 5. **Order Approval & Terminal State Lock**: Orders in terminal states (`delivered`, `cancelled`, `rejected`) cannot be mutated by non-admin members; unapproved orders cannot be transitioned directly to `submitted_to_delivery` without passing through `approved`.
 6. **Verified Email Mandate**: All authenticated Firestore writes require `request.auth.token.email_verified == true`.
+7. **Super Admin RBAC & Privilege Isolation**: Only verified Super Admins (`ramimc679@gmail.com`, `ramibusnes@gmail.com`, or active `super_admin` in `/admins/{uid}`) can create/update `/admins/{uid}` or `/subscriptionPlans/{planId}`. Normal store owners cannot grant themselves admin privileges or elevate their `/businessSubscriptions/{businessId}` beyond an initial `free` `trialing` record.
+8. **Payment Approval Integrity**: Customers can create `/paymentRequests/{requestId}` strictly with `status: 'PENDING'` and `ownerId == request.auth.uid`. Only verified platform admins can transition `status` to `APPROVED` / `REJECTED`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Cross-Tenant Read**: User B attempts `get(/businesses/bizA/orders/ord1)` -> `PERMISSION_DENIED`.
@@ -21,3 +23,8 @@
 10. **Terminal Order Mutation**: Support Agent attempts to mutate `status` on an order whose `status == 'delivered'` -> `PERMISSION_DENIED`.
 11. **PII Leak**: User B attempts `get(/users/userA/private/info)` -> `PERMISSION_DENIED`.
 12. **Blanket List Query**: User B attempts `list(/businesses)` without `ownerId == request.auth.uid` -> `PERMISSION_DENIED`.
+13. **Self-Assigned Admin**: Non-admin user attempts `create(/admins/userUid, { role: 'super_admin', status: 'active' })` -> `PERMISSION_DENIED`.
+14. **Self-Approved Payment**: Store owner attempts `create(/paymentRequests/req1, { status: 'APPROVED', ... })` or `update(/paymentRequests/req1, { status: 'APPROVED' })` -> `PERMISSION_DENIED`.
+15. **Self-Assigned Pro Subscription**: Store owner attempts `create(/businessSubscriptions/bizA, { planId: 'business', status: 'active' })` -> `PERMISSION_DENIED`.
+16. **Audit Log Tampering**: Admin attempts `update` or `delete` on `/platformAuditLogs/log1` -> `PERMISSION_DENIED`.
+

@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bot,
   CheckCircle2,
+  Facebook,
   HelpCircle,
   Info,
   Pause,
@@ -30,6 +31,9 @@ import { Button, Card, EmptyState, StatusLabel } from './ui/Primitives';
 interface InboxPageProps {
   workspace: WorkspaceState;
   language: Language;
+  isCloudAuth?: boolean;
+  getIdToken?: () => Promise<string | null>;
+  onRefreshInbox?: () => Promise<void>;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -38,6 +42,9 @@ interface InboxPageProps {
 export const InboxPage: React.FC<InboxPageProps> = ({
   workspace,
   language,
+  isCloudAuth = false,
+  getIdToken,
+  onRefreshInbox,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -60,6 +67,17 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [sending, setSending] = useState(false);
   const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'info'>('list');
   const [lastExtraction, setLastExtraction] = useState<ExtractedOrderDraft | null>(null);
+  const [refreshingInbox, setRefreshingInbox] = useState(false);
+  const [togglingGlobalAi, setTogglingGlobalAi] = useState(false);
+
+  const authHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const token = getIdToken ? await getIdToken() : null;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [getIdToken]);
+
+  const messengerIntegration = workspace.integrations.find(
+    (i) => i.channel === 'messenger'
+  );
 
   const filteredConversations = useMemo(() => {
     return workspace.conversations.filter((c) => {
@@ -95,6 +113,55 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         c.id === convId ? { ...c, unreadCount: 0 } : c
       ),
     }));
+    if (isCloudAuth && convId.startsWith('conv_msg_')) {
+      void authHeaders().then((headers) =>
+        fetch(`/api/integrations/messenger/conversations/${encodeURIComponent(convId)}/read`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ businessId: workspace.business.id }),
+        }).catch(() => {})
+      );
+    }
+  };
+
+  const handleToggleMessengerGlobalAi = async () => {
+    if (!messengerIntegration) return;
+    const nextEnabled = messengerIntegration.aiAutoReplyEnabled === false;
+    setTogglingGlobalAi(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/integrations/messenger/ai-toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          enabled: nextEnabled,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Could not update Messenger AI auto-replies.', 'error');
+        return;
+      }
+      onUpdateWorkspace((prev) => ({
+        ...prev,
+        integrations: prev.integrations.map((i) =>
+          i.channel === 'messenger' ? { ...i, aiAutoReplyEnabled: nextEnabled } : i
+        ),
+      }));
+      onToast(
+        nextEnabled
+          ? language === 'ar'
+            ? 'تم تفعيل الرد التلقائي بالذكاء الاصطناعي على مسنجر.'
+            : 'Messenger AI auto-replies enabled.'
+          : language === 'ar'
+          ? 'تم إيقاف الرد التلقائي على مسنجر.'
+          : 'Messenger AI auto-replies disabled.',
+        'info'
+      );
+    } finally {
+      setTogglingGlobalAi(false);
+    }
   };
 
   const handleGenerateAiSuggestion = async () => {
@@ -170,48 +237,72 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     if (!activeConv || !composerText.trim()) return;
     setSending(true);
     const integration = workspace.integrations.find((i) => i.channel === activeConv.channel);
-    let deliveryStatus: Message['deliveryStatus'] = 'simulated';
+    const cleanText = composerText.trim();
+    const senderType: Message['senderType'] =
+      composerMode === 'internal_note'
+        ? 'internal_note'
+        : suggestedReply && composerText === suggestedReply.text
+        ? 'ai'
+        : 'human';
+
+    let deliveryStatus: Message['deliveryStatus'] = workspace.business.isDemo ? 'simulated' : 'pending';
+    let deliveryError: string | undefined;
+    let serverReturnedMsg: Message | undefined;
 
     if (
       composerMode === 'reply' &&
       !workspace.business.isDemo &&
-      integration?.status === 'connected'
+      isCloudAuth &&
+      (integration?.status === 'connected' || integration?.status === 'error')
     ) {
       try {
+        const headers = await authHeaders();
         const res = await fetch(`/api/integrations/${activeConv.channel}/send`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
           body: JSON.stringify({
             businessId: workspace.business.id,
-            recipientId: activeConv.customerPhone || activeConv.customerId,
-            text: composerText.trim(),
+            recipientId:
+              activeConv.externalParticipantId ||
+              activeConv.customerPhone ||
+              activeConv.customerId,
+            conversationId: activeConv.id,
+            text: cleanText,
+            senderType: senderType === 'ai' ? 'ai' : 'human',
+            providerUsed: suggestedReply?.providerId,
+            explanation: suggestedReply?.explanation,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (data.message) {
+          serverReturnedMsg = data.message as Message;
+        }
         if (!res.ok || !data.ok) {
           deliveryStatus = 'failed';
-          onToast(data.error || 'Message delivery failed. Retry when ready.', 'error');
+          const errMsg = String(data.error || 'Message delivery failed.');
+          deliveryError = errMsg;
+          onToast(errMsg, 'error');
         } else {
           deliveryStatus = 'sent';
         }
       } catch {
         deliveryStatus = 'failed';
-        onToast('Network error while sending channel message.', 'error');
+        deliveryError = 'Network error while sending channel message.';
+        onToast(deliveryError, 'error');
       }
     }
 
-    const newMsg: Message = {
+    const newMsg: Message = serverReturnedMsg || {
       id: `msg_${Date.now()}`,
       businessId: workspace.business.id,
       conversationId: activeConv.id,
-      senderType:
-        composerMode === 'internal_note'
-          ? 'internal_note'
-          : suggestedReply && composerText === suggestedReply.text
-          ? 'ai'
-          : 'human',
-      text: composerText.trim(),
+      senderType,
+      text: cleanText,
       deliveryStatus,
+      deliveryError,
       providerUsed: suggestedReply?.providerId,
       explanation: suggestedReply?.explanation,
       createdAt: new Date().toISOString(),
@@ -225,6 +316,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               ...c,
               lastMessage:
                 composerMode === 'internal_note' ? c.lastMessage : newMsg.text,
+              lastError: deliveryError,
               messages: [...c.messages, newMsg],
               updatedAt: new Date().toISOString(),
             }
@@ -239,12 +331,30 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
   const toggleAiPaused = () => {
     if (!activeConv) return;
+    const nextPaused = !activeConv.aiPaused;
     onUpdateWorkspace((prev) => ({
       ...prev,
       conversations: prev.conversations.map((c) =>
-        c.id === activeConv.id ? { ...c, aiPaused: !c.aiPaused } : c
+        c.id === activeConv.id ? { ...c, aiPaused: nextPaused } : c
       ),
     }));
+    if (isCloudAuth && activeConv.channel === 'messenger') {
+      void authHeaders().then((headers) =>
+        fetch(
+          `/api/integrations/messenger/conversations/${encodeURIComponent(
+            activeConv.id
+          )}/ai-pause`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              businessId: workspace.business.id,
+              aiPaused: nextPaused,
+            }),
+          }
+        ).catch(() => {})
+      );
+    }
   };
 
   const toggleResolve = () => {
@@ -377,15 +487,84 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               : 'Unified Instagram, WhatsApp & Messenger workspace with AI suggestions'}
           </p>
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          icon={<HelpCircle className="w-4 h-4" />}
-          onClick={() => onStartTour('inbox')}
-        >
-          {t.common.showMeHow}
-        </Button>
+        <div className="flex items-center gap-2">
+          {isCloudAuth && onRefreshInbox && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={refreshingInbox}
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={async () => {
+                setRefreshingInbox(true);
+                try {
+                  await onRefreshInbox();
+                } finally {
+                  setRefreshingInbox(false);
+                }
+              }}
+            >
+              {language === 'ar' ? 'تحديث الرسائل' : 'Refresh'}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<HelpCircle className="w-4 h-4" />}
+            onClick={() => onStartTour('inbox')}
+          >
+            {t.common.showMeHow}
+          </Button>
+        </div>
       </div>
+
+      {/* Live Messenger Connection & AI Toggle Bar */}
+      {isCloudAuth &&
+        messengerIntegration &&
+        messengerIntegration.status !== 'disconnected' && (
+          <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs min-w-0">
+              <Facebook className="w-4 h-4 text-[#1877F2] shrink-0" />
+              <div className="min-w-0">
+                <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {messengerIntegration.accountName || 'Facebook Page'}
+                </span>
+                <span className="text-[#667085] dark:text-[#A8B3C7] ms-2">
+                  ·{' '}
+                  {messengerIntegration.tokenStatus === 'expired'
+                    ? language === 'ar'
+                      ? 'الرمز منتهي — أعد الربط من صفحة التكاملات'
+                      : 'Token expired — reconnect in Integrations'
+                    : messengerIntegration.lastError
+                    ? messengerIntegration.lastError
+                    : language === 'ar'
+                    ? 'متصل عبر Meta Messenger'
+                    : 'Connected via Meta Messenger'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar' ? 'ردود الذكاء على مسنجر:' : 'Messenger AI Replies:'}
+              </span>
+              <Button
+                size="sm"
+                variant={
+                  messengerIntegration.aiAutoReplyEnabled !== false ? 'primary' : 'outline'
+                }
+                loading={togglingGlobalAi}
+                onClick={() => void handleToggleMessengerGlobalAi()}
+              >
+                {messengerIntegration.aiAutoReplyEnabled !== false
+                  ? language === 'ar'
+                    ? 'مفعّل'
+                    : 'Enabled'
+                  : language === 'ar'
+                  ? 'معطّل'
+                  : 'Disabled'}
+              </Button>
+            </div>
+          </Card>
+        )}
 
       {/* 3-column Unified Inbox (desktop) / Focused Pane Switcher (mobile) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:min-h-[620px]">
@@ -603,8 +782,19 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             minute: '2-digit',
                           })}
                         </span>
-                        <span>· {m.deliveryStatus}</span>
+                        <span
+                          className={
+                            m.deliveryStatus === 'failed' ? 'text-[#E5484D] font-semibold' : ''
+                          }
+                        >
+                          · {m.deliveryStatus}
+                        </span>
                       </div>
+                      {m.deliveryError && (
+                        <div className="text-[10px] text-[#E5484D] mt-0.5 px-1 max-w-[85%]">
+                          {m.deliveryError}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -870,6 +1060,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           : c
                       ),
                     }));
+                    if (isCloudAuth && activeConv.channel === 'messenger') {
+                      void authHeaders().then((headers) =>
+                        fetch(
+                          `/api/integrations/messenger/conversations/${encodeURIComponent(
+                            activeConv.id
+                          )}/ai-pause`,
+                          {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...headers },
+                            body: JSON.stringify({
+                              businessId: workspace.business.id,
+                              aiPaused: true,
+                              status: 'pending_human',
+                            }),
+                          }
+                        ).catch(() => {})
+                      );
+                    }
                     onToast(
                       language === 'ar'
                         ? 'تم تسليم المحادثة للموظف البشري وإيقاف الذكاء.'
