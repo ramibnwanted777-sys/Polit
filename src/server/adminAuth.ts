@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
+import { getAllAdminRoles } from './superAdminSystem';
 
-const DEFAULT_ADMIN_EMAILS = ['ramibusnes@gmail.com'];
+const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
 
 let cachedFirebaseWebApiKey: string | null = null;
 
@@ -20,16 +21,48 @@ function getFirebaseWebApiKey(): string {
 }
 
 export function getAuthorizedAdminEmails(): Set<string> {
+  const result = new Set<string>();
+
+  // Add default platform emails
+  for (const e of DEFAULT_ADMIN_EMAILS) {
+    result.add(e.toLowerCase());
+  }
+
+  // Add SUPER_ADMIN_EMAIL from env
+  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+  if (superAdminEnv) {
+    result.add(superAdminEnv);
+  }
+
+  // Add ADMIN_EMAILS from env
   const envRaw = process.env.ADMIN_EMAILS;
-  const list = envRaw && envRaw.trim()
-    ? envRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-    : DEFAULT_ADMIN_EMAILS;
-  return new Set(list);
+  if (envRaw && envRaw.trim()) {
+    envRaw.split(',').forEach((s) => {
+      const trimmed = s.trim().toLowerCase();
+      if (trimmed) result.add(trimmed);
+    });
+  }
+
+  // Add dynamically registered admin roles
+  try {
+    const roles = getAllAdminRoles();
+    for (const r of roles) {
+      if (r.status === 'active' && r.email) {
+        result.add(r.email.toLowerCase());
+      }
+    }
+  } catch {
+    // Fallback gracefully
+  }
+
+  return result;
 }
 
 export interface VerifiedAdminContext {
   uid: string;
   email: string;
+  role: 'super_admin' | 'platform_admin' | 'billing_admin' | 'support_admin';
+  isSuperAdmin: boolean;
 }
 
 /**
@@ -101,11 +134,31 @@ export async function verifyAdminBearerToken(
       return {
         ok: false,
         status: 403,
-        error: 'Forbidden: Only authorized platform administrators can access AI Provider Control Center.',
+        error: 'Forbidden: Only authorized platform administrators can access Super Admin Control Panel.',
       };
     }
 
-    return { ok: true, admin: { uid, email } };
+    // Determine admin role
+    const adminRoles = getAllAdminRoles();
+    const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
+    const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+    const isSuperAdmin =
+      roleRecord?.role === 'super_admin' ||
+      email === superAdminEnv ||
+      email === 'ramimc679@gmail.com' ||
+      email === 'ramibusnes@gmail.com';
+
+    const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
+
+    return {
+      ok: true,
+      admin: {
+        uid,
+        email,
+        role,
+        isSuperAdmin,
+      },
+    };
   } catch {
     return { ok: false, status: 503, error: 'Unable to verify administrator identity right now.' };
   }
@@ -119,6 +172,25 @@ export async function requirePlatformAdmin(
   const result = await verifyAdminBearerToken(req.header('authorization'));
   if (!result.ok) {
     return res.status(result.status).json({ ok: false, error: result.error });
+  }
+  (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
+  return next();
+}
+
+export async function requireSuperAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  const result = await verifyAdminBearerToken(req.header('authorization'));
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
+  }
+  if (!result.admin.isSuperAdmin) {
+    return res.status(403).json({
+      ok: false,
+      error: 'Forbidden: Only the Super Administrator can execute this sensitive operation.',
+    });
   }
   (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
   return next();

@@ -6,6 +6,8 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  Clock,
+  Cpu,
   Globe,
   HelpCircle,
   Inbox,
@@ -61,6 +63,7 @@ import { AnalyticsPage } from './components/AnalyticsPage';
 import { IntegrationsPage } from './components/IntegrationsPage';
 import { AiProvidersPage } from './components/AiProvidersPage';
 import { AdminAiControlPage } from './components/AdminAiControlPage';
+import { SuperAdminPage } from './components/SuperAdminPage';
 import { SetupAssistantPage } from './components/SetupAssistantPage';
 import { AcademyPage } from './components/AcademyPage';
 import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
@@ -259,6 +262,9 @@ export function AppContent() {
   const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadDemoFromStorage());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [businessSuspended, setBusinessSuspended] = useState(false);
+  const [subExpired, setSubExpired] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -388,17 +394,40 @@ export function AppContent() {
           const res = await fetch('/api/admin/ai/session', {
             headers: { Authorization: `Bearer ${token}` },
           });
-          setIsPlatformAdmin(res.ok);
+          const sessionData = await res.json().catch(() => ({}));
+          const adminOk = res.ok && Boolean(sessionData.isAdmin);
+          setIsPlatformAdmin(adminOk);
+          setIsSuperAdmin(Boolean(sessionData.isSuperAdmin));
         } catch (err) {
           setIsPlatformAdmin(false);
+          setIsSuperAdmin(false);
           setAuthError(err instanceof Error ? err.message : 'Failed to load workspace');
         }
       } else {
         setIsPlatformAdmin(false);
+        setIsSuperAdmin(false);
       }
     });
     return () => unsub();
   }, [hydrateCloudWorkspace]);
+
+  // Check subscription & suspension status
+  useEffect(() => {
+    if (workspace?.business?.id) {
+      void (async () => {
+        try {
+          const res = await fetch(`/api/subscriptions/${workspace.business.id}`);
+          if (res.ok) {
+            const data = await res.json();
+            setBusinessSuspended(Boolean(data.isSuspended));
+            setSubExpired(Boolean(data.isExpired));
+          }
+        } catch {
+          // ignore
+        }
+      })();
+    }
+  }, [workspace?.business?.id]);
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
@@ -496,11 +525,16 @@ export function AppContent() {
       { id: 'notifications', label: t.nav.notifications, icon: <Bell className="w-[18px] h-[18px]" />, badge: unreadNotifs },
       { id: 'settings', label: t.nav.settings, icon: <Settings className="w-[18px] h-[18px]" /> },
     ];
-    if (isPlatformAdmin && mode === 'cloud') {
+    if (isPlatformAdmin) {
+      items.push({
+        id: 'super_admin',
+        label: t.nav.super_admin,
+        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#FF7A36]" />,
+      });
       items.push({
         id: 'admin_ai_control',
         label: t.nav.admin_ai_control,
-        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#FF7A36]" />,
+        icon: <Cpu className="w-[18px] h-[18px] text-[#3485E4]" />,
       });
     }
     return items;
@@ -511,7 +545,8 @@ export function AppContent() {
       return allNavItems.filter(
         (item) =>
           simpleModeSections.includes(item.id) ||
-          (item.id === 'admin_ai_control' && isPlatformAdmin && mode === 'cloud')
+          (item.id === 'super_admin' && isPlatformAdmin) ||
+          (item.id === 'admin_ai_control' && isPlatformAdmin)
       );
     }
     return allNavItems;
@@ -875,6 +910,21 @@ export function AppContent() {
               </Button>
             </div>
 
+            {isPlatformAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('super_admin');
+                  setShowOnboarding(false);
+                }}
+                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#101828] to-[#FF7A36] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
+                title="Open Super Admin Control Panel"
+              >
+                <ShieldCheck className="w-4 h-4 text-white" />
+                <span className="hidden sm:inline">Super Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setHelpCenterOpen(true)}
@@ -974,6 +1024,67 @@ export function AppContent() {
 
         {/* Main Workspace */}
         <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto">
+          {/* Account Suspension Notice Banner */}
+          {businessSuspended && (
+            <div className="bg-[#E5484D] text-white p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#CE363B]">
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="w-6 h-6 shrink-0 text-white" />
+                <div>
+                  <div className="text-sm font-bold">
+                    {language === 'ar'
+                      ? 'تنبيه إداري: تم إيقاف هذا المتجر مؤقتاً من قبل إدارة المنصة'
+                      : 'Administrative Notice: Store Temporarily Suspended by Platform Admin'}
+                  </div>
+                  <div className="text-xs text-white/90 mt-0.5">
+                    {language === 'ar'
+                      ? 'جميع بياناتك، منتجاتك، محادثاتك وطلباتك محفوظة بالكامل ولم يتم حذف أي بيانات. العمليات التلقائية متوقفة مؤقتاً حتى مراجعة الإدارة.'
+                      : 'All store data, products, and orders are preserved. Automatic operations are paused until reactivation.'}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setActiveSection('settings');
+                  setShowOnboarding(false);
+                }}
+              >
+                {language === 'ar' ? 'الاشتراك والفوترة' : 'Billing & Support'}
+              </Button>
+            </div>
+          )}
+
+          {/* Subscription Expired Notice Banner */}
+          {!businessSuspended && subExpired && (
+            <div className="bg-[#F5A623] text-[#172033] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#D97706]">
+              <div className="flex items-center gap-3">
+                <Clock className="w-6 h-6 shrink-0 text-[#78350F]" />
+                <div>
+                  <div className="text-sm font-bold text-[#78350F]">
+                    {language === 'ar'
+                      ? 'انتهت صلاحية باقة الاشتراك الحالية'
+                      : 'Subscription Expired'}
+                  </div>
+                  <div className="text-xs text-[#92400E] mt-0.5">
+                    {language === 'ar'
+                      ? 'الموظف الذكي متوقف عن الرد التلقائي. الردود اليدوية وإدارة الطلبات والبيانات متاحة بالكامل. قم بتجديد اشتراكك لاستئناف الذكاء الاصطناعي.'
+                      : 'Automatic AI replies are paused. Manual messaging and data management remain accessible. Renew to resume AI features.'}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setActiveSection('settings');
+                  setShowOnboarding(false);
+                }}
+              >
+                {language === 'ar' ? 'تجديد الاشتراك الآن' : 'Renew Subscription'}
+              </Button>
+            </div>
+          )}
           {showOnboarding ? (
             <OnboardingWizard
               workspace={workspace}
@@ -1062,6 +1173,8 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   isCloudAuth={mode === 'cloud'}
+                  isSuspended={businessSuspended}
+                  isExpired={subExpired}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -1110,7 +1223,17 @@ export function AppContent() {
                   onToast={showToast}
                 />
               )}
-              {activeSection === 'admin_ai_control' && isPlatformAdmin && mode === 'cloud' && (
+              {activeSection === 'super_admin' && isPlatformAdmin && (
+                <SuperAdminPage
+                  language={language}
+                  getIdToken={() =>
+                    firebaseUser ? firebaseUser.getIdToken() : Promise.resolve(null)
+                  }
+                  onExitSuperAdmin={() => setActiveSection('overview')}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'admin_ai_control' && isPlatformAdmin && (
                 <AdminAiControlPage
                   language={language}
                   getIdToken={() =>

@@ -22,6 +22,7 @@ export interface TranslationBundle {
     notifications: string;
     settings: string;
     setup_assistant: string;
+    super_admin: string;
   };
   topbar: {
     searchPlaceholder: string;
@@ -107,6 +108,7 @@ const AR: TranslationBundle = {
     notifications: 'الإشعارات',
     settings: 'الإعدادات',
     setup_assistant: 'مساعد الإعداد',
+    super_admin: 'لوحة الإدارة الشاملة (Super Admin)',
   },
   topbar: {
     searchPlaceholder: 'ابحث في المحادثات، الطلبات، المنتجات، العملاء...',
@@ -216,6 +218,7 @@ const FR: TranslationBundle = {
     notifications: 'Notifications',
     settings: 'Paramètres',
     setup_assistant: 'Assistant Config',
+    super_admin: 'Super Administration SaaS',
   },
   topbar: {
     searchPlaceholder: 'Rechercher conversations, commandes, produits...',
@@ -325,6 +328,7 @@ const EN: TranslationBundle = {
     notifications: 'Notifications',
     settings: 'Settings',
     setup_assistant: 'Setup Assistant',
+    super_admin: 'Super Admin Control Panel',
   },
   topbar: {
     searchPlaceholder: 'Search conversations, orders, products, customers...',

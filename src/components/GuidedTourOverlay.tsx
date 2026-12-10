@@ -248,6 +248,21 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
+  super_admin: [
+    {
+      targetSection: 'super_admin',
+      title: {
+        ar: 'لوحة الإدارة الشاملة (Super Admin)',
+        fr: 'Panneau Super Admin',
+        en: 'Super Admin Control Panel',
+      },
+      body: {
+        ar: 'تحكم كامل بالمستأجرين، خطط الاشتراك، مراجعة طلبات الدفع، وإعدادات مزودي الذكاء الاصطناعي.',
+        fr: 'Contrôle complet des tenants, abonnements, paiements et IA de plateforme.',
+        en: 'Full control over tenants, subscription plans, manual payment approvals, and AI providers.',
+      },
+    },
+  ],
 };
 
 interface GuidedTourOverlayProps {

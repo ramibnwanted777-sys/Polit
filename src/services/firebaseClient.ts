@@ -140,6 +140,18 @@ export async function ensureUserProfileInFirestore(user: User, preferredLanguage
         updatedAt: serverTimestamp(),
       });
     }
+
+    // Fire-and-forget sync to server registry
+    void fetch('/api/sync/user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: user.uid,
+        email: user.email || '',
+        displayName,
+        preferredLanguage,
+      }),
+    }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
@@ -182,6 +194,21 @@ export async function createBusinessInFirestore(business: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    // Fire-and-forget sync to server registry
+    void fetch('/api/sync/business', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: business.id,
+        ownerId: business.ownerId,
+        name: business.name,
+        category: business.category,
+        description: business.description,
+        language: business.language,
+        currency: business.currency,
+      }),
+    }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

@@ -30,6 +30,8 @@ interface ProductsPageProps {
   workspace: WorkspaceState;
   language: Language;
   isCloudAuth: boolean;
+  isSuspended?: boolean;
+  isExpired?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -78,6 +80,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   workspace,
   language,
   isCloudAuth,
+  isSuspended,
+  isExpired,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -145,6 +149,24 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       setImageUrl(p.imageUrl || '');
       setAvailable(p.available);
     } else {
+      if (isSuspended) {
+        onToast(
+          language === 'ar'
+            ? 'المتجر موقوف مؤقتاً من قبل الإدارة. لا يمكن إضافة منتجات جديدة.'
+            : 'Store is temporarily suspended. Cannot add new products.',
+          'error'
+        );
+        return;
+      }
+      if (isExpired) {
+        onToast(
+          language === 'ar'
+            ? 'انتهت صلاحية اشتراكك. يرجى تجديد الاشتراك لإضافة منتجات جديدة.'
+            : 'Your subscription has expired. Please renew to add new products.',
+          'error'
+        );
+        return;
+      }
       setEditingProduct(null);
       setName('');
       setDescription('');
@@ -185,6 +207,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     }
 
     const isNew = !editingProduct;
+    if (isNew && (isSuspended || isExpired)) {
+      onToast(
+        language === 'ar'
+          ? 'لا يمكن إضافة منتجات جديدة أثناء إيقاف المتجر أو انتهاء الاشتراك.'
+          : 'Cannot add new products while store is suspended or subscription is expired.',
+        'error'
+      );
+      return;
+    }
     const product: Product = {
       id: editingProduct?.id || `prod_${Date.now()}`,
       businessId: workspace.business.id,

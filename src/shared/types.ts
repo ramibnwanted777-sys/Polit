@@ -59,7 +59,8 @@ export type NavSectionId =
   | 'academy'
   | 'notifications'
   | 'settings'
-  | 'setup_assistant';
+  | 'setup_assistant'
+  | 'super_admin';
 
 export interface Business {
   id: string;
@@ -435,10 +436,180 @@ export interface VideoLesson {
   videoUrl: string; // Empty until administrator supplies real video URL
 }
 
+export type SuperAdminTab =
+  | 'overview'
+  | 'users'
+  | 'businesses'
+  | 'subscriptions'
+  | 'plans'
+  | 'payment_requests'
+  | 'ai_providers'
+  | 'usage_limits'
+  | 'system_health'
+  | 'audit_logs'
+  | 'admin_settings';
+
+export interface PlanAiLimits {
+  messagesPerMonth: number; // -1 for unlimited
+  dailyUsageLimit: number;
+  maxActiveConversations: number;
+  allowedFeatures: string[]; // 'auto_reply' | 'suggested_reply' | 'order_extraction' | 'advanced_ai'
+  advancedAiAccess: boolean;
+}
+
+export interface SubscriptionPlan {
+  id: string; // 'free', 'starter', 'pro', 'business'
+  name: string;
+  tier: string;
+  description: string;
+  priceMonthly: number;
+  priceYearly: number;
+  currency: Currency;
+  durationDays: number;
+  aiLimits: PlanAiLimits;
+  productLimit: number; // -1 for unlimited
+  teamMemberLimit: number;
+  channelLimit: number;
+  enabled: boolean;
+  isPopular?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SubscriptionStatus =
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'expired'
+  | 'suspended'
+  | 'cancelled';
+
+export interface BusinessSubscriptionRecord {
+  id: string;
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  ownerEmail: string;
+  planId: string;
+  planName: string;
+  status: SubscriptionStatus;
+  billingCycle: 'monthly' | 'yearly';
+  startDate: string;
+  expiresAt: string;
+  pricePaid: number;
+  currency: Currency;
+  autoRenew: boolean;
+  notes?: string;
+  suspendedReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentRequestStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export interface PaymentRequest {
+  id: string;
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  ownerEmail: string;
+  planId: string;
+  planName: string;
+  billingCycle: 'monthly' | 'yearly';
+  amount: number;
+  currency: Currency;
+  status: PaymentRequestStatus;
+  proofData?: string;
+  proofFileName?: string;
+  referenceNumber?: string;
+  customerNotes?: string;
+  adminNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  activatedSubscriptionId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'super_admin' | 'platform_admin' | 'billing_admin' | 'support_admin';
+  status: 'active' | 'suspended' | 'deactivated';
+  grantedBy?: string;
+  grantedAt: string;
+  lastLoginAt?: string;
+}
+
+export interface UserAccountSummary {
+  uid: string;
+  email: string;
+  displayName: string;
+  preferredLanguage: Language;
+  status: 'active' | 'suspended' | 'deactivated';
+  role: 'user' | 'platform_admin' | 'super_admin';
+  businessCount: number;
+  businesses: {
+    id: string;
+    name: string;
+    category: string;
+    plan: string;
+    subscriptionStatus: SubscriptionStatus;
+    suspended: boolean;
+  }[];
+  activeSubscription?: BusinessSubscriptionRecord;
+  createdAt: string;
+  lastActiveAt?: string;
+  notes?: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  adminEmail: string;
+  adminUid: string;
+  action: string;
+  targetType:
+    | 'user'
+    | 'business'
+    | 'plan'
+    | 'subscription'
+    | 'payment_request'
+    | 'ai_provider'
+    | 'system'
+    | 'admin';
+  targetId: string;
+  targetName?: string;
+  details: string;
+  ipAddress?: string;
+  timestamp: string;
+}
+
+export interface AdminDashboardStats {
+  totalUsers: number;
+  totalBusinesses: number;
+  activeBusinesses: number;
+  suspendedBusinesses: number;
+  activeSubscriptions: number;
+  expiredSubscriptions: number;
+  trialingSubscriptions: number;
+  pendingPaymentRequests: number;
+  totalRevenue: number;
+  currency: Currency;
+  platformAiAvailable: boolean;
+  totalAiRequests24h: number;
+  totalAiTokens24h: number;
+}
+
 export interface SubscriptionState {
   businessId: string;
-  plan: 'free_trial' | 'starter' | 'pro' | 'business';
-  status: 'trialing' | 'active' | 'past_due' | 'canceled';
+  plan: 'free_trial' | 'starter' | 'pro' | 'business' | string;
+  status: 'trialing' | 'active' | 'past_due' | 'canceled' | 'expired' | 'suspended';
   billingEmail: string;
   invoices: {
     id: string;

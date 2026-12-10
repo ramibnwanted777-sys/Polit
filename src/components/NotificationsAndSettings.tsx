@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Bell,
   CheckCheck,
@@ -9,12 +9,27 @@ import {
   Shield,
   Trash2,
   Users,
+  Upload,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  FileText,
 } from 'lucide-react';
-import type { Currency, Language, NavSectionId, TeamRole, ThemeMode, UiMode } from '../shared/types';
+import type {
+  Currency,
+  Language,
+  NavSectionId,
+  TeamRole,
+  ThemeMode,
+  UiMode,
+  SubscriptionPlan,
+  BusinessSubscriptionRecord,
+  PaymentRequest,
+} from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
 import { AiProvidersPage } from './AiProvidersPage';
-import { Button, Card, InputField, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
+import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface NotificationsPageProps {
   workspace: WorkspaceState;
@@ -205,6 +220,116 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newFee, setNewFee] = useState('500');
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  // Live Subscription & Payment Request States
+  const [livePlans, setLivePlans] = useState<SubscriptionPlan[]>([]);
+  const [liveSub, setLiveSub] = useState<BusinessSubscriptionRecord | null>(null);
+  const [daysRemaining, setDaysRemaining] = useState<number | null>(null);
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [selectedPlanForPayment, setSelectedPlanForPayment] = useState<SubscriptionPlan | null>(null);
+  const [paymentCycle, setPaymentCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [paymentRefNumber, setPaymentRefNumber] = useState('');
+  const [paymentNotes, setPaymentNotes] = useState('');
+  const [paymentProofData, setPaymentProofData] = useState<string | undefined>();
+  const [paymentProofFileName, setPaymentProofFileName] = useState<string | undefined>();
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+
+  useEffect(() => {
+    if (sectionTab === 'billing') {
+      void (async () => {
+        try {
+          const [plansRes, subRes, reqsRes] = await Promise.all([
+            fetch('/api/plans'),
+            fetch(`/api/subscriptions/${workspace.business.id}`),
+            fetch(`/api/payment-requests/${workspace.business.id}`),
+          ]);
+          if (plansRes.ok) {
+            const data = await plansRes.json();
+            if (data.plans) setLivePlans(data.plans);
+          }
+          if (subRes.ok) {
+            const data = await subRes.json();
+            if (data.subscription) {
+              setLiveSub(data.subscription);
+              setDaysRemaining(data.daysRemaining);
+            }
+          }
+          if (reqsRes.ok) {
+            const data = await reqsRes.json();
+            if (data.requests) setPaymentRequests(data.requests);
+          }
+        } catch {
+          // Fallback to static
+        }
+      })();
+    }
+  }, [sectionTab, workspace.business.id]);
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onToast(language === 'ar' ? 'حجم الملف يجب ألا يتجاوز 5 ميغابايت.' : 'File size must be under 5MB.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPaymentProofData(reader.result as string);
+      setPaymentProofFileName(file.name);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmitPaymentRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPlanForPayment) return;
+    setSubmittingPayment(true);
+    try {
+      const res = await fetch('/api/payment-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          businessName: workspace.business.name,
+          ownerId: workspace.business.ownerId,
+          ownerEmail: workspace.subscription.billingEmail || '',
+          planId: selectedPlanForPayment.id,
+          billingCycle: paymentCycle,
+          proofData: paymentProofData,
+          proofFileName: paymentProofFileName,
+          referenceNumber: paymentRefNumber.trim(),
+          customerNotes: paymentNotes.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to submit payment request.', 'error');
+        return;
+      }
+      onToast(
+        language === 'ar'
+          ? 'تم إرسال طلب الدفع بنجاح! سيقوم المشرف بمراجعته وتفعيل اشتراكك قريباً.'
+          : 'Payment request submitted! The administrator will review and activate your plan.',
+        'success'
+      );
+      setPaymentModalOpen(false);
+      setPaymentRefNumber('');
+      setPaymentNotes('');
+      setPaymentProofData(undefined);
+      setPaymentProofFileName(undefined);
+      // Refresh requests
+      const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`);
+      if (reqsRes.ok) {
+        const d = await reqsRes.json();
+        setPaymentRequests(d.requests || []);
+      }
+    } catch {
+      onToast('Connection error submitting payment request.', 'error');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
 
   const uiMode: UiMode = workspace.business.uiMode || 'simple';
 
@@ -593,63 +718,302 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       )}
 
       {sectionTab === 'billing' && (
-        <div className="space-y-5">
+        <div className="space-y-6">
+          {/* Active Subscription Status Banner */}
           <Card padding="md">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-5 h-5 text-[#FF7A36]" />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#FF7A36]/10 text-[#FF7A36] flex items-center justify-center shrink-0">
+                  <CreditCard className="w-5 h-5" />
+                </div>
                 <div>
-                  <div className="text-sm font-bold">
-                    {language === 'ar' ? 'الخطة الحالية:' : 'Current Plan:'} {workspace.subscription.plan}
+                  <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'الخطة الحالية:' : 'Current Plan:'}{' '}
+                    <span className="text-[#FF7A36] font-bold">
+                      {liveSub?.planName || workspace.subscription.plan.toUpperCase()}
+                    </span>
                   </div>
-                  <div className="text-xs text-[#667085]">
-                    {language === 'ar'
-                      ? 'فوترة المنصة منفصلة تماماً عن مزودي الذكاء المجانيين (BYOK).'
-                      : 'SaaS subscription billing is strictly separated from AI API providers.'}
+                  <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                    {liveSub ? (
+                      <span>
+                        {language === 'ar' ? 'الصلاحية حتى:' : 'Valid until:'}{' '}
+                        <strong className="font-mono-num">{new Date(liveSub.expiresAt).toLocaleDateString()}</strong>
+                        {typeof daysRemaining === 'number' && (
+                          <span className="ms-2">({daysRemaining} {language === 'ar' ? 'يوم متبقي' : 'days left'})</span>
+                        )}
+                      </span>
+                    ) : (
+                      <span>{language === 'ar' ? 'فوترة المنصة منفصلة تماماً عن مزودي الذكاء (BYOK).' : 'SaaS billing is independent of AI providers.'}</span>
+                    )}
                   </div>
                 </div>
               </div>
-              <StatusLabel label={workspace.subscription.status} tone="info" />
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-bold ${
+                    liveSub?.status === 'active'
+                      ? 'bg-[#16A36A]/10 text-[#16A36A]'
+                      : liveSub?.status === 'suspended'
+                      ? 'bg-[#E5484D]/10 text-[#E5484D]'
+                      : 'bg-[#F5A623]/10 text-[#F5A623]'
+                  }`}
+                >
+                  {(liveSub?.status || workspace.subscription.status).toUpperCase()}
+                </span>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setSelectedPlanForPayment(livePlans[1] || livePlans[0] || null);
+                    setPaymentModalOpen(true);
+                  }}
+                >
+                  {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
+                </Button>
+              </div>
             </div>
           </Card>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {plans.map((p) => {
-              const isCurrent = workspace.subscription.plan === p.id;
-              return (
-                <Card key={p.id} padding="md" className="flex flex-col justify-between space-y-4">
-                  <div>
-                    <div className="text-sm font-bold">{p.name}</div>
-                    <div className="font-mono-num text-xl font-bold text-[#FF7A36] mt-1">{p.price}</div>
-                    <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-2 leading-relaxed">
-                      {p.limits}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant={isCurrent ? 'secondary' : 'outline'}
-                    disabled={isCurrent}
-                    onClick={() =>
-                      onToast(
-                        language === 'ar'
-                          ? 'بوابة الدفع غير مفعلة بعد: لا توجد بيانات اعتماد دفع حقيقية لتأكيد الترقية.'
-                          : 'Payment gateway not configured: real payment credentials required before confirming upgrade.',
-                        'info'
-                      )
-                    }
-                  >
-                    {isCurrent
-                      ? language === 'ar'
-                        ? 'خطتك الحالية'
-                        : 'Current Plan'
-                      : language === 'ar'
-                      ? 'طلب ترقية'
-                      : 'Request Upgrade'}
-                  </Button>
-                </Card>
-              );
-            })}
+          {/* Available Plans Catalog */}
+          <div>
+            <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] mb-3">
+              {language === 'ar' ? 'باقات الاشتراك المتاحة' : 'Available Subscription Tiers'}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {(livePlans.length > 0 ? livePlans : plans).map((p: any) => {
+                const planId = p.id;
+                const isCurrent =
+                  (liveSub?.planId || workspace.subscription.plan) === planId;
+                const monthlyPrice = p.priceMonthly !== undefined ? `${p.priceMonthly} ${p.currency || 'DZD'} / mo` : p.price;
+                return (
+                  <Card key={planId} padding="md" className="flex flex-col justify-between space-y-4 border">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</span>
+                        {p.isPopular && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FF7A36] text-white font-bold">
+                            Popular
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono-num text-xl font-bold text-[#FF7A36] mt-2">
+                        {monthlyPrice}
+                      </div>
+                      <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-2 leading-relaxed">
+                        {p.description || p.limits}
+                      </p>
+                      {p.aiLimits && (
+                        <div className="pt-2 text-[11px] text-[#667085] space-y-1">
+                          <div>
+                            • AI: {p.aiLimits.messagesPerMonth === -1 ? 'Unlimited msgs' : `${p.aiLimits.messagesPerMonth} msgs/mo`}
+                          </div>
+                          <div>
+                            • Products: {p.productLimit === -1 ? 'Unlimited' : `${p.productLimit} max`}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <Button
+                      size="sm"
+                      variant={isCurrent ? 'secondary' : 'outline'}
+                      disabled={isCurrent}
+                      onClick={() => {
+                        setSelectedPlanForPayment(p);
+                        setPaymentModalOpen(true);
+                      }}
+                    >
+                      {isCurrent
+                        ? language === 'ar'
+                          ? 'خطتك الحالية'
+                          : 'Current Plan'
+                        : language === 'ar'
+                        ? 'طلب ترقية / دفع'
+                        : 'Request Upgrade'}
+                    </Button>
+                  </Card>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Payment Requests & Invoices History */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              {language === 'ar' ? 'سجل طلبات الدفع والتحويل' : 'Payment Requests & Invoices'}
+            </h3>
+            {paymentRequests.length === 0 ? (
+              <Card padding="md" className="text-center text-xs text-[#667085]">
+                {language === 'ar'
+                  ? 'لم يتم تقديم أي طلبات دفع سابقة بعد.'
+                  : 'No payment requests submitted yet.'}
+              </Card>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] overflow-hidden text-xs">
+                {paymentRequests.map((req: PaymentRequest) => (
+                  <div key={req.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                          {req.planName} ({req.billingCycle})
+                        </span>
+                        <span className="font-mono-num text-[#FF7A36] font-bold">
+                          {req.amount} {req.currency}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#667085]">
+                        Ref: <span className="font-mono-num">{req.referenceNumber || 'N/A'}</span> · Submitted on {new Date(req.createdAt).toLocaleDateString()}
+                      </div>
+                      {req.adminNotes && (
+                        <div className="text-[11px] text-[#3485E4] font-medium">
+                          Admin note: {req.adminNotes}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                          req.status === 'APPROVED'
+                            ? 'bg-[#16A36A]/10 text-[#16A36A]'
+                            : req.status === 'REJECTED'
+                            ? 'bg-[#E5484D]/10 text-[#E5484D]'
+                            : 'bg-[#F5A623]/10 text-[#F5A623]'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Payment Request Submission Modal */}
+          {paymentModalOpen && (
+            <Modal
+              open={paymentModalOpen}
+              onClose={() => setPaymentModalOpen(false)}
+              title={language === 'ar' ? 'تقديم طلب ترقية واشتراك جديد' : 'Submit Subscription Payment Request'}
+              maxWidthClass="max-w-2xl"
+            >
+              <form onSubmit={handleSubmitPaymentRequest} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <SelectField
+                    label={language === 'ar' ? 'الخطة المختارة' : 'Selected Plan'}
+                    value={selectedPlanForPayment?.id || ''}
+                    onChange={(e) => {
+                      const found = livePlans.find((p) => p.id === e.target.value);
+                      if (found) setSelectedPlanForPayment(found);
+                    }}
+                  >
+                    {(livePlans.length > 0 ? livePlans : plans).map((p: { id: string; name: string }) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </SelectField>
+
+                  <SelectField
+                    label={language === 'ar' ? 'دورة الدفع' : 'Billing Cycle'}
+                    value={paymentCycle}
+                    onChange={(e) => setPaymentCycle(e.target.value as any)}
+                  >
+                    <option value="monthly">Monthly (30 Days)</option>
+                    <option value="yearly">Yearly (365 Days — 2 Months Free)</option>
+                  </SelectField>
+                </div>
+
+                {/* Amount preview */}
+                <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] flex justify-between items-center text-xs">
+                  <div>
+                    <span className="text-[#667085]">{language === 'ar' ? 'المبلغ الإجمالي للدفع:' : 'Total Payable Amount:'}</span>
+                    <div className="text-lg font-bold font-mono-num text-[#FF7A36]">
+                      {paymentCycle === 'yearly'
+                        ? (selectedPlanForPayment?.priceYearly || 39000).toLocaleString()
+                        : (selectedPlanForPayment?.priceMonthly || 3900).toLocaleString()}{' '}
+                      {selectedPlanForPayment?.currency || 'DZD'}
+                    </div>
+                  </div>
+                  <span className="text-xs text-[#667085]">
+                    Duration: {paymentCycle === 'yearly' ? '365 Days' : '30 Days'}
+                  </span>
+                </div>
+
+                {/* Bank / CCP / BaridiMob Payment Instructions */}
+                <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-1.5 text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-bold flex items-center gap-1.5 text-[#3485E4]">
+                    <CreditCard className="w-4 h-4" />
+                    <span>{language === 'ar' ? 'معلومات التحويل البنكي و CCP / بريدي موب' : 'Bank & BaridiMob Transfer Instructions'}</span>
+                  </div>
+                  <div className="text-[#667085] dark:text-[#A8B3C7] space-y-0.5 font-mono-num">
+                    <div>RIP BaridiMob: <strong>00799999000123456789</strong></div>
+                    <div>CCP: <strong>12345678 Clé 99</strong></div>
+                    <div>Titulaire: <strong>OrderPilot AI Platform Inc.</strong></div>
+                  </div>
+                  <div className="text-[11px] text-[#667085] pt-1">
+                    {language === 'ar'
+                      ? 'بعد إتمام التحويل، يرجى إدخال رقم المعاملة وإرفاق صورة أو وصل التحويل للمراجعة الفورية.'
+                      : 'After transfer, enter transaction reference and attach receipt for admin approval.'}
+                  </div>
+                </div>
+
+                <InputField
+                  label={language === 'ar' ? 'رقم الحوالة أو وصل الإيداع (Transaction Reference)' : 'Transaction Reference #'}
+                  placeholder="e.g. RIP-2026-987654 or Receipt #445"
+                  value={paymentRefNumber}
+                  onChange={(e) => setPaymentRefNumber(e.target.value)}
+                  required
+                />
+
+                {/* File Upload for Payment Receipt */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'إرفاق إثبات الدفع (صورة الوصل أو PDF)' : 'Payment Receipt Proof (Image or PDF)'}
+                  </label>
+                  <div className="border-2 border-dashed border-[#E5E7EB] dark:border-[#263247] rounded-xl p-4 text-center cursor-pointer hover:bg-black/[0.02]">
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                      id="payment-proof-input"
+                    />
+                    <label htmlFor="payment-proof-input" className="cursor-pointer space-y-1 block">
+                      <Upload className="w-6 h-6 text-[#667085] mx-auto" />
+                      <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                        {paymentProofFileName ? paymentProofFileName : language === 'ar' ? 'اضغط لاختيار صورة الوصل' : 'Click to select receipt file'}
+                      </div>
+                      <div className="text-[11px] text-[#667085]">PNG, JPG, WebP up to 5MB</div>
+                    </label>
+                  </div>
+                  {paymentProofData && paymentProofData.startsWith('data:image') && (
+                    <div className="mt-2 max-h-32 flex items-center justify-center border rounded-lg p-1 bg-black/5">
+                      <img src={paymentProofData} alt="Proof preview" className="max-h-28 object-contain rounded" />
+                    </div>
+                  )}
+                </div>
+
+                <InputField
+                  label={language === 'ar' ? 'ملاحظات إضافية (اختياري)' : 'Customer Notes'}
+                  placeholder="e.g. Paid via BaridiMob app by Ahmed"
+                  value={paymentNotes}
+                  onChange={(e) => setPaymentNotes(e.target.value)}
+                />
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="outline" onClick={() => setPaymentModalOpen(false)}>
+                    {language === 'ar' ? 'إلغاء' : 'Cancel'}
+                  </Button>
+                  <Button variant="primary" type="submit" loading={submittingPayment}>
+                    {language === 'ar' ? 'إرسال طلب الدفع للمراجعة' : 'Submit Payment Request'}
+                  </Button>
+                </div>
+              </form>
+            </Modal>
+          )}
         </div>
       )}
 

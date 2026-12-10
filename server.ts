@@ -5,7 +5,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectFreeProviderRoute } from './src/shared/aiRouter';
 import { sanitizeCustomerMessage } from './src/shared/security';
-import type { AiProviderId, AiProviderState, AiSettings, BusinessKnowledge, ChannelType, Language, Product } from './src/shared/types';
+import type {
+  AiProviderId,
+  AiProviderState,
+  AiSettings,
+  BusinessKnowledge,
+  ChannelType,
+  Currency,
+  Language,
+  Product,
+  SubscriptionPlan,
+  SubscriptionStatus,
+} from './src/shared/types';
 import {
   getBusinessProviderKey,
   hasBusinessProviderKey,
@@ -17,7 +28,39 @@ import {
   invokeProviderChat,
   isGeminiConfiguredOnServer,
 } from './src/server/providers';
-import { requirePlatformAdmin } from './src/server/adminAuth';
+import {
+  requirePlatformAdmin,
+  requireSuperAdmin,
+  verifyAdminBearerToken,
+  type VerifiedAdminContext,
+} from './src/server/adminAuth';
+import {
+  activateSubscriptionManual,
+  bootstrapSuperAdmin,
+  createPaymentRequest,
+  deletePlan,
+  enforceBusinessSubscription,
+  getAdminAuditLogs,
+  getAdminDashboardStats,
+  getAllAdminRoles,
+  getAllPaymentRequests,
+  getAllPlans,
+  getAllSubscriptions,
+  getAllUsersSummary,
+  getBusinessSubscription,
+  getPlanById,
+  grantAdminRole,
+  recordAuditLog,
+  registerOrUpdateBusiness,
+  registerOrUpdateUser,
+  reviewPaymentRequest,
+  revokeAdminRole,
+  setBusinessSuspension,
+  setUserAccountStatus,
+  updateSubscriptionRecord,
+  updateSubscriptionStatus,
+  upsertPlan,
+} from './src/server/superAdminSystem';
 import {
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
@@ -387,10 +430,33 @@ app.get('/api/ai/providers/status/:businessId', (req, res) => {
   });
 });
 
-// ── Admin-Only AI Provider Control Center ───────────────────────────────────
+// ── Admin & Super Admin Session / Bootstrap ─────────────────────────────────
 app.get('/api/admin/ai/session', requirePlatformAdmin, (req, res) => {
-  const adminUser = (req as Request & { adminUser?: { uid: string; email: string } }).adminUser;
-  return res.json({ ok: true, isAdmin: true, email: adminUser?.email || '' });
+  const adminUser = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  return res.json({
+    ok: true,
+    isAdmin: true,
+    isSuperAdmin: Boolean(adminUser?.isSuperAdmin),
+    role: adminUser?.role || 'platform_admin',
+    email: adminUser?.email || '',
+  });
+});
+
+app.post('/api/admin/bootstrap', async (req, res) => {
+  const { idToken, bootstrapSecret } = req.body as { idToken?: string; bootstrapSecret?: string };
+  const authHeader = req.header('authorization') || (idToken ? `Bearer ${idToken}` : '');
+  const result = await verifyAdminBearerToken(authHeader);
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
+  }
+
+  const bootstrapRes = bootstrapSuperAdmin({
+    email: result.admin.email,
+    uid: result.admin.uid,
+    bootstrapSecret,
+  });
+
+  return res.status(bootstrapRes.ok ? 200 : 403).json(bootstrapRes);
 });
 
 app.get('/api/admin/ai/providers', requirePlatformAdmin, (_req, res) => {
@@ -464,6 +530,327 @@ app.post('/api/admin/ai/providers/priority', requirePlatformAdmin, (req, res) =>
   return res.json({ ok: true, providers });
 });
 
+// ── Super Admin Dashboard Stats ─────────────────────────────────────────────
+app.get('/api/admin/stats', requirePlatformAdmin, (_req, res) => {
+  const stats = getAdminDashboardStats();
+  return res.json({ ok: true, stats });
+});
+
+// ── Super Admin User & Account Management ───────────────────────────────────
+app.get('/api/admin/users', requirePlatformAdmin, (_req, res) => {
+  const users = getAllUsersSummary();
+  return res.json({ ok: true, users });
+});
+
+app.post('/api/admin/users/status', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { uid, status, reason } = req.body as {
+    uid?: string;
+    status?: 'active' | 'suspended' | 'deactivated';
+    reason?: string;
+  };
+  if (!uid || !status) {
+    return res.status(400).json({ ok: false, error: 'uid and status are required.' });
+  }
+  const result = setUserAccountStatus({
+    uid,
+    status,
+    reason,
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/admin/businesses/status', requirePlatformAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { businessId, suspended, reason } = req.body as {
+    businessId?: string;
+    suspended?: boolean;
+    reason?: string;
+  };
+  if (!businessId || typeof suspended !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'businessId and suspended are required.' });
+  }
+  const result = setBusinessSuspension({
+    businessId,
+    suspended,
+    reason,
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Registry Synchronization (User & Store Creation) ───────────────────────
+app.post('/api/sync/user', (req, res) => {
+  const { uid, email, displayName, preferredLanguage } = req.body as {
+    uid?: string;
+    email?: string;
+    displayName?: string;
+    preferredLanguage?: 'ar' | 'fr' | 'en';
+  };
+  if (!uid || !email) {
+    return res.status(400).json({ ok: false, error: 'uid and email are required.' });
+  }
+  registerOrUpdateUser({ uid, email, displayName, preferredLanguage });
+  return res.json({ ok: true });
+});
+
+app.post('/api/sync/business', (req, res) => {
+  const { id, ownerId, ownerEmail, name, category, description, language, currency } = req.body as {
+    id?: string;
+    ownerId?: string;
+    ownerEmail?: string;
+    name?: string;
+    category?: string;
+    description?: string;
+    language?: string;
+    currency?: Currency;
+  };
+  if (!id || !ownerId || !name) {
+    return res.status(400).json({ ok: false, error: 'id, ownerId, and name are required.' });
+  }
+  registerOrUpdateBusiness({
+    id,
+    ownerId,
+    ownerEmail,
+    name,
+    category: category || 'General Store',
+    description,
+    language: language || 'ar',
+    currency: currency || 'DZD',
+  });
+  return res.json({ ok: true });
+});
+
+// ── Subscription Plans Management ───────────────────────────────────────────
+app.get('/api/plans', (_req, res) => {
+  const plans = getAllPlans().filter((p) => p.enabled);
+  return res.json({ ok: true, plans });
+});
+
+app.get('/api/admin/plans', requirePlatformAdmin, (_req, res) => {
+  const plans = getAllPlans();
+  return res.json({ ok: true, plans });
+});
+
+app.post('/api/admin/plans', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const plan = req.body as SubscriptionPlan;
+  if (!plan?.id || !plan?.name || typeof plan?.priceMonthly !== 'number') {
+    return res.status(400).json({ ok: false, error: 'Valid plan object with id, name, and priceMonthly required.' });
+  }
+  const saved = upsertPlan(plan, admin?.email || 'admin', admin?.uid || 'admin');
+  return res.json({ ok: true, plan: saved });
+});
+
+app.delete('/api/admin/plans/:id', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const result = deletePlan(req.params.id, admin?.email || 'admin', admin?.uid || 'admin');
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Business Subscriptions Management ───────────────────────────────────────
+app.get('/api/subscriptions/:businessId', (req, res) => {
+  const { businessId } = req.params;
+  if (!businessId) {
+    return res.status(400).json({ error: 'businessId required.' });
+  }
+  const sub = getBusinessSubscription(businessId);
+  const plan = getPlanById(sub.planId) || getAllPlans()[0];
+  const now = Date.now();
+  const expiresAtMs = new Date(sub.expiresAt).getTime();
+  const daysRemaining = Math.max(0, Math.ceil((expiresAtMs - now) / (1000 * 60 * 60 * 24)));
+
+  return res.json({
+    ok: true,
+    subscription: sub,
+    plan,
+    daysRemaining,
+    isExpired: now > expiresAtMs || sub.status === 'expired',
+    isSuspended: sub.status === 'suspended',
+  });
+});
+
+app.get('/api/admin/subscriptions', requirePlatformAdmin, (_req, res) => {
+  const subscriptions = getAllSubscriptions();
+  return res.json({ ok: true, subscriptions });
+});
+
+app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { businessId, businessName, ownerEmail, planId, billingCycle, durationDays, notes } = req.body as {
+    businessId?: string;
+    businessName?: string;
+    ownerEmail?: string;
+    planId?: string;
+    billingCycle?: 'monthly' | 'yearly';
+    durationDays?: number;
+    notes?: string;
+  };
+  if (!businessId || !planId) {
+    return res.status(400).json({ ok: false, error: 'businessId and planId are required.' });
+  }
+  const sub = activateSubscriptionManual({
+    businessId,
+    businessName,
+    ownerEmail,
+    planId,
+    billingCycle,
+    durationDays,
+    notes,
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+  });
+  return res.json({ ok: true, subscription: sub });
+});
+
+app.post('/api/admin/subscriptions/status', requirePlatformAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { businessId, status, reason, extendDays } = req.body as {
+    businessId?: string;
+    status?: SubscriptionStatus;
+    reason?: string;
+    extendDays?: number;
+  };
+  if (!businessId || !status) {
+    return res.status(400).json({ ok: false, error: 'businessId and status are required.' });
+  }
+  const sub = updateSubscriptionStatus({
+    businessId,
+    status,
+    reason,
+    extendDays,
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+  });
+  return res.json({ ok: true, subscription: sub });
+});
+
+// ── Payment Requests Management ────────────────────────────────────────────
+app.post('/api/payment-requests', (req, res) => {
+  const {
+    businessId,
+    businessName,
+    ownerId,
+    ownerEmail,
+    planId,
+    billingCycle,
+    proofData,
+    proofFileName,
+    referenceNumber,
+    customerNotes,
+  } = req.body as {
+    businessId?: string;
+    businessName?: string;
+    ownerId?: string;
+    ownerEmail?: string;
+    planId?: string;
+    billingCycle?: 'monthly' | 'yearly';
+    proofData?: string;
+    proofFileName?: string;
+    referenceNumber?: string;
+    customerNotes?: string;
+  };
+
+  if (!businessId || !planId || !ownerId) {
+    return res.status(400).json({ ok: false, error: 'businessId, ownerId, and planId are required.' });
+  }
+
+  const created = createPaymentRequest({
+    businessId,
+    businessName: businessName || `Store #${businessId.slice(0, 8)}`,
+    ownerId,
+    ownerEmail: ownerEmail || '',
+    planId,
+    billingCycle: billingCycle || 'monthly',
+    proofData,
+    proofFileName,
+    referenceNumber,
+    customerNotes,
+  });
+
+  return res.json({ ok: true, request: created });
+});
+
+app.get('/api/payment-requests/:businessId', (req, res) => {
+  const { businessId } = req.params;
+  const all = getAllPaymentRequests();
+  const businessRequests = all.filter((r) => r.businessId === businessId);
+  return res.json({ ok: true, requests: businessRequests });
+});
+
+app.get('/api/admin/payment-requests', requirePlatformAdmin, (_req, res) => {
+  const requests = getAllPaymentRequests();
+  return res.json({ ok: true, requests });
+});
+
+app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { status, adminNotes, durationDays } = req.body as {
+    status?: 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
+    adminNotes?: string;
+    durationDays?: number;
+  };
+  if (!status) {
+    return res.status(400).json({ ok: false, error: 'status is required.' });
+  }
+  const result = reviewPaymentRequest({
+    requestId: req.params.id,
+    status,
+    adminNotes,
+    durationDays,
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Super Admin Roles & Team ────────────────────────────────────────────────
+app.get('/api/admin/roles', requireSuperAdmin, (_req, res) => {
+  const roles = getAllAdminRoles();
+  return res.json({ ok: true, roles });
+});
+
+app.post('/api/admin/roles/grant', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { email, role } = req.body as {
+    email?: string;
+    role?: 'super_admin' | 'platform_admin' | 'billing_admin' | 'support_admin';
+  };
+  if (!email || !role) {
+    return res.status(400).json({ ok: false, error: 'email and role are required.' });
+  }
+  const result = grantAdminRole({
+    email,
+    role,
+    grantedByEmail: admin?.email || 'super_admin',
+    grantedByUid: admin?.uid || 'super_admin',
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/admin/roles/revoke', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { email } = req.body as { email?: string };
+  if (!email) {
+    return res.status(400).json({ ok: false, error: 'email is required.' });
+  }
+  const result = revokeAdminRole({
+    email,
+    adminEmail: admin?.email || 'super_admin',
+    adminUid: admin?.uid || 'super_admin',
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Admin Audit Logs ────────────────────────────────────────────────────────
+app.get('/api/admin/audit-logs', requirePlatformAdmin, (_req, res) => {
+  const logs = getAdminAuditLogs(200);
+  return res.json({ ok: true, logs });
+});
+
 // ── Server-Side Free AI Router & Employee Inference ─────────────────────────
 app.post('/api/ai/reply', async (req, res) => {
   const {
@@ -492,6 +879,17 @@ app.post('/api/ai/reply', async (req, res) => {
 
   if (!businessId || !customerMessage || !knowledge) {
     return res.status(400).json({ error: 'Missing required fields for AI generation.' });
+  }
+
+  // Backend Subscription & Account Status Enforcement
+  const enforcement = enforceBusinessSubscription(businessId, 'ai_reply');
+  if (!enforcement.allowed) {
+    return res.status(enforcement.httpStatus || 403).json({
+      ok: false,
+      autoRepliesPaused: true,
+      reasonCode: enforcement.reasonCode,
+      error: enforcement.errorMessage,
+    });
   }
 
   const sanitizedMsg = sanitizeCustomerMessage(customerMessage);
