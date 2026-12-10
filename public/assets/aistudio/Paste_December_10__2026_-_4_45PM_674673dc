@@ -1,0 +1,1473 @@
+# MASTER BUILD PROMPT: ORDERPILOT AI
+## Complete Multi-Tenant SaaS E-Commerce Messaging & Order Management Platform
+
+Act as a senior product designer, SaaS architect, full-stack engineer, AI engineer, database engineer, security specialist, and QA engineer.
+
+Build a complete, functional, production-oriented SaaS application named **OrderPilot AI**.
+
+Do not build only a landing page, dashboard mockup, static prototype, or simple chatbot. Build a real multi-page application with working navigation, database persistence, authentication, business management, AI integrations, messaging architecture, order workflows, analytics, onboarding, and a complete interactive learning center.
+
+Every visible button must have a real action. Every form must validate and save data. Every setting must affect application behavior. Never simulate a successful external integration.
+
+If external credentials are unavailable, implement the integration adapter, configuration interface, setup instructions, and a clearly labeled demo mode.
+
+---
+
+# 1. PRODUCT IDENTITY
+
+Product name: OrderPilot AI
+
+Product category:
+AI-powered business messaging, sales automation, customer support, and order management SaaS.
+
+Main promise:
+
+"Your AI employee for customer conversations and orders."
+
+OrderPilot AI helps online stores manage:
+- Instagram messages.
+- WhatsApp Business messages.
+- Facebook Messenger.
+- Product questions.
+- Customer support.
+- Order collection.
+- Order review and approval.
+- Customer records.
+- Business analytics.
+
+Target users:
+- Small online stores.
+- Clothing stores.
+- Electronics stores.
+- Cosmetics stores.
+- Food businesses.
+- Local Algerian businesses.
+- Arabic and French-speaking businesses.
+- International small businesses.
+
+Supported interface languages:
+1. Arabic (complete RTL).
+2. French.
+3. English.
+
+Default language: Arabic if selected by the user during onboarding.
+
+Default currency: DZD, with support for EUR, USD, and other currencies.
+
+---
+
+# 2. VISUAL IDENTITY AND DESIGN SYSTEM
+
+Create a premium, modern, trustworthy SaaS design.
+
+The design should feel like a professional commercial software product, not a generic AI-generated dashboard.
+
+## Brand personality
+
+- Modern.
+- Reliable.
+- Intelligent.
+- Simple.
+- Professional.
+- Friendly.
+- Fast.
+- Clear.
+
+## Logo
+
+Create an original vector-style logo using SVG.
+
+Logo concept:
+- A stylized letter O.
+- Integrate a small message bubble and a forward-moving arrow.
+- The icon should communicate conversations, orders, and automation.
+- Use a geometric, minimal design.
+- Do not use copied logos from other companies.
+
+Create:
+- Full logo with "OrderPilot AI" text.
+- Icon-only logo.
+- White logo for dark backgrounds.
+- Dark logo for light backgrounds.
+- Favicon.
+- App loading logo.
+
+Use a consistent SVG source for the logo.
+
+Logo dimensions:
+- Full logo: approximately 190 x 42 px.
+- Sidebar logo: approximately 160 x 36 px.
+- Icon: 40 x 40 px.
+- Favicon: 32 x 32 px.
+- Mobile logo: 36 x 36 px.
+
+## Color palette
+
+Use these exact design tokens as the initial theme:
+
+Primary dark:
+#101828
+
+Secondary dark:
+#172033
+
+Sidebar:
+#111827
+
+Primary orange:
+#FF7A36
+
+Orange hover:
+#F06425
+
+Orange light:
+#FFF0E8
+
+Main background:
+#F5F7FB
+
+Card background:
+#FFFFFF
+
+Main text:
+#172033
+
+Secondary text:
+#667085
+
+Border:
+#E5E7EB
+
+Success:
+#16A36A
+
+Warning:
+#F5A623
+
+Danger:
+#E5484D
+
+Information:
+#3485E4
+
+Dark mode:
+- Background: #0B1220
+- Cards: #111C2E
+- Sidebar: #0A1020
+- Text: #F8FAFC
+- Secondary text: #A8B3C7
+- Border: #263247
+- Primary accent: #FF7A36
+
+Use orange only for important actions and highlights. Do not paint every element orange.
+
+## Typography
+
+Use:
+- Inter for English.
+- Inter or a compatible French font for French.
+- Cairo or Tajawal for Arabic.
+
+Typography scale:
+- Main page title: 28 px desktop, 23 px mobile.
+- Section title: 20 px.
+- Card title: 16 px.
+- Body text: 14 px.
+- Secondary text: 12 px.
+- Button text: 14 px.
+- Main numbers: 28–34 px.
+
+Use consistent font weights:
+- 400 regular.
+- 500 medium.
+- 600 semibold.
+- 700 bold.
+
+## Spacing and dimensions
+
+Use an 8-point spacing system.
+
+Desktop:
+- Sidebar width: 250 px expanded.
+- Sidebar collapsed width: 76 px.
+- Top navigation height: 68 px.
+- Main content padding: 28 px.
+- Standard card radius: 14 px.
+- Large card radius: 18 px.
+- Button height: 42–46 px.
+- Input height: 44 px.
+- Maximum content width: 1600 px.
+
+Tablet:
+- Collapsible sidebar.
+- Main padding: 20 px.
+- Responsive grids.
+
+Mobile:
+- Sidebar becomes a slide-out navigation drawer.
+- Top bar height: 60 px.
+- Main padding: 14–16 px.
+- Cards stack vertically.
+- Touch targets minimum 44 x 44 px.
+- Forms use full width.
+- Tables become responsive cards or horizontal scrolling layouts.
+- Important actions remain accessible.
+
+Use responsive breakpoints:
+- Mobile: 0–639 px.
+- Tablet: 640–1023 px.
+- Desktop: 1024 px and above.
+- Wide desktop: 1440 px and above.
+
+## UI components
+
+Build a consistent reusable component library:
+- Primary buttons.
+- Secondary buttons.
+- Ghost buttons.
+- Danger buttons.
+- Icon buttons.
+- Dropdown menus.
+- Search fields.
+- Text inputs.
+- Password inputs.
+- Textareas.
+- Select menus.
+- Multi-select fields.
+- Checkboxes.
+- Radio groups.
+- Toggle switches.
+- Date pickers.
+- Tabs.
+- Badges.
+- Tooltips.
+- Confirmation dialogs.
+- Toast notifications.
+- Empty states.
+- Loading skeletons.
+- Error states.
+- Progress bars.
+- Pagination.
+- Tables.
+- Cards.
+- Charts.
+- Side panels.
+- Modals.
+
+Buttons:
+- Primary: orange background, white text.
+- Secondary: neutral background, dark text.
+- Outline: transparent background with border.
+- Danger: red background or red outline.
+- Disabled: muted color and no interaction.
+
+Buttons must have:
+- Hover state.
+- Focus state.
+- Active state.
+- Disabled state.
+- Loading state when performing asynchronous operations.
+
+Never use decorative buttons that do nothing.
+
+Use Lucide-style icons consistently. Do not mix unrelated icon styles.
+
+---
+
+# 3. APPLICATION ARCHITECTURE
+
+Build a maintainable full-stack application.
+
+Preferred stack:
+- React.
+- TypeScript.
+- Tailwind CSS.
+- Reusable component architecture.
+- Node.js server-side API.
+- Firebase Authentication.
+- Cloud Firestore.
+- Firebase Storage.
+- Firebase Cloud Messaging where supported.
+- Server-side integration adapters.
+- Deployment-ready architecture.
+
+Use the framework and environment supported by the build platform. Do not create an architecture that cannot actually run there.
+
+Separate:
+- UI components.
+- Pages.
+- Hooks.
+- Services.
+- API clients.
+- Database logic.
+- AI providers.
+- Integration adapters.
+- Validation schemas.
+- Authentication.
+- Permissions.
+- Utility functions.
+
+Do not put secret keys in frontend source code.
+
+All privileged operations must run server-side.
+
+---
+
+# 4. AUTHENTICATION AND ACCOUNT MANAGEMENT
+
+Create:
+- Registration.
+- Login.
+- Logout.
+- Forgot password.
+- Password reset.
+- Email verification.
+- Google sign-in if supported.
+- Protected application routes.
+- Session management.
+- Account settings.
+- Profile editing.
+- Account deletion request.
+
+A user must not access another user's business data.
+
+Implement proper authorization and tenant isolation.
+
+---
+
+# 5. FIRST-TIME ONBOARDING WIZARD
+
+After registration, show a professional step-by-step onboarding experience.
+
+Steps:
+
+1. Welcome to OrderPilot AI.
+2. Enter business name.
+3. Choose business category.
+4. Choose language.
+5. Choose currency.
+6. Add business description.
+7. Add products.
+8. Configure delivery areas and fees.
+9. Configure business working hours.
+10. Select messaging channels.
+11. Configure AI providers.
+12. Test AI with a sample message.
+13. Complete setup.
+
+Requirements:
+- Progress indicator.
+- Previous and Next buttons.
+- Save progress automatically.
+- Resume incomplete onboarding.
+- Skip optional steps.
+- Explain every important setting.
+- Show a completion checklist.
+- Provide a final test before activation.
+
+Never activate a real channel without verified credentials and successful connection testing.
+
+---
+
+# 6. MAIN APPLICATION NAVIGATION
+
+Create a collapsible sidebar with these sections:
+
+1. Overview.
+2. Unified Inbox.
+3. AI Employee.
+4. Orders.
+5. Products.
+6. Customers.
+7. Automations.
+8. Analytics.
+9. Integrations.
+10. AI Providers.
+11. Academy.
+12. Notifications.
+13. Settings.
+
+Sidebar behavior:
+- Expanded by default on desktop.
+- Collapsible.
+- Icon and label.
+- Active page highlight.
+- Tooltip when collapsed.
+- Mobile drawer.
+- Preserve the current page when switching theme or language.
+
+Top navigation:
+- Current page title.
+- Global search.
+- Notification icon.
+- Help icon.
+- Language selector.
+- Theme selector.
+- User avatar and menu.
+
+---
+
+# 7. OVERVIEW DASHBOARD
+
+Create a real dashboard using database information.
+
+Statistics:
+- Total conversations.
+- New conversations.
+- Unread messages.
+- AI replies.
+- Human replies.
+- New orders.
+- Orders awaiting approval.
+- Approved orders.
+- Cancelled orders.
+- Confirmed revenue.
+- Estimated revenue.
+- Average response time.
+- AI resolution rate.
+
+Charts:
+- Orders over time.
+- Sales over time.
+- Messages by channel.
+- AI versus human replies.
+- Best-selling products.
+- Order status distribution.
+
+Dashboard sections:
+- Recent conversations.
+- Recent orders.
+- Pending approvals.
+- AI activity.
+- Channel health.
+- Low-stock products.
+- Recent notifications.
+
+Filters:
+- Today.
+- Last 7 days.
+- Last 30 days.
+- Custom date range.
+
+Do not display invented statistics. Demo statistics must be labeled as demo data.
+
+---
+
+# 8. UNIFIED INBOX
+
+Build a functional unified messaging inbox.
+
+Channels:
+- Instagram.
+- WhatsApp.
+- Facebook Messenger.
+
+Layout:
+- Left conversation list.
+- Middle message area.
+- Right customer information panel.
+
+Conversation features:
+- Search.
+- Channel filters.
+- Unread filter.
+- Customer name.
+- Last message.
+- Timestamp.
+- Conversation status.
+- Priority.
+- Tags.
+- Assignment to team member.
+- Conversation history.
+- Customer profile.
+
+Message features:
+- Text messages.
+- Message timestamps.
+- Delivery status when supported.
+- Attachments when supported by the provider.
+- Manual reply.
+- AI suggested reply.
+- AI automatic reply.
+- Internal notes.
+- Conversation assignment.
+- Resolve conversation.
+- Reopen conversation.
+
+AI controls:
+- Pause AI for this conversation.
+- Resume AI.
+- Take over manually.
+- Generate suggested reply.
+- Regenerate reply.
+- Explain AI response.
+
+Never claim that a message was sent until the external provider confirms success.
+
+If sending fails, show a visible error and allow retry.
+
+Implement duplicate webhook protection and message idempotency.
+
+---
+
+# 9. AI EMPLOYEE
+
+The AI Employee is the core product.
+
+It should act as a virtual sales and customer support employee.
+
+Capabilities:
+- Answer product questions.
+- Explain product features.
+- Check real product availability.
+- Provide real prices.
+- Explain delivery policies.
+- Collect customer order information.
+- Extract order details.
+- Ask for missing information.
+- Answer frequently asked questions.
+- Handle complaints.
+- Provide after-sales assistance.
+- Detect purchase intent.
+- Escalate complicated conversations to a human.
+- Understand Arabic.
+- Understand Algerian Darija.
+- Understand French.
+- Understand English.
+- Handle spelling mistakes and informal writing.
+
+The AI must use the business knowledge base and database.
+
+Never invent:
+- Prices.
+- Discounts.
+- Stock.
+- Delivery fees.
+- Delivery dates.
+- Product variants.
+- Refund policies.
+- Business hours.
+
+If information is unavailable, ask the owner or tell the customer that confirmation is needed.
+
+## AI configuration page
+
+Include:
+- Enable/disable AI.
+- Automatic replies toggle.
+- Suggested replies toggle.
+- Default response language.
+- Tone selection.
+- Maximum response length.
+- Welcome message.
+- Business instructions.
+- Restricted subjects.
+- Escalation rules.
+- Daily message limit.
+- Maximum conversation turns.
+- Human approval requirements.
+- AI response history.
+- Test conversation panel.
+
+Tone options:
+- Professional.
+- Friendly.
+- Short and direct.
+- Formal.
+- Sales-oriented.
+
+Provide a live test panel showing customer input and AI response.
+
+---
+
+# 10. FREE AI API PROVIDER ENGINE
+
+This is a critical requirement.
+
+Build a provider-independent AI engine that prioritizes genuinely free API usage with provider-enforced limits.
+
+The product owner must not be forced to pay for AI usage.
+
+Do not silently use paid models.
+
+## Initial providers
+
+Implement adapters for:
+
+1. OpenRouter Free Models.
+2. Google Gemini API Free Tier.
+3. Groq API, only when a free tier and compatible model are available to the account.
+4. Optional local Ollama integration.
+
+Provider availability and model availability must be checked dynamically.
+
+Do not hardcode outdated model IDs.
+
+Use provider documentation or model-list endpoints where available.
+
+For OpenRouter:
+- Discover available free models.
+- Support models with the `:free` suffix.
+- Support the official free model router where compatible.
+- Never select a paid model accidentally.
+
+For Gemini:
+- Discover or configure currently available free-tier models.
+- Respect project and model quotas.
+- Never assume all Gemini models are free.
+
+For Groq:
+- Check available models and account limits.
+- Do not assume unlimited usage.
+
+For Ollama:
+- Offer local inference as an optional advanced integration.
+- Explain that the business owner must run Ollama locally.
+- Do not claim a cloud server can automatically access the owner's local machine.
+
+## API provider settings page
+
+Create a professional provider management page.
+
+Each provider card must show:
+- Provider logo or icon.
+- Provider name.
+- Free or paid classification.
+- Connection status.
+- Selected model.
+- API key status.
+- Remaining quota when the provider exposes it.
+- Rate limit information when available.
+- Last successful request.
+- Last error.
+- Daily usage.
+- Monthly usage if available.
+
+Buttons:
+- Add API Key.
+- Test Connection.
+- Refresh Models.
+- Set as Primary.
+- Set as Backup.
+- Disable.
+- Remove Key.
+- View Documentation.
+
+The API key input must:
+- Be masked.
+- Include show/hide control.
+- Validate before saving.
+- Never appear in logs.
+- Never be returned to frontend after saving.
+- Be encrypted at rest.
+- Be isolated by business account.
+
+Show a clear warning before saving a key.
+
+## Free provider routing
+
+Implement this routing logic:
+
+1. Choose the first enabled provider with available free quota.
+2. Select a compatible free model.
+3. Send the request server-side.
+4. Record usage and provider response metadata.
+5. If rate limited, quota exhausted, unavailable, or temporarily failing, try the next eligible free provider.
+6. Apply bounded retries with exponential backoff.
+7. Prevent duplicate messages.
+8. Never fall back to a paid model.
+9. Never purchase credits automatically.
+10. Never upgrade an account automatically.
+
+When all free providers are unavailable:
+- Pause automatic AI replies.
+- Preserve incoming messages.
+- Notify the business owner.
+- Show a clear "Free AI quota exhausted" status.
+- Allow manual replies.
+- Resume automatically after a verified quota reset or successful provider check.
+
+Do not repeatedly retry exhausted quotas.
+
+Use provider-specific reset information if available. Otherwise show "Reset time unknown" instead of guessing.
+
+## Quota tracking
+
+Create a usage tracking system.
+
+Track:
+- Requests.
+- Successful requests.
+- Failed requests.
+- Rate-limit errors.
+- Token usage when provided.
+- Provider.
+- Model.
+- Business ID.
+- Date.
+- Request type.
+
+Display:
+- Used today.
+- Remaining requests if known.
+- Provider limit if known.
+- Usage history.
+- Current primary provider.
+- Current backup provider.
+- Quota exhaustion warnings.
+
+Never invent quota numbers. If the provider does not expose the remaining quota, show "Not provided by provider".
+
+Do not treat a local counter as the provider's authoritative quota.
+
+Local counters are for internal usage monitoring only.
+
+## BYOK policy
+
+Each business owner can provide their own API key.
+
+Never share one user's API key with another business.
+
+Never pool users' free quotas.
+
+Never create fake accounts or rotate accounts to bypass provider restrictions.
+
+Respect provider terms of service.
+
+The application must be usable in demo mode without any API key.
+
+## AI provider architecture
+
+Create a common interface for all providers.
+
+Each provider adapter must implement:
+- Validate credentials.
+- Test connection.
+- List available models.
+- Check model capability.
+- Send chat request.
+- Parse response.
+- Return usage metadata.
+- Classify errors.
+- Report rate limits where available.
+
+Handle:
+- 401 authentication errors.
+- 403 permission errors.
+- 404 model unavailable.
+- 429 quota or rate limit.
+- 500 provider errors.
+- Timeouts.
+- Invalid responses.
+- Network errors.
+
+All AI responses must be validated on the server before use.
+
+Never trust an AI response as an authorized action.
+
+---
+
+# 11. BUSINESS KNOWLEDGE BASE
+
+Create a knowledge management section.
+
+Fields:
+- Business name.
+- Business description.
+- Contact information.
+- Working hours.
+- Delivery policy.
+- Delivery areas.
+- Delivery fees.
+- Returns policy.
+- Refund policy.
+- Frequently asked questions.
+- Custom instructions.
+- Supported languages.
+
+Allow:
+- Add.
+- Edit.
+- Delete.
+- Search.
+- Import CSV.
+- Export data.
+
+All information must belong to the correct business.
+
+---
+
+# 12. PRODUCTS AND INVENTORY
+
+Build full product CRUD.
+
+Product fields:
+- Name.
+- Description.
+- SKU.
+- Category.
+- Price.
+- Sale price.
+- Stock quantity.
+- Images.
+- Variants.
+- Sizes.
+- Colors.
+- Availability.
+- Created date.
+
+Features:
+- Search.
+- Filters.
+- Categories.
+- Low-stock alerts.
+- Stock adjustment.
+- Bulk import.
+- Bulk export.
+- Product detail page.
+
+The AI must retrieve current product facts from this database.
+
+---
+
+# 13. ORDER MANAGEMENT
+
+Build a complete order management system.
+
+Order information:
+- Unique order ID.
+- Business ID.
+- Customer.
+- Phone.
+- Address.
+- Channel.
+- Products.
+- Quantities.
+- Variants.
+- Product prices.
+- Delivery fee.
+- Total.
+- Conversation reference.
+- AI extraction result.
+- Approval status.
+- Creation date.
+- Update date.
+
+Statuses:
+- New.
+- Collecting Information.
+- Ready for Approval.
+- Approved.
+- Rejected.
+- Preparing.
+- Submitted to Delivery.
+- Delivered.
+- Cancelled.
+
+Workflow:
+
+1. Customer sends a message.
+2. AI understands purchase intent.
+3. AI asks for missing information.
+4. AI extracts order information.
+5. Backend validates products, stock, prices, quantities, and delivery details.
+6. Create an order draft.
+7. Notify the business owner.
+8. Owner reviews and edits.
+9. Owner approves or rejects.
+10. Owner manually sends the order to the delivery company.
+11. Owner updates delivery status.
+
+Critical:
+The platform must NOT automatically submit orders to delivery companies.
+
+Only the business owner controls the final approval and delivery submission.
+
+Never create duplicate orders from repeated webhooks.
+
+Show a clear order confirmation summary before approval.
+
+---
+
+# 14. CUSTOMER CRM
+
+Customer profile:
+- Full name.
+- Phone number.
+- Channel.
+- Conversation history.
+- Order history.
+- Tags.
+- Notes.
+- Total orders.
+- Confirmed spending.
+- Last interaction.
+
+Features:
+- Search.
+- Filters.
+- Customer details.
+- Export.
+- Data deletion requests.
+- Duplicate customer detection.
+
+---
+
+# 15. AUTOMATION BUILDER
+
+Create a visual automation system.
+
+Triggers:
+- New message.
+- New customer.
+- Order created.
+- Order approved.
+- Order cancelled.
+- Low stock.
+- Conversation inactive.
+
+Conditions:
+- Channel.
+- Product.
+- Customer tag.
+- Order status.
+- Business hours.
+- Message intent.
+
+Actions:
+- Send a reply.
+- Notify owner.
+- Assign conversation.
+- Add tag.
+- Create order draft.
+- Pause AI.
+- Escalate to human.
+
+Dangerous or irreversible actions require human approval.
+
+---
+
+# 16. NOTIFICATIONS
+
+Build an in-app notification center.
+
+Notify users about:
+- New messages.
+- New customers.
+- New order drafts.
+- Orders awaiting approval.
+- Order updates.
+- Low stock.
+- API failures.
+- AI quota exhaustion.
+- Integration disconnection.
+- Security events.
+
+Support browser notifications only after permission is granted.
+
+Include:
+- Mark as read.
+- Mark all as read.
+- Delete.
+- Filter.
+- Notification preferences.
+
+---
+
+# 17. ANALYTICS
+
+Create real analytics pages.
+
+Metrics:
+- Total sales.
+- Confirmed revenue.
+- Estimated revenue.
+- Orders.
+- Conversion rate.
+- Average order value.
+- Messages.
+- Average response time.
+- AI resolution rate.
+- Human takeover rate.
+- Product performance.
+- Channel performance.
+- Customer growth.
+
+Provide:
+- Date filters.
+- Charts.
+- Export CSV.
+- Clear metric definitions.
+
+Never treat unapproved order drafts as confirmed revenue.
+
+---
+
+# 18. OFFICIAL CHANNEL INTEGRATIONS
+
+Implement integration adapters for:
+
+- Meta Instagram Messaging API.
+- WhatsApp Business Platform / Cloud API.
+- Facebook Messenger Platform.
+
+Use official APIs only.
+
+Requirements:
+- Secure OAuth where supported.
+- Webhook verification.
+- Webhook signature validation.
+- Secure token storage.
+- Token expiration handling.
+- Reconnection flow.
+- Disconnect flow.
+- Connection health.
+- Setup instructions.
+- Integration testing.
+
+Create internal backend endpoints for:
+- Instagram webhooks.
+- Messenger webhooks.
+- WhatsApp webhooks.
+- Connection status.
+- Connect and disconnect.
+- Test connection.
+
+Do not claim a channel is connected without a verified successful connection.
+
+Do not ask users for their social media passwords.
+
+If Meta credentials are unavailable, show a setup wizard and a clearly labeled demo integration.
+
+---
+
+# 19. INTERACTIVE ACADEMY AND GUIDED TOURS
+
+This feature is mandatory.
+
+Build a complete learning center inside OrderPilot AI.
+
+The goal is to help a new business owner understand the product without needing external tutorials.
+
+## Guided tours
+
+Create tours for:
+- Dashboard.
+- Unified Inbox.
+- AI Employee.
+- Products.
+- Orders.
+- Customers.
+- Automations.
+- Analytics.
+- Integrations.
+- AI Providers.
+- Settings.
+
+Use:
+- Spotlight highlights.
+- Dimmed background overlay.
+- Contextual tooltips.
+- Next button.
+- Previous button.
+- Skip button.
+- Finish button.
+- Progress indicator.
+- Step counter.
+
+The tour must work on desktop and mobile.
+
+## Contextual help
+
+Every important page should have:
+- "Show me how" button.
+- Help icon.
+- Short explanations.
+- Example data.
+- Links to related lessons.
+
+## Practice mode
+
+Create a safe practice environment with fictional:
+- Products.
+- Customers.
+- Conversations.
+- Orders.
+- AI replies.
+
+Users can practice without sending real messages.
+
+Clearly label all simulated data.
+
+## Video academy
+
+Create a video lesson library.
+
+Categories:
+- Getting Started.
+- Connecting Channels.
+- Configuring AI.
+- Managing Products.
+- Managing Orders.
+- Using Analytics.
+- Automations.
+- Security and Privacy.
+
+Do not invent external video URLs.
+
+Allow administrators to add real video URLs later.
+
+## Learning progress
+
+Track:
+- Completed lessons.
+- Completed tours.
+- Current learning level.
+- Onboarding checklist.
+- Last lesson.
+- Completion percentage.
+
+---
+
+# 20. SUBSCRIPTIONS AND BILLING
+
+Create subscription-ready architecture.
+
+Plans:
+- Free Trial.
+- Starter.
+- Pro.
+- Business.
+
+Possible plan limits:
+- Number of conversations.
+- Number of team members.
+- Number of connected channels.
+- Number of products.
+- Number of orders.
+- Automation limits.
+- Analytics features.
+
+Do not hardcode false payment confirmations.
+
+Do not integrate a payment gateway unless credentials and documentation are available.
+
+Build a billing interface with:
+- Current plan.
+- Usage.
+- Upgrade page.
+- Plan comparison.
+- Billing history.
+- Payment status.
+
+Keep billing logic separate from AI API provider billing.
+
+---
+
+# 21. TEAM MANAGEMENT
+
+Roles:
+- Owner.
+- Admin.
+- Manager.
+- Support Agent.
+- Viewer.
+
+Implement:
+- Invite member.
+- Remove member.
+- Change role.
+- Permissions.
+- Activity logs.
+- Team assignment.
+
+Enforce permissions on the backend, not only in the interface.
+
+---
+
+# 22. SETTINGS
+
+Build a complete settings center.
+
+Sections:
+
+1. Personal Profile.
+2. Business Profile.
+3. Language and Region.
+4. Appearance.
+5. Notifications.
+6. AI Behavior.
+7. AI Providers and API Keys.
+8. Messaging Channels.
+9. Products and Inventory.
+10. Delivery Settings.
+11. Team and Permissions.
+12. Subscription and Billing.
+13. Privacy and Security.
+14. Data Export.
+15. Account Deletion.
+
+Every setting must persist and actually affect application behavior.
+
+Include Save Changes, Cancel, Reset to Default, and confirmation dialogs where appropriate.
+
+---
+
+# 23. SECURITY AND PRIVACY
+
+Implement:
+- Multi-tenant isolation.
+- Authentication.
+- Role-based access control.
+- Server-side validation.
+- Secure database rules.
+- Rate limiting.
+- Secure HTTP headers.
+- CSRF protection where applicable.
+- Webhook signature verification.
+- API secret encryption.
+- Audit logs.
+- Input sanitization.
+- Output encoding.
+- Secure session handling.
+- Data export.
+- Data deletion.
+- Retention controls.
+
+Treat incoming customer messages as untrusted input.
+
+Protect against prompt injection.
+
+Never expose:
+- API keys.
+- System prompts.
+- Other businesses' data.
+- Internal database credentials.
+- Private customer information.
+
+Never allow an AI model to execute arbitrary database queries or code.
+
+AI-generated actions must pass through authorized backend functions.
+
+Minimize customer personal data sent to AI providers.
+
+Clearly disclose which external AI provider processes customer messages.
+
+Review each provider's data handling terms before production use.
+
+---
+
+# 24. DATABASE STRUCTURE
+
+Create appropriate collections or tables for:
+
+- users.
+- businesses.
+- businessMembers.
+- products.
+- categories.
+- customers.
+- conversations.
+- messages.
+- orders.
+- automations.
+- aiSettings.
+- aiProviders.
+- aiUsageRecords.
+- businessKnowledge.
+- integrations.
+- notifications.
+- subscriptions.
+- auditLogs.
+- academyProgress.
+- tutorials.
+- videoLessons.
+
+Every business-owned record must include a businessId.
+
+Enforce access control and indexes.
+
+Do not rely on frontend filters for data isolation.
+
+---
+
+# 25. DEMO MODE
+
+Create a fully functional demo environment.
+
+Include:
+- Sample business.
+- Sample products.
+- Sample customers.
+- Sample conversations.
+- Sample orders.
+- Sample analytics.
+- Sample AI provider states.
+
+Demo mode must:
+- Be clearly labeled.
+- Never send real messages.
+- Never connect real channels.
+- Never claim a real API request happened.
+- Allow resetting demo data.
+
+If no AI API key is configured, provide a scripted demo assistant and clearly label it as simulated.
+
+---
+
+# 26. ERROR HANDLING AND SYSTEM HEALTH
+
+Create:
+- Global error handling.
+- API error messages.
+- Loading states.
+- Retry controls.
+- Offline states.
+- Integration health indicators.
+- AI provider health indicators.
+- Database connection handling.
+
+Do not hide failures.
+
+Never show a success message before a successful operation.
+
+Provide useful error messages in Arabic, French, and English.
+
+---
+
+# 27. TESTING AND QUALITY ASSURANCE
+
+Test:
+- Registration.
+- Login.
+- Logout.
+- Password reset.
+- Tenant isolation.
+- Role permissions.
+- Product CRUD.
+- Customer CRUD.
+- Order creation.
+- Order approval.
+- Order rejection.
+- Duplicate webhook handling.
+- AI provider connection.
+- Free model selection.
+- Rate-limit fallback.
+- Exhausted quota behavior.
+- No paid fallback.
+- API key encryption.
+- Channel connection state.
+- Academy tours.
+- Mobile layout.
+- RTL layout.
+- CSV export.
+
+Fix all build errors.
+
+Remove broken links.
+
+Remove dead buttons.
+
+Verify navigation.
+
+Verify data persistence.
+
+Verify that all settings work.
+
+---
+
+# 28. IMPLEMENTATION ORDER
+
+Build the application in the following order.
+
+Phase 1:
+- Brand identity.
+- Logo.
+- Design system.
+- Responsive application shell.
+- Navigation.
+- Theme and language switching.
+
+Phase 2:
+- Authentication.
+- Business creation.
+- Onboarding.
+- Database structure.
+- Tenant isolation.
+
+Phase 3:
+- Dashboard.
+- Products.
+- Customers.
+- Orders.
+
+Phase 4:
+- Unified Inbox.
+- Conversation management.
+- AI Employee.
+
+Phase 5:
+- Free AI Provider Engine.
+- API key management.
+- Dynamic model discovery.
+- Quota tracking.
+- Provider fallback.
+- AI usage dashboard.
+
+Phase 6:
+- Official channel integration adapters.
+- Webhook handling.
+- Connection setup.
+
+Phase 7:
+- Automations.
+- Notifications.
+- Analytics.
+- Team management.
+
+Phase 8:
+- Academy.
+- Interactive tours.
+- Practice mode.
+- Video lessons.
+
+Phase 9:
+- Settings.
+- Billing architecture.
+- Security hardening.
+- Testing.
+- Documentation.
+
+---
+
+# 29. FINAL BUILD REQUIREMENTS
+
+The final product must be a real, usable SaaS application.
+
+Do not stop after creating the dashboard.
+
+Do not replace backend logic with fake frontend data.
+
+Do not use fake API connections.
+
+Do not use fake payment confirmations.
+
+Do not create nonfunctional buttons.
+
+Do not silently use paid AI models.
+
+Do not invent provider quotas.
+
+Do not expose API keys.
+
+Do not submit orders to delivery companies automatically.
+
+When credentials are missing, build the complete configuration and integration flow and explain exactly what the owner must provide.
+
+Use demo mode only where real external credentials are unavailable.
+
+Prioritize a stable, clean, professional, responsive, secure application.
+
+The final result should look and behave like a commercial SaaS product ready for real-world testing.
+
+Start building the actual application now. Do not respond with another plan or a description of what you would build. Implement the application, inspect the result, fix errors, and continue until the working product is complete.

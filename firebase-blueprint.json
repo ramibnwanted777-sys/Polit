@@ -1,0 +1,440 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["ar", "fr", "en"] },
+        "activeBusinessId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII for user account",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "deletionRequestedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Multi-tenant business workspace",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "language": { "type": "string", "enum": ["ar", "fr", "en"] },
+        "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "onboardingStep": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "language", "currency", "onboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Role-based business team member",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "admin", "manager", "support_agent", "viewer"] },
+        "status": { "type": "string", "enum": ["active", "invited", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "userId", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Store inventory item",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "stockQuantity": { "type": "number" },
+        "available": { "type": "boolean" },
+        "sizes": { "type": "array" },
+        "colors": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "name", "sku", "price", "stockQuantity", "available", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "name", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "CRM customer profile",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger", "manual"] },
+        "tags": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "totalOrders": { "type": "number" },
+        "confirmedSpending": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "fullName", "channel", "totalOrders", "confirmedSpending", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Unified inbox customer conversation",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger"] },
+        "status": { "type": "string", "enum": ["open", "pending_human", "resolved"] },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+        "aiPaused": { "type": "boolean" },
+        "unreadCount": { "type": "number" },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "assignedMemberId": { "type": "string", "maxLength": 128 },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "customerId", "customerName", "channel", "status", "aiPaused", "unreadCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Message inside a conversation",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderType": { "type": "string", "enum": ["customer", "ai", "human", "internal_note"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "deliveryStatus": { "type": "string", "enum": ["pending", "sent", "delivered", "failed", "simulated"] },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "conversationId", "senderType", "text", "deliveryStatus", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order requiring owner review before approval",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "wilaya": { "type": "string", "maxLength": 80 },
+        "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger", "manual"] },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["new", "collecting_info", "ready_for_approval", "approved", "rejected", "preparing", "submitted_to_delivery", "delivered", "cancelled"]
+        },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "aiExtracted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "orderCode", "customerName", "phone", "channel", "deliveryFee", "total", "status", "createdAt", "updatedAt"]
+    },
+    "Automation": {
+      "title": "Automation",
+      "description": "Workflow automation rule",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "trigger": { "type": "string", "maxLength": 60 },
+        "condition": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "requiresHumanApproval": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "name", "trigger", "action", "enabled", "requiresHumanApproval", "createdAt", "updatedAt"]
+    },
+    "AiSettings": {
+      "title": "AiSettings",
+      "description": "Business AI employee behavior configuration",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "autoReply": { "type": "boolean" },
+        "suggestedReplies": { "type": "boolean" },
+        "defaultLanguage": { "type": "string", "enum": ["ar", "fr", "en"] },
+        "tone": { "type": "string", "enum": ["professional", "friendly", "short_direct", "formal", "sales_oriented"] },
+        "maxResponseLength": { "type": "number" },
+        "dailyMessageLimit": { "type": "number" },
+        "maxTurns": { "type": "number" },
+        "requireHumanApproval": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "enabled", "autoReply", "suggestedReplies", "defaultLanguage", "tone", "requireHumanApproval", "updatedAt"]
+    },
+    "AiProviderConfig": {
+      "title": "AiProviderConfig",
+      "description": "Free AI provider status metadata (secrets never stored in client docs)",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerId": { "type": "string", "enum": ["openrouter", "gemini", "groq", "ollama"] },
+        "enabled": { "type": "boolean" },
+        "priorityRole": { "type": "string", "enum": ["primary", "backup", "disabled"] },
+        "selectedModel": { "type": "string", "maxLength": 160 },
+        "hasApiKey": { "type": "boolean" },
+        "maskedKey": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["connected", "not_configured", "rate_limited", "quota_exhausted", "error"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "providerId", "enabled", "priorityRole", "hasApiKey", "status", "updatedAt"]
+    },
+    "AiUsageRecord": {
+      "title": "AiUsageRecord",
+      "description": "AI provider request usage record",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerId": { "type": "string", "maxLength": 40 },
+        "model": { "type": "string", "maxLength": 160 },
+        "requestType": { "type": "string", "maxLength": 60 },
+        "success": { "type": "boolean" },
+        "rateLimited": { "type": "boolean" },
+        "totalTokens": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "providerId", "model", "requestType", "success", "createdAt"]
+    },
+    "BusinessKnowledge": {
+      "title": "BusinessKnowledge",
+      "description": "Store policies, delivery zones, and FAQs used by AI Employee",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "workingHours": { "type": "string", "maxLength": 400 },
+        "deliveryPolicy": { "type": "string", "maxLength": 1500 },
+        "returnsPolicy": { "type": "string", "maxLength": 1500 },
+        "refundPolicy": { "type": "string", "maxLength": 1500 },
+        "customInstructions": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "businessName", "updatedAt"]
+    },
+    "Integration": {
+      "title": "Integration",
+      "description": "Official channel integration status",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger"] },
+        "status": { "type": "string", "enum": ["disconnected", "connected", "demo", "error"] },
+        "accountName": { "type": "string", "maxLength": 140 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "channel", "status", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification entry",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "category", "title", "read", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Business SaaS plan metadata",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "plan": { "type": "string", "enum": ["free_trial", "starter", "pro", "business"] },
+        "status": { "type": "string", "enum": ["trialing", "active", "past_due", "canceled"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "plan", "status", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Security and activity audit record",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "target": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "actorUid", "action", "createdAt"]
+    },
+    "AcademyProgress": {
+      "title": "AcademyProgress",
+      "description": "User progress across interactive tours and lessons",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "completedTours": { "type": "array" },
+        "completedLessons": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "userId", "completedTours", "completedLessons", "updatedAt"]
+    },
+    "Tutorial": {
+      "title": "Tutorial",
+      "description": "Interactive guided tour configuration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "section": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "section", "title"]
+    },
+    "VideoLesson": {
+      "title": "VideoLesson",
+      "description": "Academy video lesson metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 160 },
+        "videoUrl": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "category", "title"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account metadata scoped strictly to userId"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII for the user"
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Multi-tenant business root document"
+    },
+    "/businesses/{businessId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/BusinessMember" },
+      "description": "Team members and RBAC roles for the business"
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store products owned by the business"
+    },
+    "/businesses/{businessId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Product categories for the business"
+    },
+    "/businesses/{businessId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer CRM records owned by the business"
+    },
+    "/businesses/{businessId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Unified inbox conversations owned by the business"
+    },
+    "/businesses/{businessId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages belonging to a business conversation"
+    },
+    "/businesses/{businessId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Orders owned by the business with manual approval lifecycle"
+    },
+    "/businesses/{businessId}/automations/{automationId}": {
+      "schema": { "$ref": "#/entities/Automation" },
+      "description": "Automation rules for the business"
+    },
+    "/businesses/{businessId}/aiSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AiSettings" },
+      "description": "AI Employee behavioral configuration"
+    },
+    "/businesses/{businessId}/aiProviders/{providerId}": {
+      "schema": { "$ref": "#/entities/AiProviderConfig" },
+      "description": "BYOK AI provider connection metadata"
+    },
+    "/businesses/{businessId}/aiUsageRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AiUsageRecord" },
+      "description": "AI request usage and quota telemetry"
+    },
+    "/businesses/{businessId}/knowledge/{docId}": {
+      "schema": { "$ref": "#/entities/BusinessKnowledge" },
+      "description": "Business knowledge base policies and FAQs"
+    },
+    "/businesses/{businessId}/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/Integration" },
+      "description": "Channel integrations (Instagram, WhatsApp, Messenger)"
+    },
+    "/businesses/{businessId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications for the business"
+    },
+    "/businesses/{businessId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Business subscription plan state"
+    },
+    "/businesses/{businessId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable activity and security audit logs"
+    },
+    "/businesses/{businessId}/academyProgress/{userId}": {
+      "schema": { "$ref": "#/entities/AcademyProgress" },
+      "description": "Academy learning progress per user in the business"
+    },
+    "/tutorials/{tutorialId}": {
+      "schema": { "$ref": "#/entities/Tutorial" },
+      "description": "Shared Academy guided tour definitions"
+    },
+    "/videoLessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/VideoLesson" },
+      "description": "Shared Academy video lesson definitions"
+    }
+  }
+}

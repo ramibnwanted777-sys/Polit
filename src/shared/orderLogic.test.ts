@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  validateAndComputeOrder,
+  calculateRevenueBreakdown,
+  canTransitionOrderStatus,
+  isDuplicateIdempotencyKey,
+} from './orderLogic';
+import type { Order, Product } from './types';
+
+const sampleProducts: Product[] = [
+  {
+    id: 'prod_1',
+    businessId: 'biz_1',
+    name: 'Jacket Atlas',
+    description: 'Winter jacket',
+    sku: 'JKT-01',
+    category: 'Clothing',
+    price: 8500,
+    salePrice: 7200,
+    stockQuantity: 10,
+    available: true,
+    sizes: ['M', 'L'],
+    colors: ['Black'],
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  },
+  {
+    id: 'prod_2',
+    businessId: 'biz_1',
+    name: 'Sneakers Pro',
+    description: 'Running shoes',
+    sku: 'SNK-02',
+    category: 'Shoes',
+    price: 6000,
+    stockQuantity: 0,
+    available: false,
+    sizes: ['42'],
+    colors: ['White'],
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  },
+];
+
+test('validateAndComputeOrder uses real salePrice and delivery fee', () => {
+  const result = validateAndComputeOrder(
+    [{ productId: 'prod_1', quantity: 2 }],
+    sampleProducts,
+    600
+  );
+  assert.equal(result.valid, true);
+  assert.equal(result.subtotal, 14400);
+  assert.equal(result.total, 15000);
+});
+
+test('validateAndComputeOrder rejects out-of-stock or unavailable products', () => {
+  const result = validateAndComputeOrder(
+    [{ productId: 'prod_2', quantity: 1 }],
+    sampleProducts,
+    500
+  );
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.length >= 1);
+});
+
+test('calculateRevenueBreakdown never counts unapproved drafts as confirmed revenue', () => {
+  const orders: Order[] = [
+    {
+      id: 'o1',
+      businessId: 'biz_1',
+      orderCode: 'OP-1001',
+      customerName: 'Amine',
+      phone: '0550112233',
+      address: 'Alger',
+      wilaya: '16 - Alger',
+      channel: 'instagram',
+      items: [],
+      subtotal: 7200,
+      deliveryFee: 500,
+      total: 7700,
+      status: 'ready_for_approval',
+      aiExtracted: true,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+    {
+      id: 'o2',
+      businessId: 'biz_1',
+      orderCode: 'OP-1002',
+      customerName: 'Salima',
+      phone: '0660445566',
+      address: 'Oran',
+      wilaya: '31 - Oran',
+      channel: 'whatsapp',
+      items: [],
+      subtotal: 10000,
+      deliveryFee: 600,
+      total: 10600,
+      status: 'approved',
+      aiExtracted: true,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+  const breakdown = calculateRevenueBreakdown(orders);
+  assert.equal(breakdown.confirmedRevenue, 10600);
+  assert.equal(breakdown.estimatedRevenue, 7700);
+  assert.equal(breakdown.awaitingApprovalCount, 1);
+  assert.equal(breakdown.approvedCount, 1);
+});
+
+test('canTransitionOrderStatus enforces manual owner approval before delivery submission', () => {
+  const skip = canTransitionOrderStatus('ready_for_approval', 'submitted_to_delivery', true);
+  assert.equal(skip.allowed, false);
+
+  const nonHuman = canTransitionOrderStatus('ready_for_approval', 'approved', false);
+  assert.equal(nonHuman.allowed, false);
+
+  const valid = canTransitionOrderStatus('ready_for_approval', 'approved', true);
+  assert.equal(valid.allowed, true);
+});
+
+test('isDuplicateIdempotencyKey prevents duplicate webhook processing', () => {
+  const keys = new Set(['wh_msg_123']);
+  assert.equal(isDuplicateIdempotencyKey(keys, 'wh_msg_123'), true);
+  assert.equal(isDuplicateIdempotencyKey(keys, 'wh_msg_124'), false);
+});

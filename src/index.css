@@ -1,0 +1,71 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --op-primary-dark: #101828;
+  --op-secondary-dark: #172033;
+  --op-sidebar: #111827;
+  --op-orange: #FF7A36;
+  --op-orange-hover: #F06425;
+  --op-orange-light: #FFF0E8;
+  --op-bg: #F5F7FB;
+  --op-card: #FFFFFF;
+  --op-text: #172033;
+  --op-text-muted: #667085;
+  --op-border: #E5E7EB;
+  --op-success: #16A36A;
+  --op-warning: #F5A623;
+  --op-danger: #E5484D;
+  --op-info: #3485E4;
+}
+
+.dark {
+  --op-bg: #0B1220;
+  --op-card: #111C2E;
+  --op-sidebar: #0A1020;
+  --op-text: #F8FAFC;
+  --op-text-muted: #A8B3C7;
+  --op-border: #263247;
+  --op-orange-light: rgba(255, 122, 54, 0.14);
+}
+
+html {
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+html[dir="ltr"] {
+  font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(102, 112, 133, 0.3);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(102, 112, 133, 0.5);
+}

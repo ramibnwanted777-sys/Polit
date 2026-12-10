@@ -1,0 +1,880 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  HelpCircle,
+  ImagePlus,
+  Package,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type { Language, NavSectionId, Product } from '../shared/types';
+import type { WorkspaceState } from '../data/demoSeed';
+import { escapeCsvCell } from '../shared/security';
+import {
+  autoDetectImportColumns,
+  generateSampleCatalogCsv,
+  parseProductImportText,
+  type ImportColumnField,
+  type ImportColumnMap,
+} from '../shared/autopilot';
+import { getTranslations } from '../shared/i18n';
+import { saveProductToFirestore, deleteProductFromFirestore } from '../services/firebaseClient';
+import { Button, Card, InputField, Modal, StatusLabel, ToggleSwitch } from './ui/Primitives';
+
+interface ProductsPageProps {
+  workspace: WorkspaceState;
+  language: Language;
+  isCloudAuth: boolean;
+  onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
+  onStartTour: (section: NavSectionId) => void;
+  onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+const IMPORT_FIELDS: { id: ImportColumnField; label: Record<Language, string> }[] = [
+  { id: 'name', label: { ar: 'اسم المنتج *', fr: 'Nom produit *', en: 'Product Name *' } },
+  { id: 'price', label: { ar: 'السعر *', fr: 'Prix *', en: 'Price *' } },
+  { id: 'salePrice', label: { ar: 'سعر التخفيض', fr: 'Prix promo', en: 'Sale Price' } },
+  { id: 'stockQuantity', label: { ar: 'المخزون', fr: 'Stock', en: 'Stock' } },
+  { id: 'sku', label: { ar: 'SKU / الرمز', fr: 'SKU / Code', en: 'SKU / Code' } },
+  { id: 'category', label: { ar: 'الفئة', fr: 'Catégorie', en: 'Category' } },
+  { id: 'sizes', label: { ar: 'المقاسات', fr: 'Tailles', en: 'Sizes' } },
+  { id: 'colors', label: { ar: 'الألوان', fr: 'Couleurs', en: 'Colors' } },
+  { id: 'description', label: { ar: 'الوصف', fr: 'Description', en: 'Description' } },
+];
+
+async function resizeImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 320;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.onerror = reject;
+      img.src = String(reader.result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+export const ProductsPage: React.FC<ProductsPageProps> = ({
+  workspace,
+  language,
+  isCloudAuth,
+  onUpdateWorkspace,
+  onStartTour,
+  onToast,
+}) => {
+  const t = getTranslations(language);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+
+  // Add/Edit Product Form State
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [sku, setSku] = useState('');
+  const [category, setCategory] = useState('');
+  const [price, setPrice] = useState('0');
+  const [salePrice, setSalePrice] = useState('');
+  const [stockQuantity, setStockQuantity] = useState('10');
+  const [sizes, setSizes] = useState('');
+  const [colors, setColors] = useState('');
+  const [imageUrl, setImageUrl] = useState<string>('');
+  const [available, setAvailable] = useState(true);
+
+  // Import Assistant Modal State
+  const [importOpen, setImportOpen] = useState(false);
+  const [rawImportText, setRawImportText] = useState('');
+  const [customColumnMap, setCustomColumnMap] = useState<ImportColumnMap | undefined>(undefined);
+
+  const parsedImport = useMemo(() => {
+    if (!rawImportText.trim()) return null;
+    return parseProductImportText(rawImportText, workspace.products, customColumnMap);
+  }, [rawImportText, workspace.products, customColumnMap]);
+
+  const categories = useMemo(
+    () => Array.from(new Set(workspace.products.map((p) => p.category).filter(Boolean))),
+    [workspace.products]
+  );
+
+  const filtered = useMemo(() => {
+    return workspace.products.filter((p) => {
+      if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
+      if (
+        search.trim() &&
+        !p.name.toLowerCase().includes(search.toLowerCase()) &&
+        !p.sku.toLowerCase().includes(search.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [workspace.products, categoryFilter, search]);
+
+  const openModal = (p?: Product) => {
+    if (p) {
+      setEditingProduct(p);
+      setName(p.name);
+      setDescription(p.description);
+      setSku(p.sku);
+      setCategory(p.category);
+      setPrice(String(p.price));
+      setSalePrice(p.salePrice ? String(p.salePrice) : '');
+      setStockQuantity(String(p.stockQuantity));
+      setSizes(p.sizes.join(', '));
+      setColors(p.colors.join(', '));
+      setImageUrl(p.imageUrl || '');
+      setAvailable(p.available);
+    } else {
+      setEditingProduct(null);
+      setName('');
+      setDescription('');
+      setSku(`ATL-${workspace.products.length + 10}`);
+      setCategory(categories[0] || 'عام');
+      setPrice('');
+      setSalePrice('');
+      setStockQuantity('10');
+      setSizes('');
+      setColors('');
+      setImageUrl('');
+      setAvailable(true);
+    }
+    setModalOpen(true);
+  };
+
+  const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      setImageUrl(dataUrl);
+    } catch {
+      onToast(language === 'ar' ? 'تعذر قراءة الصورة.' : 'Could not load image.', 'error');
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !sku.trim()) return;
+    const numericPrice = Number(price);
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      onToast(
+        language === 'ar' ? 'يرجى إدخال سعر حقيقي أكبر من صفر.' : 'Please enter a valid price > 0.',
+        'error'
+      );
+      return;
+    }
+
+    const isNew = !editingProduct;
+    const product: Product = {
+      id: editingProduct?.id || `prod_${Date.now()}`,
+      businessId: workspace.business.id,
+      name: name.trim(),
+      description: description.trim(),
+      sku: sku.trim(),
+      category: category.trim() || 'عام',
+      price: numericPrice,
+      salePrice: salePrice.trim() ? Math.max(0, Number(salePrice) || 0) : undefined,
+      stockQuantity: Math.max(0, Number(stockQuantity) || 0),
+      available,
+      sizes: sizes.split(',').map((s) => s.trim()).filter(Boolean),
+      colors: colors.split(',').map((c) => c.trim()).filter(Boolean),
+      imageUrl: imageUrl || undefined,
+      createdAt: editingProduct?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      products: isNew
+        ? [product, ...prev.products]
+        : prev.products.map((item) => (item.id === product.id ? product : item)),
+    }));
+
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveProductToFirestore(workspace.business.id, product, isNew);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
+      }
+    }
+
+    setModalOpen(false);
+    onToast(
+      language === 'ar'
+        ? isNew
+          ? 'تمت إضافة المنتج بنجاح.'
+          : 'تم تحديث بيانات المنتج.'
+        : isNew
+        ? 'Product added.'
+        : 'Product updated.',
+      'success'
+    );
+  };
+
+  const handleDelete = async (p: Product) => {
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      products: prev.products.filter((item) => item.id !== p.id),
+    }));
+    if (isCloudAuth && !workspace.business.isDemo) {
+      await deleteProductFromFirestore(workspace.business.id, p.id);
+    }
+    onToast(language === 'ar' ? 'تم حذف المنتج.' : 'Product removed.', 'info');
+  };
+
+  const handleExportCsv = () => {
+    const rows = [
+      ['SKU', 'Name', 'Category', 'Price', 'Sale Price', 'Stock', 'Available'],
+      ...filtered.map((p) => [
+        p.sku,
+        p.name,
+        p.category,
+        p.price,
+        p.salePrice ?? '',
+        p.stockQuantity,
+        p.available ? 'Yes' : 'No',
+      ]),
+    ];
+    const csv = rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `products-${workspace.business.id}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const csv = generateSampleCatalogCsv();
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'sample-products-template.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      setRawImportText(content);
+      const firstLine = content.split(/\r?\n/)[0] || '';
+      const delim = firstLine.includes('\t') ? '\t' : firstLine.includes(';') ? ';' : ',';
+      setCustomColumnMap(autoDetectImportColumns(firstLine.split(delim)));
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmImport = async () => {
+    if (!parsedImport) return;
+    const validRows = parsedImport.rows.filter((r) => r.valid && r.price !== null);
+    if (validRows.length === 0) {
+      onToast(
+        language === 'ar' ? 'لا توجد صفوف صالحة للاستيراد.' : 'No valid non-duplicate rows to import.',
+        'error'
+      );
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const newProducts: Product[] = validRows.map((r, idx) => ({
+      id: `prod_imp_${Date.now()}_${idx}`,
+      businessId: workspace.business.id,
+      name: r.name,
+      description: r.description,
+      sku: r.sku,
+      category: r.category,
+      price: r.price!,
+      salePrice: r.salePrice,
+      stockQuantity: r.stockQuantity ?? 0,
+      available: (r.stockQuantity ?? 0) > 0 || r.stockQuantity === null,
+      sizes: r.sizes,
+      colors: r.colors,
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      products: [...newProducts, ...prev.products],
+    }));
+
+    if (isCloudAuth && !workspace.business.isDemo) {
+      for (const prod of newProducts) {
+        try {
+          await saveProductToFirestore(workspace.business.id, prod, true);
+        } catch {
+          // Non-blocking per item
+        }
+      }
+    }
+
+    setImportOpen(false);
+    setRawImportText('');
+    setCustomColumnMap(undefined);
+    onToast(
+      language === 'ar'
+        ? `تم استيراد ${newProducts.length} منتج بنجاح!`
+        : `Successfully imported ${newProducts.length} products!`,
+      'success'
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+            {t.nav.products}
+          </h1>
+          <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar'
+              ? 'يعتمد الموظف الذكي على هذه الأسعار والكميات الحقيقية في الردود'
+              : 'Real catalog inventory & prices used directly by the AI Employee'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<FileSpreadsheet className="w-4 h-4 text-[#FF7A36]" />}
+            onClick={() => setImportOpen(true)}
+          >
+            {language === 'ar' ? 'استيراد CSV / جدول' : 'Import CSV / Sheet'}
+          </Button>
+          <Button size="sm" variant="outline" icon={<Download className="w-4 h-4" />} onClick={handleExportCsv}>
+            {t.common.exportCsv}
+          </Button>
+          <Button size="sm" variant="outline" icon={<HelpCircle className="w-4 h-4" />} onClick={() => onStartTour('products')}>
+            {t.common.showMeHow}
+          </Button>
+          <Button size="sm" variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => openModal()}>
+            {language === 'ar' ? 'إضافة منتج' : 'Add Product'}
+          </Button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full sm:w-72">
+          <Search className="w-4 h-4 text-[#667085] absolute top-3.5 ltr:left-3 rtl:right-3" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t.common.search}
+            aria-label={t.common.search}
+            className="w-full h-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] ltr:pl-9 ltr:pr-3 rtl:pr-9 rtl:pl-3 text-sm"
+          />
+        </div>
+        <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full md:w-fit">
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('all')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
+              categoryFilter === 'all' ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+            }`}
+          >
+            {t.common.all}
+          </button>
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
+                categoryFilter === cat ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Mobile Product Cards */}
+      <div className="md:hidden space-y-3">
+        {filtered.map((p) => (
+          <Card key={p.id} padding="md" className="space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
+                  {p.imageUrl ? (
+                    <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <Package className="w-5 h-5 text-[#98A2B3]" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-semibold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                    {p.name}
+                  </div>
+                  <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                    <span className="font-mono-num">{p.sku}</span> · {p.category}
+                  </div>
+                  {(p.sizes.length > 0 || p.colors.length > 0) && (
+                    <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                      {p.sizes.join(' / ')} {p.colors.length ? `· ${p.colors.join(', ')}` : ''}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <StatusLabel
+                label={
+                  p.available
+                    ? p.stockQuantity <= 5
+                      ? language === 'ar'
+                        ? 'مخزون منخفض'
+                        : 'Low Stock'
+                      : language === 'ar'
+                      ? 'متوفر'
+                      : 'In Stock'
+                    : language === 'ar'
+                    ? 'غير متوفر'
+                    : 'Unavailable'
+                }
+                tone={p.available ? (p.stockQuantity <= 5 ? 'warning' : 'success') : 'danger'}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#E5E7EB] dark:border-[#263247]">
+              <div className="space-y-0.5">
+                <div className="font-mono-num text-sm flex flex-wrap items-baseline gap-2">
+                  {p.salePrice && p.salePrice > 0 ? (
+                    <>
+                      <span className="font-bold text-[#FF7A36]">
+                        {p.salePrice.toLocaleString()} {workspace.business.currency}
+                      </span>
+                      <span className="text-xs line-through text-[#667085]">
+                        {p.price.toLocaleString()}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      {p.price.toLocaleString()} {workspace.business.currency}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'المخزون:' : 'Stock:'}{' '}
+                  <span className={`font-mono-num font-bold ${p.stockQuantity <= 5 ? 'text-[#E5484D]' : ''}`}>
+                    {p.stockQuantity}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<Edit3 className="w-3.5 h-3.5" />}
+                  onClick={() => openModal(p)}
+                >
+                  {language === 'ar' ? 'تعديل' : 'Edit'}
+                </Button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${p.name}`}
+                  onClick={() => handleDelete(p)}
+                  className="h-9 px-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] text-[#667085] hover:text-[#E5484D] hover:bg-[#FEF2F2] cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Desktop Products Table */}
+      <Card padding="none" className="hidden md:block overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-start">
+            <thead className="bg-[#F8FAFC] dark:bg-[#0B1220] border-b border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085] dark:text-[#A8B3C7]">
+              <tr>
+                <th className="py-3 px-4 text-start font-semibold">{language === 'ar' ? 'المنتج' : 'Product'}</th>
+                <th className="py-3 px-4 text-start font-semibold">SKU</th>
+                <th className="py-3 px-4 text-start font-semibold">{language === 'ar' ? 'الفئة' : 'Category'}</th>
+                <th className="py-3 px-4 text-start font-semibold">{language === 'ar' ? 'السعر' : 'Price'}</th>
+                <th className="py-3 px-4 text-start font-semibold">{language === 'ar' ? 'المخزون' : 'Stock'}</th>
+                <th className="py-3 px-4 text-start font-semibold">{t.common.status}</th>
+                <th className="py-3 px-4 text-end font-semibold">{t.common.actions}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+              {filtered.map((p) => (
+                <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]">
+                  <td className="py-3 px-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
+                        {p.imageUrl ? (
+                          <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Package className="w-4 h-4 text-[#98A2B3]" />
+                        )}
+                      </div>
+                      <div>
+                        <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">{p.name}</div>
+                        <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                          {p.sizes.join(' / ')} {p.colors.length ? `· ${p.colors.join(', ')}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 font-mono-num text-xs">{p.sku}</td>
+                  <td className="py-3 px-4 text-xs">{p.category}</td>
+                  <td className="py-3 px-4 font-mono-num">
+                    {p.salePrice && p.salePrice > 0 ? (
+                      <div>
+                        <span className="font-bold text-[#FF7A36]">
+                          {p.salePrice.toLocaleString()} {workspace.business.currency}
+                        </span>
+                        <span className="text-xs line-through text-[#667085] ms-1.5">
+                          {p.price.toLocaleString()}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="font-bold">
+                        {p.price.toLocaleString()} {workspace.business.currency}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-3 px-4 font-mono-num font-semibold">
+                    <span className={p.stockQuantity <= 5 ? 'text-[#E5484D]' : ''}>
+                      {p.stockQuantity}
+                    </span>
+                  </td>
+                  <td className="py-3 px-4">
+                    <StatusLabel
+                      label={
+                        p.available
+                          ? p.stockQuantity <= 5
+                            ? language === 'ar'
+                              ? 'مخزون منخفض'
+                              : 'Low Stock'
+                            : language === 'ar'
+                            ? 'متوفر'
+                            : 'In Stock'
+                          : language === 'ar'
+                          ? 'غير متوفر'
+                          : 'Unavailable'
+                      }
+                      tone={p.available ? (p.stockQuantity <= 5 ? 'warning' : 'success') : 'danger'}
+                    />
+                  </td>
+                  <td className="py-3 px-4 text-end">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`Edit ${p.name}`}
+                        onClick={() => openModal(p)}
+                        className="p-2 rounded-lg text-[#667085] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.name}`}
+                        onClick={() => handleDelete(p)}
+                        className="p-2 rounded-lg text-[#667085] hover:text-[#E5484D] hover:bg-[#FEF2F2] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Add/Edit Product Modal */}
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={
+          editingProduct
+            ? language === 'ar'
+              ? 'تعديل المنتج'
+              : 'Edit Product'
+            : language === 'ar'
+            ? 'إضافة منتج جديد'
+            : 'Add New Product'
+        }
+      >
+        <form onSubmit={handleSave} className="space-y-3.5">
+          {/* Product Image Upload */}
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+            <div className="w-14 h-14 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] flex items-center justify-center overflow-hidden shrink-0">
+              {imageUrl ? (
+                <img src={imageUrl} alt="Preview" className="w-full h-full object-cover" />
+              ) : (
+                <ImagePlus className="w-5 h-5 text-[#98A2B3]" />
+              )}
+            </div>
+            <div className="flex-1 space-y-1">
+              <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'صورة المنتج (اختياري)' : 'Product Photo (Optional)'}
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleImageFile}
+                className="block w-full text-xs text-[#667085] file:me-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#FF7A36]/15 file:text-[#FF7A36] cursor-pointer"
+              />
+            </div>
+          </div>
+
+          <InputField
+            label={language === 'ar' ? 'اسم المنتج' : 'Product Name'}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <InputField label="SKU" value={sku} onChange={(e) => setSku(e.target.value)} required />
+            <InputField
+              label={language === 'ar' ? 'الفئة' : 'Category'}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <InputField
+              label={language === 'ar' ? 'السعر الأصلي' : 'Price'}
+              type="number"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="4500"
+              required
+            />
+            <InputField
+              label={language === 'ar' ? 'سعر التخفيض' : 'Sale Price'}
+              type="number"
+              value={salePrice}
+              onChange={(e) => setSalePrice(e.target.value)}
+            />
+            <InputField
+              label={language === 'ar' ? 'المخزون' : 'Stock'}
+              type="number"
+              value={stockQuantity}
+              onChange={(e) => setStockQuantity(e.target.value)}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <InputField
+              label={language === 'ar' ? 'المقاسات (مفصولة بفاصلة)' : 'Sizes (comma-separated)'}
+              value={sizes}
+              onChange={(e) => setSizes(e.target.value)}
+            />
+            <InputField
+              label={language === 'ar' ? 'الألوان (مفصولة بفاصلة)' : 'Colors (comma-separated)'}
+              value={colors}
+              onChange={(e) => setColors(e.target.value)}
+            />
+          </div>
+          <InputField
+            label={language === 'ar' ? 'الوصف' : 'Description'}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+          <ToggleSwitch
+            checked={available}
+            onChange={setAvailable}
+            label={language === 'ar' ? 'متاح للبيع' : 'Available for sale'}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setModalOpen(false)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" variant="primary">
+              {t.common.save}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Automatic Product Import Assistant Modal */}
+      <Modal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title={language === 'ar' ? 'مساعد استيراد المنتجات (CSV / جدول)' : 'Automatic Product Import Assistant'}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+            <div>
+              <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'ارفع ملف CSV أو الصق بيانات الجدول' : 'Upload CSV/TSV or Paste Spreadsheet Rows'}
+              </div>
+              <div className="text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                {language === 'ar'
+                  ? 'نكتشف الأعمدة والمكررات والأسعار الناقصة تلقائياً بدون اختلاق أي أرقام.'
+                  : 'Auto-detects columns, duplicates, and missing prices — never invents values.'}
+              </div>
+            </div>
+            <Button size="sm" variant="outline" icon={<Download className="w-3.5 h-3.5" />} onClick={handleDownloadSampleCsv}>
+              {language === 'ar' ? 'نموذج CSV' : 'Sample CSV'}
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] font-semibold cursor-pointer">
+              <Upload className="w-4 h-4 text-[#FF7A36]" />
+              <span>{language === 'ar' ? 'اختر ملف CSV / TSV' : 'Choose CSV / TSV File'}</span>
+              <input type="file" accept=".csv,.tsv,.txt" className="hidden" onChange={handleImportFileUpload} />
+            </label>
+          </div>
+
+          <textarea
+            rows={4}
+            value={rawImportText}
+            onChange={(e) => {
+              setRawImportText(e.target.value);
+              setCustomColumnMap(undefined);
+            }}
+            placeholder={generateSampleCatalogCsv()}
+            className="w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 font-mono-num text-xs"
+          />
+
+          {parsedImport && parsedImport.headers.length > 0 && (
+            <>
+              {/* Column Mapping */}
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2">
+                <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar' ? 'مطابقة الأعمدة المكتشفة:' : 'Column Mapping:'}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {IMPORT_FIELDS.slice(0, 6).map((field) => (
+                    <label key={field.id} className="space-y-1">
+                      <span className="block text-[11px] text-[#667085]">{field.label[language]}</span>
+                      <select
+                        value={parsedImport.columnMap[field.id] ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value === '' ? undefined : Number(e.target.value);
+                          setCustomColumnMap({ ...parsedImport.columnMap, [field.id]: val });
+                        }}
+                        className="w-full h-8 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] px-2 text-[11px]"
+                      >
+                        <option value="">{language === 'ar' ? '— غير محدد —' : '— None —'}</option>
+                        {parsedImport.headers.map((h, idx) => (
+                          <option key={idx} value={idx}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Validation Summary */}
+              <div className="flex flex-wrap items-center gap-3">
+                <StatusLabel
+                  label={`${parsedImport.validCount} ${language === 'ar' ? 'جاهز للاستيراد' : 'ready'}`}
+                  tone="success"
+                />
+                {parsedImport.duplicateCount > 0 && (
+                  <StatusLabel
+                    label={`${parsedImport.duplicateCount} ${language === 'ar' ? 'مكرر' : 'duplicates'}`}
+                    tone="warning"
+                  />
+                )}
+                {parsedImport.errorCount > 0 && (
+                  <StatusLabel
+                    label={`${parsedImport.errorCount} ${language === 'ar' ? 'ناقص السعر/الاسم' : 'invalid/missing price'}`}
+                    tone="danger"
+                  />
+                )}
+              </div>
+
+              {/* Preview Table */}
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
+                <table className="w-full text-[11px] text-start">
+                  <thead className="bg-[#F8FAFC] dark:bg-[#0B1220] border-b border-[#E5E7EB] dark:border-[#263247]">
+                    <tr>
+                      <th className="py-2 px-2.5 text-start">{language === 'ar' ? 'المنتج' : 'Name'}</th>
+                      <th className="py-2 px-2.5 text-start">SKU</th>
+                      <th className="py-2 px-2.5 text-start">{language === 'ar' ? 'السعر' : 'Price'}</th>
+                      <th className="py-2 px-2.5 text-start">{language === 'ar' ? 'المخزون' : 'Stock'}</th>
+                      <th className="py-2 px-2.5 text-start">{language === 'ar' ? 'الملاحظات' : 'Check'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+                    {parsedImport.rows.slice(0, 20).map((row) => (
+                      <tr key={row.rowIndex}>
+                        <td className="py-2 px-2.5 font-medium">{row.name || '—'}</td>
+                        <td className="py-2 px-2.5 font-mono-num">{row.sku || '—'}</td>
+                        <td className="py-2 px-2.5 font-mono-num">
+                          {row.price !== null ? row.price : '—'}
+                        </td>
+                        <td className="py-2 px-2.5 font-mono-num">
+                          {row.stockQuantity !== null ? row.stockQuantity : '—'}
+                        </td>
+                        <td className="py-2 px-2.5">
+                          {row.errors.length > 0 ? (
+                            <span className="text-[#E5484D] inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              {row.errors[0]}
+                            </span>
+                          ) : row.isDuplicate ? (
+                            <span className="text-[#F5A623]">Duplicate skipped</span>
+                          ) : row.warnings.length > 0 ? (
+                            <span className="text-[#F5A623]">{row.warnings[0]}</span>
+                          ) : (
+                            <span className="text-[#16A36A]">OK</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setImportOpen(false)}>
+              {t.common.cancel}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!parsedImport || parsedImport.validCount === 0}
+              onClick={handleConfirmImport}
+            >
+              {language === 'ar'
+                ? `تأكيد واستيراد (${parsedImport?.validCount || 0})`
+                : `Confirm & Import (${parsedImport?.validCount || 0})`}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

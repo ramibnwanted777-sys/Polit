@@ -1,0 +1,1290 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  Globe,
+  HelpCircle,
+  Inbox,
+  LayoutDashboard,
+  LifeBuoy,
+  Link2,
+  LogOut,
+  Menu,
+  Moon,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  Sliders,
+  Sparkles,
+  Sun,
+  Users,
+  Wand2,
+  Workflow,
+  X,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import type { Language, NavSectionId, Product, ThemeMode, UiMode } from './shared/types';
+import { getTranslations } from './shared/i18n';
+import { createDemoWorkspace, type WorkspaceState } from './data/demoSeed';
+import {
+  auth,
+  createBusinessInFirestore,
+  ensureUserProfileInFirestore,
+  loadBusinessProductsFromFirestore,
+  loadUserBusinessesFromFirestore,
+  logoutFirebaseUser,
+  onAuthStateChanged,
+  signInWithGooglePopup,
+  testFirestoreConnection,
+  updateBusinessInFirestore,
+} from './services/firebaseClient';
+import { OrderPilotLogo } from './components/Logo';
+import { AuthScreen } from './components/AuthScreen';
+import { OnboardingWizard } from './components/OnboardingWizard';
+import { OverviewPage } from './components/OverviewPage';
+import { InboxPage } from './components/InboxPage';
+import { AiEmployeePage } from './components/AiEmployeePage';
+import { OrdersPage } from './components/OrdersPage';
+import { ProductsPage } from './components/ProductsPage';
+import { CustomersPage } from './components/CustomersPage';
+import { AutomationsPage } from './components/AutomationsPage';
+import { AnalyticsPage } from './components/AnalyticsPage';
+import { IntegrationsPage } from './components/IntegrationsPage';
+import { AiProvidersPage } from './components/AiProvidersPage';
+import { AdminAiControlPage } from './components/AdminAiControlPage';
+import { SetupAssistantPage } from './components/SetupAssistantPage';
+import { AcademyPage } from './components/AcademyPage';
+import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
+import { GuidedTourOverlay } from './components/GuidedTourOverlay';
+import { HelpCenterModal } from './components/HelpCenterModal';
+import { Button } from './components/ui/Primitives';
+
+const STORAGE_DEMO_KEY = 'orderpilot_demo_v1';
+const STORAGE_LANG_KEY = 'orderpilot_lang';
+const STORAGE_THEME_KEY = 'orderpilot_theme';
+
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2 text-[#E5484D] font-bold text-base">
+              <AlertTriangle className="w-5 h-5" />
+              <span>حدث خطأ غير متوقع / Application Error</span>
+            </div>
+            <p className="text-xs text-[#667085] dark:text-[#A8B3C7] break-words">
+              {this.state.message}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                onClick={() => window.location.reload()}
+              >
+                إعادة التحميل / Reload
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  localStorage.removeItem(STORAGE_DEMO_KEY);
+                  window.location.href = '/';
+                }}
+              >
+                إعادة ضبط / Reset
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function loadDemoFromStorage(): WorkspaceState {
+  try {
+    const raw = localStorage.getItem(STORAGE_DEMO_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WorkspaceState;
+      if (parsed && parsed.business && Array.isArray(parsed.products)) {
+        return {
+          ...parsed,
+          business: {
+            ...parsed.business,
+            uiMode: parsed.business.uiMode || 'simple',
+            offersDelivery:
+              parsed.business.offersDelivery ?? parsed.business.deliveryAreas.length > 0,
+          },
+        };
+      }
+    }
+  } catch {
+    // Fallback to clean seed
+  }
+  const seeded = createDemoWorkspace();
+  return {
+    ...seeded,
+    business: {
+      ...seeded.business,
+      uiMode: 'simple',
+      offersDelivery: seeded.business.deliveryAreas.length > 0,
+    },
+  };
+}
+
+function buildCloudStarterWorkspace(
+  businessDoc: Record<string, unknown>,
+  user: User,
+  language: Language,
+  products: Product[]
+): WorkspaceState {
+  const base = createDemoWorkspace();
+  const businessId = String(businessDoc.id);
+  const name = String(businessDoc.name || `${user.displayName || 'Store'} Shop`);
+  return {
+    ...base,
+    business: {
+      id: businessId,
+      ownerId: user.uid,
+      name,
+      category: String(businessDoc.category || 'Clothing & Accessories'),
+      description: String(businessDoc.description || ''),
+      language: (businessDoc.language as Language) || language,
+      currency: (businessDoc.currency as WorkspaceState['business']['currency']) || 'DZD',
+      onboardingCompleted: Boolean(businessDoc.onboardingCompleted),
+      onboardingStep: Number(businessDoc.onboardingStep || 1),
+      workingHours: base.business.workingHours,
+      deliveryAreas: base.business.deliveryAreas,
+      offersDelivery: true,
+      uiMode: 'simple',
+      isDemo: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+    products,
+    customers: [],
+    conversations: [],
+    orders: [],
+    notifications: [],
+    aiUsageRecords: [],
+    integrations: base.integrations.map((i) => ({
+      ...i,
+      businessId,
+      status: 'disconnected',
+      accountName: '',
+      webhookVerified: false,
+    })),
+    aiProviders: base.aiProviders.map((p) => ({
+      ...p,
+      businessId,
+      hasApiKey: false,
+      status: 'not_configured',
+    })),
+    knowledge: {
+      ...base.knowledge,
+      businessId,
+      businessName: name,
+      description: String(businessDoc.description || ''),
+      faqs: [],
+    },
+    aiSettings: {
+      ...base.aiSettings,
+      businessId,
+    },
+    teamMembers: [
+      {
+        id: user.uid,
+        businessId,
+        userId: user.uid,
+        displayName: user.displayName || user.email || 'Store Owner',
+        email: user.email || '',
+        role: 'owner',
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    auditLogs: [],
+    academyProgress: {
+      businessId,
+      userId: user.uid,
+      completedTours: [],
+      completedLessons: [],
+    },
+    subscription: {
+      businessId,
+      plan: 'free_trial',
+      status: 'trialing',
+      billingEmail: user.email || '',
+      invoices: [],
+    },
+  };
+}
+
+export function AppContent() {
+  const [language, setLanguage] = useState<Language>(() => {
+    const saved = localStorage.getItem(STORAGE_LANG_KEY);
+    return saved === 'fr' || saved === 'en' || saved === 'ar' ? saved : 'ar';
+  });
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem(STORAGE_THEME_KEY);
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  const [mode, setMode] = useState<'auth' | 'demo' | 'cloud'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' ? 'demo' : 'auth';
+  });
+
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadDemoFromStorage());
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [activeTour, setActiveTour] = useState<NavSectionId | null>(null);
+  const [helpCenterOpen, setHelpCenterOpen] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [toast, setToast] = useState<{
+    msg: string;
+    tone: 'success' | 'error' | 'info';
+  } | null>(null);
+
+  const t = getTranslations(language);
+
+  useEffect(() => {
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = language;
+    localStorage.setItem(STORAGE_LANG_KEY, language);
+  }, [language]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem(STORAGE_THEME_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (mode === 'demo') {
+      try {
+        localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(workspace));
+      } catch {
+        // Ignore quota exceeded
+      }
+    }
+  }, [mode, workspace]);
+
+  const showToast = useCallback(
+    (msg: string, tone: 'success' | 'error' | 'info' = 'info') => {
+      setToast({ msg, tone });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const hydrateCloudWorkspace = useCallback(
+    async (user: User) => {
+      await ensureUserProfileInFirestore(user, language);
+      const businesses = await loadUserBusinessesFromFirestore(user.uid);
+      if (businesses && businesses.length > 0) {
+        const b = businesses[0] as Record<string, unknown>;
+        const rawProducts = await loadBusinessProductsFromFirestore(String(b.id));
+        const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => ({
+          id: String(p.id),
+          businessId: String(p.businessId || b.id),
+          name: String(p.name || ''),
+          description: String(p.description || ''),
+          sku: String(p.sku || ''),
+          category: String(p.category || ''),
+          price: Number(p.price || 0),
+          salePrice: typeof p.salePrice === 'number' ? p.salePrice : undefined,
+          stockQuantity: Number(p.stockQuantity || 0),
+          available: Boolean(p.available),
+          sizes: Array.isArray(p.sizes) ? (p.sizes as string[]) : [],
+          colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }));
+        const ws = buildCloudStarterWorkspace(b, user, language, products);
+        setWorkspace(ws);
+        setShowOnboarding(!ws.business.onboardingCompleted);
+        setMode('cloud');
+      } else {
+        const newId = `biz_${user.uid.slice(0, 12)}_${Date.now().toString(36)}`;
+        const starterName = `${user.displayName || 'My'} Store`;
+        await createBusinessInFirestore({
+          id: newId,
+          ownerId: user.uid,
+          name: starterName,
+          category: 'Clothing & Accessories',
+          description: '',
+          language,
+          currency: 'DZD',
+          onboardingCompleted: false,
+          onboardingStep: 1,
+        });
+        const ws = buildCloudStarterWorkspace(
+          {
+            id: newId,
+            name: starterName,
+            category: 'Clothing & Accessories',
+            description: '',
+            language,
+            currency: 'DZD',
+            onboardingCompleted: false,
+            onboardingStep: 1,
+          },
+          user,
+          language,
+          []
+        );
+        setWorkspace(ws);
+        setShowOnboarding(true);
+        setMode('cloud');
+      }
+    },
+    [language]
+  );
+
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        try {
+          await hydrateCloudWorkspace(user);
+          const token = await user.getIdToken();
+          const res = await fetch('/api/admin/ai/session', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          setIsPlatformAdmin(res.ok);
+        } catch (err) {
+          setIsPlatformAdmin(false);
+          setAuthError(err instanceof Error ? err.message : 'Failed to load workspace');
+        }
+      } else {
+        setIsPlatformAdmin(false);
+      }
+    });
+    return () => unsub();
+  }, [hydrateCloudWorkspace]);
+
+  const handleGoogleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const user = await signInWithGooglePopup();
+      await hydrateCloudWorkspace(user);
+      showToast(
+        language === 'ar' ? 'تم تسجيل الدخول بنجاح.' : 'Signed in successfully.',
+        'success'
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLaunchDemo = () => {
+    setWorkspace(loadDemoFromStorage());
+    setShowOnboarding(false);
+    setMode('demo');
+    setActiveSection('overview');
+  };
+
+  const handleResetDemo = () => {
+    const fresh = createDemoWorkspace();
+    setWorkspace(fresh);
+    localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(fresh));
+    showToast(
+      language === 'ar'
+        ? 'تمت إعادة ضبط البيانات التجريبية.'
+        : 'Demo data has been reset.',
+      'info'
+    );
+  };
+
+  const handleLogout = async () => {
+    if (mode === 'cloud' && firebaseUser) {
+      await logoutFirebaseUser();
+    }
+    setMode('auth');
+    setShowOnboarding(false);
+    setActiveSection('overview');
+  };
+
+  const updateWorkspace = useCallback(
+    (updater: (prev: WorkspaceState) => WorkspaceState) => {
+      setWorkspace((prev) => updater(prev));
+    },
+    []
+  );
+
+  const uiMode: UiMode = workspace.business.uiMode || 'simple';
+
+  const simpleModeSections: NavSectionId[] = [
+    'overview',
+    'setup_assistant',
+    'inbox',
+    'orders',
+    'products',
+    'ai_employee',
+    'settings',
+  ];
+
+  const allNavItems: {
+    id: NavSectionId;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = useMemo(() => {
+    const unreadNotifs = workspace.notifications.filter((n) => !n.read).length;
+    const unreadInbox = workspace.conversations.reduce((s, c) => s + c.unreadCount, 0);
+    const pendingOrders = workspace.orders.filter(
+      (o) => o.status === 'ready_for_approval' || o.status === 'new'
+    ).length;
+
+    const items: {
+      id: NavSectionId;
+      label: string;
+      icon: React.ReactNode;
+      badge?: number;
+    }[] = [
+      { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+      { id: 'setup_assistant', label: t.nav.setup_assistant, icon: <Wand2 className="w-[18px] h-[18px]" /> },
+      { id: 'inbox', label: t.nav.inbox, icon: <Inbox className="w-[18px] h-[18px]" />, badge: unreadInbox },
+      { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
+      { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
+      { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
+      { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
+      { id: 'automations', label: t.nav.automations, icon: <Workflow className="w-[18px] h-[18px]" /> },
+      { id: 'analytics', label: t.nav.analytics, icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+      { id: 'integrations', label: t.nav.integrations, icon: <Link2 className="w-[18px] h-[18px]" /> },
+      { id: 'academy', label: t.nav.academy, icon: <BookOpen className="w-[18px] h-[18px]" /> },
+      { id: 'notifications', label: t.nav.notifications, icon: <Bell className="w-[18px] h-[18px]" />, badge: unreadNotifs },
+      { id: 'settings', label: t.nav.settings, icon: <Settings className="w-[18px] h-[18px]" /> },
+    ];
+    if (isPlatformAdmin && mode === 'cloud') {
+      items.push({
+        id: 'admin_ai_control',
+        label: t.nav.admin_ai_control,
+        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#FF7A36]" />,
+      });
+    }
+    return items;
+  }, [t.nav, workspace.conversations, workspace.notifications, workspace.orders, isPlatformAdmin, mode]);
+
+  const navItems = useMemo(() => {
+    if (uiMode === 'simple') {
+      return allNavItems.filter(
+        (item) =>
+          simpleModeSections.includes(item.id) ||
+          (item.id === 'admin_ai_control' && isPlatformAdmin && mode === 'cloud')
+      );
+    }
+    return allNavItems;
+  }, [allNavItems, uiMode, isPlatformAdmin, mode]);
+
+  const handleToggleUiMode = () => {
+    const next: UiMode = uiMode === 'simple' ? 'advanced' : 'simple';
+    updateWorkspace((prev) => ({
+      ...prev,
+      business: { ...prev.business, uiMode: next },
+    }));
+    showToast(
+      next === 'simple'
+        ? language === 'ar'
+          ? 'تم التبديل إلى الوضع البسيط للمبتدئين.'
+          : 'Switched to Simple Beginner Mode.'
+        : language === 'ar'
+        ? 'تم إظهار جميع الأدوات المتقدمة.'
+        : 'Switched to Advanced Mode (all sections visible).',
+      'info'
+    );
+  };
+
+  const searchResults = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return [];
+    const items: { label: string; sub: string; section: NavSectionId }[] = [];
+    for (const o of workspace.orders) {
+      if (o.orderCode.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q)) {
+        items.push({ label: `${o.orderCode} — ${o.customerName}`, sub: t.nav.orders, section: 'orders' });
+      }
+    }
+    for (const p of workspace.products) {
+      if (p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)) {
+        items.push({ label: `${p.name} (${p.sku})`, sub: t.nav.products, section: 'products' });
+      }
+    }
+    for (const c of workspace.conversations) {
+      if (c.customerName.toLowerCase().includes(q) || c.lastMessage.toLowerCase().includes(q)) {
+        items.push({ label: c.customerName, sub: t.nav.inbox, section: 'inbox' });
+      }
+    }
+    for (const cust of workspace.customers) {
+      if (cust.fullName.toLowerCase().includes(q) || cust.phone.includes(q)) {
+        items.push({ label: `${cust.fullName} · ${cust.phone}`, sub: t.nav.customers, section: 'customers' });
+      }
+    }
+    return items.slice(0, 8);
+  }, [globalSearch, workspace, t.nav]);
+
+  if (!authReady && mode === 'auth') {
+    return (
+      <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center">
+        <div className="text-sm font-medium text-[#667085] dark:text-[#A8B3C7]">
+          {t.common.loading}
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'auth') {
+    return (
+      <AuthScreen
+        language={language}
+        theme={theme}
+        onChangeLanguage={setLanguage}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+        onGoogleSignIn={handleGoogleSignIn}
+        onLaunchDemo={handleLaunchDemo}
+        authError={authError}
+        authLoading={authLoading}
+      />
+    );
+  }
+
+  const unreadNotifications = workspace.notifications.filter((n) => !n.read).length;
+
+  const renderSidebarLinks = (collapsed: boolean) => (
+    <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1" aria-label="Primary Navigation">
+      {navItems.map((item) => {
+        const active = activeSection === item.id && !showOnboarding;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => {
+              setActiveSection(item.id);
+              setShowOnboarding(false);
+              setMobileDrawerOpen(false);
+            }}
+            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+              active
+                ? 'bg-[#FF7A36] text-white'
+                : 'text-[#A8B3C7] hover:bg-white/5 hover:text-white'
+            }`}
+            title={collapsed ? item.label : undefined}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="shrink-0">{item.icon}</span>
+              {!collapsed && <span className="truncate">{item.label}</span>}
+            </div>
+            {!collapsed && item.badge !== undefined && item.badge > 0 && (
+              <span
+                className={`font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
+                  active ? 'bg-white/20 text-white' : 'bg-[#FF7A36]/20 text-[#FF7A36]'
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex">
+      {/* Desktop Sidebar */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 bg-[#101828] text-white border-e border-[#1E293B] transition-all duration-200 ${
+          sidebarCollapsed ? 'w-[76px]' : 'w-[250px]'
+        }`}
+      >
+        <div className="h-[68px] px-4 flex items-center justify-between border-b border-white/10">
+          {sidebarCollapsed ? (
+            <OrderPilotLogo variant="icon" tone="dark" />
+          ) : (
+            <OrderPilotLogo variant="sidebar" tone="dark" />
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label="Toggle Sidebar"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A8B3C7] hover:bg-white/10 hover:text-white cursor-pointer"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {renderSidebarLinks(sidebarCollapsed)}
+
+        <div className="p-3 border-t border-white/10 space-y-1.5">
+          <button
+            type="button"
+            onClick={handleToggleUiMode}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
+            title={uiMode === 'simple' ? 'Switch to Advanced Mode' : 'Switch to Simple Mode'}
+          >
+            <Sliders className="w-4 h-4 shrink-0 text-[#3B82F6]" />
+            {!sidebarCollapsed && (
+              <span className="truncate">
+                {uiMode === 'simple'
+                  ? language === 'ar'
+                    ? 'الوضع المتقدم'
+                    : 'Advanced Mode'
+                  : language === 'ar'
+                  ? 'الوضع البسيط'
+                  : 'Simple Mode'}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowOnboarding(true);
+              setMobileDrawerOpen(false);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 shrink-0 text-[#FF7A36]" />
+            {!sidebarCollapsed && <span className="truncate">{t.topbar.onboarding}</span>}
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && (
+              <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
+            )}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-[#101828]/60"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#101828] text-white flex flex-col h-full">
+            <div className="h-[68px] px-4 flex items-center justify-between border-b border-white/10">
+              <OrderPilotLogo variant="sidebar" tone="dark" />
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                aria-label="Close Menu"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A8B3C7] hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderSidebarLinks(false)}
+            <div className="p-3 border-t border-white/10 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  handleToggleUiMode();
+                  setMobileDrawerOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
+              >
+                <Sliders className="w-4 h-4 text-[#3B82F6]" />
+                <span>
+                  {uiMode === 'simple'
+                    ? language === 'ar'
+                      ? 'التبديل للوضع المتقدم'
+                      : 'Switch to Advanced Mode'
+                    : language === 'ar'
+                    ? 'التبديل للوضع البسيط'
+                    : 'Switch to Simple Mode'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHelpCenterOpen(true);
+                  setMobileDrawerOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
+              >
+                <LifeBuoy className="w-4 h-4 text-[#16A36A]" />
+                <span>{language === 'ar' ? 'مركز المساعدة' : 'Help Center'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOnboarding(true);
+                  setMobileDrawerOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-[#FF7A36]" />
+                <span>{t.topbar.onboarding}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clearly-labeled Demo Mode Banner */}
+        {mode === 'demo' && (
+          <div className="bg-[#FFF0E8] dark:bg-[#1E293B] border-b border-[#FF7A36]/30 px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <span className="inline-block w-2 h-2 rounded-full bg-[#FF7A36] shrink-0" />
+              <span>{t.demoBanner}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDemo}
+                className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t.resetDemo}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Top Bar (68px) */}
+        <header className="h-[64px] sm:h-[68px] bg-white dark:bg-[#111C2E] border-b border-[#E5E7EB] dark:border-[#263247] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Open Navigation Menu"
+              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <div className="lg:hidden truncate text-sm font-bold text-[#172033] dark:text-[#F8FAFC] sm:hidden">
+              {navItems.find((n) => n.id === activeSection)?.label || 'OrderPilot AI'}
+            </div>
+
+            <div className="relative flex-1 max-w-md hidden sm:block">
+              <Search className="w-4 h-4 text-[#98A2B3] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+              <input
+                type="search"
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder={t.topbar.searchPlaceholder}
+                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+              />
+              {searchResults.length > 0 && (
+                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg overflow-hidden z-40">
+                  {searchResults.map((res, idx) => (
+                    <button
+                      key={`${res.section}_${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveSection(res.section);
+                        setShowOnboarding(false);
+                        setGlobalSearch('');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs border-b last:border-b-0 border-[#E5E7EB] dark:border-[#263247] cursor-pointer"
+                    >
+                      <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                        {res.label}
+                      </span>
+                      <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
+                        {res.sub}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileSearchOpen((v) => !v)}
+              aria-label={t.common.search}
+              className={`sm:hidden w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+                mobileSearchOpen
+                  ? 'border-[#FF7A36] bg-[#FFF0E8] text-[#FF7A36] dark:bg-[#FF7A36]/15'
+                  : 'border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+              }`}
+            >
+              <Search className="w-4 h-4" />
+            </button>
+
+            <div className="hidden md:flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                icon={<HelpCircle className="w-4 h-4" />}
+                onClick={() => setActiveTour(activeSection)}
+              >
+                {t.topbar.helpTour}
+              </Button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setHelpCenterOpen(true)}
+              aria-label={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
+              title={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#FF7A36] hover:bg-[#FFF0E8] dark:hover:bg-[#18243A] cursor-pointer"
+            >
+              <LifeBuoy className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('notifications');
+                setShowOnboarding(false);
+              }}
+              aria-label={t.topbar.notifications}
+              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifications > 0 && (
+                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#FF7A36] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                  {unreadNotifications}
+                </span>
+              )}
+            </button>
+
+            <div className="flex items-center gap-0.5 bg-[#F1F5F9] dark:bg-[#0B1220] p-0.5 sm:p-1 rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
+              <Globe className="w-3.5 h-3.5 text-[#667085] mx-1 hidden sm:block" />
+              {(['ar', 'fr', 'en'] as Language[]).map((lng) => (
+                <button
+                  key={lng}
+                  type="button"
+                  onClick={() => setLanguage(lng)}
+                  className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+                    language === lng
+                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-white shadow-xs'
+                      : 'text-[#667085] dark:text-[#A8B3C7]'
+                  }`}
+                >
+                  {lng.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              aria-label={t.topbar.theme}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        {/* Expandable Mobile Global Search Bar */}
+        {mobileSearchOpen && (
+          <div className="sm:hidden bg-white dark:bg-[#111C2E] border-b border-[#E5E7EB] dark:border-[#263247] px-3 py-2.5 space-y-2 z-20">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#98A2B3] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <input
+                type="search"
+                autoFocus
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder={t.topbar.searchPlaceholder}
+                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+              />
+            </div>
+            {searchResults.length > 0 && (
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] overflow-hidden divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+                {searchResults.map((res, idx) => (
+                  <button
+                    key={`mob_${res.section}_${idx}`}
+                    type="button"
+                    onClick={() => {
+                      setActiveSection(res.section);
+                      setShowOnboarding(false);
+                      setGlobalSearch('');
+                      setMobileSearchOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                  >
+                    <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                      {res.label}
+                    </span>
+                    <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
+                      {res.sub}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Main Workspace */}
+        <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto">
+          {showOnboarding ? (
+            <OnboardingWizard
+              workspace={workspace}
+              language={language}
+              onUpdateWorkspace={updateWorkspace}
+              onChangeLanguage={setLanguage}
+              onExitLater={() => setShowOnboarding(false)}
+              onComplete={async () => {
+                setShowOnboarding(false);
+                if (mode === 'cloud' && firebaseUser) {
+                  try {
+                    await updateBusinessInFirestore(workspace.business.id, {
+                      name: workspace.business.name,
+                      category: workspace.business.category,
+                      description: workspace.business.description,
+                      language: workspace.business.language,
+                      currency: workspace.business.currency,
+                      onboardingCompleted: true,
+                      onboardingStep: 13,
+                    });
+                  } catch {
+                    // Handled via ErrorBoundary or toast
+                  }
+                }
+                showToast(
+                  language === 'ar'
+                    ? 'تم تفعيل متجرك بنجاح!'
+                    : 'Your store setup is complete!',
+                  'success'
+                );
+              }}
+            />
+          ) : (
+            <>
+              {activeSection === 'overview' && (
+                <OverviewPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onNavigate={setActiveSection}
+                  onOpenOnboarding={() => setShowOnboarding(true)}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'setup_assistant' && (
+                <SetupAssistantPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'inbox' && (
+                <InboxPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'ai_employee' && (
+                <AiEmployeePage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'orders' && (
+                <OrdersPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'products' && (
+                <ProductsPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'customers' && (
+                <CustomersPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'automations' && (
+                <AutomationsPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'analytics' && (
+                <AnalyticsPage
+                  workspace={workspace}
+                  language={language}
+                  onStartTour={setActiveTour}
+                />
+              )}
+              {activeSection === 'integrations' && (
+                <IntegrationsPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'ai_providers' && (
+                <AiProvidersPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'admin_ai_control' && isPlatformAdmin && mode === 'cloud' && (
+                <AdminAiControlPage
+                  language={language}
+                  getIdToken={() =>
+                    firebaseUser ? firebaseUser.getIdToken() : Promise.resolve(null)
+                  }
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'academy' && (
+                <AcademyPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'notifications' && (
+                <NotificationsPage
+                  workspace={workspace}
+                  language={language}
+                  onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'settings' && (
+                <SettingsPage
+                  workspace={workspace}
+                  language={language}
+                  theme={theme}
+                  onChangeLanguage={setLanguage}
+                  onToggleTheme={() =>
+                    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
+                  }
+                  onUpdateWorkspace={updateWorkspace}
+                  onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onResetDemo={handleResetDemo}
+                  onToast={showToast}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Persistent Interactive Help Center */}
+      <HelpCenterModal
+        open={helpCenterOpen}
+        onClose={() => setHelpCenterOpen(false)}
+        workspace={workspace}
+        language={language}
+        activeSection={activeSection}
+        onUpdateWorkspace={updateWorkspace}
+        onNavigate={(sec) => {
+          setActiveSection(sec);
+          setShowOnboarding(false);
+        }}
+        onStartTour={setActiveTour}
+        onToast={showToast}
+      />
+
+      {/* Guided Tour Overlay */}
+      <GuidedTourOverlay
+        activeSection={activeTour}
+        language={language}
+        onClose={() => setActiveTour(null)}
+        onCompleteTour={(section) => {
+          updateWorkspace((prev) => {
+            if (prev.academyProgress.completedTours.includes(section)) return prev;
+            return {
+              ...prev,
+              academyProgress: {
+                ...prev.academyProgress,
+                completedTours: [...prev.academyProgress.completedTours, section],
+              },
+            };
+          });
+          showToast(
+            language === 'ar'
+              ? 'تم إكمال الجولة التفاعلية وتسجيل التقدم في الأكاديمية.'
+              : 'Guided tour completed and recorded in Academy.',
+            'success'
+          );
+        }}
+      />
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Bottom Navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111C2E]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#263247] px-1 flex items-center justify-around"
+      >
+        {(
+          ['overview', 'inbox', 'orders', 'products'] as NavSectionId[]
+        ).map((secId) => {
+          const item = navItems.find((n) => n.id === secId);
+          if (!item) return null;
+          const active = activeSection === secId && !showOnboarding;
+          const shortLabels: Record<string, Record<Language, string>> = {
+            overview: { ar: 'الرئيسية', fr: 'Accueil', en: 'Home' },
+            inbox: { ar: 'الصندوق', fr: 'Boîte', en: 'Inbox' },
+            orders: { ar: 'الطلبات', fr: 'Commandes', en: 'Orders' },
+            products: { ar: 'المنتجات', fr: 'Produits', en: 'Products' },
+          };
+          const mobileLabel = shortLabels[secId]?.[language] || item.label;
+          return (
+            <button
+              key={`mob_nav_${secId}`}
+              type="button"
+              onClick={() => {
+                setActiveSection(secId);
+                setShowOnboarding(false);
+                setMobileSearchOpen(false);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
+                active
+                  ? 'text-[#FF7A36]'
+                  : 'text-[#667085] dark:text-[#A8B3C7]'
+              }`}
+            >
+              <span className="relative">
+                {item.icon}
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#FF7A36] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
+                    {item.badge}
+                  </span>
+                )}
+              </span>
+              <span className="truncate max-w-[72px]">{mobileLabel}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileDrawerOpen(true)}
+          className="relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold text-[#667085] dark:text-[#A8B3C7] cursor-pointer"
+        >
+          <span className="relative">
+            <Menu className="w-[18px] h-[18px]" />
+            {unreadNotifications > 0 && (
+              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#FF7A36]" />
+            )}
+          </span>
+          <span>{language === 'ar' ? 'المزيد' : language === 'fr' ? 'Plus' : 'More'}</span>
+        </button>
+      </nav>
+
+      {/* Toast Banner */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-20 lg:bottom-5 end-4 sm:end-5 z-50 max-w-[calc(100vw-2rem)] px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${
+            toast.tone === 'error'
+              ? 'bg-[#FEF2F2] dark:bg-[#2A1215] border-[#E5484D] text-[#E5484D]'
+              : toast.tone === 'success'
+              ? 'bg-[#ECFDF3] dark:bg-[#0D2618] border-[#16A36A] text-[#16A36A]'
+              : 'bg-white dark:bg-[#111C2E] border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toast.msg}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
+  );
+}

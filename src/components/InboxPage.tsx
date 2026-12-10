@@ -1,0 +1,903 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  HelpCircle,
+  Info,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Send,
+  ShoppingCart,
+  Sparkles,
+  UserCheck,
+  UserCircle2,
+} from 'lucide-react';
+import type { ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
+import type { WorkspaceState } from '../data/demoSeed';
+import {
+  extractOrderDraftFromConversation,
+  type ExtractedOrderDraft,
+} from '../shared/autopilot';
+import { validateOrderDraftForSave } from '../shared/aiRouter';
+import { getTranslations } from '../shared/i18n';
+import { Button, Card, EmptyState, StatusLabel } from './ui/Primitives';
+
+interface InboxPageProps {
+  workspace: WorkspaceState;
+  language: Language;
+  onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
+  onStartTour: (section: NavSectionId) => void;
+  onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+export const InboxPage: React.FC<InboxPageProps> = ({
+  workspace,
+  language,
+  onUpdateWorkspace,
+  onStartTour,
+  onToast,
+}) => {
+  const t = getTranslations(language);
+  const [search, setSearch] = useState('');
+  const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>(workspace.conversations[0]?.id || '');
+  const [composerText, setComposerText] = useState('');
+  const [composerMode, setComposerMode] = useState<'reply' | 'internal_note'>('reply');
+  const [suggestedReply, setSuggestedReply] = useState<{
+    text: string;
+    explanation: string;
+    simulated: boolean;
+    providerId: string;
+  } | null>(null);
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [showExplanation, setShowExplanation] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'info'>('list');
+  const [lastExtraction, setLastExtraction] = useState<ExtractedOrderDraft | null>(null);
+
+  const filteredConversations = useMemo(() => {
+    return workspace.conversations.filter((c) => {
+      if (channelFilter !== 'all' && c.channel !== channelFilter) return false;
+      if (unreadOnly && c.unreadCount === 0) return false;
+      if (
+        search.trim() &&
+        !c.customerName.toLowerCase().includes(search.toLowerCase()) &&
+        !c.lastMessage.toLowerCase().includes(search.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [workspace.conversations, channelFilter, unreadOnly, search]);
+
+  const activeConv: Conversation | undefined =
+    workspace.conversations.find((c) => c.id === selectedId) || filteredConversations[0];
+
+  const activeCustomer = workspace.customers.find(
+    (cust) => cust.id === activeConv?.customerId
+  );
+
+  const handleSelectConversation = (convId: string) => {
+    setSelectedId(convId);
+    setSuggestedReply(null);
+    setShowExplanation(false);
+    setLastExtraction(null);
+    setMobilePane('chat');
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === convId ? { ...c, unreadCount: 0 } : c
+      ),
+    }));
+  };
+
+  const handleGenerateAiSuggestion = async () => {
+    if (!activeConv) return;
+    const lastCustomerMsg =
+      [...activeConv.messages].reverse().find((m) => m.senderType === 'customer')?.text ||
+      activeConv.lastMessage;
+
+    setGeneratingAi(true);
+    try {
+      const res = await fetch('/api/ai/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          customerMessage: lastCustomerMsg,
+          language,
+          products: workspace.products,
+          knowledge: workspace.knowledge,
+          aiSettings: workspace.aiSettings,
+          providers: workspace.aiProviders,
+          deliveryAreas: workspace.business.deliveryAreas,
+          useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+          allowDemoFallback: Boolean(workspace.business.isDemo),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(
+          data.error ||
+            (language === 'ar'
+              ? 'تم إيقاف الردود التلقائية مؤقتاً — يمكنك الرد يدوياً أدناه.'
+              : 'AI service temporarily paused — manual replies remain available.'),
+          'error'
+        );
+        return;
+      }
+      setSuggestedReply({
+        text: data.text,
+        explanation: data.explanation || '',
+        simulated: Boolean(data.simulated),
+        providerId: data.providerId || 'platform_ai',
+      });
+      setComposerText(data.text);
+      onUpdateWorkspace((prev) => ({
+        ...prev,
+        aiUsageRecords: [
+          {
+            id: `use_${Date.now()}`,
+            businessId: prev.business.id,
+            providerId: data.simulated ? 'demo_simulator' : 'platform_ai',
+            model: data.model || 'platform-managed',
+            requestType: 'suggested_reply',
+            success: true,
+            rateLimited: false,
+            totalTokens: data.totalTokens,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.aiUsageRecords,
+        ],
+      }));
+    } catch {
+      onToast(
+        language === 'ar' ? 'حدث خطأ في الاتصال بالخادم.' : 'Server connection error.',
+        'error'
+      );
+    } finally {
+      setGeneratingAi(false);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!activeConv || !composerText.trim()) return;
+    setSending(true);
+    const integration = workspace.integrations.find((i) => i.channel === activeConv.channel);
+    let deliveryStatus: Message['deliveryStatus'] = 'simulated';
+
+    if (
+      composerMode === 'reply' &&
+      !workspace.business.isDemo &&
+      integration?.status === 'connected'
+    ) {
+      try {
+        const res = await fetch(`/api/integrations/${activeConv.channel}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: workspace.business.id,
+            recipientId: activeConv.customerPhone || activeConv.customerId,
+            text: composerText.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          deliveryStatus = 'failed';
+          onToast(data.error || 'Message delivery failed. Retry when ready.', 'error');
+        } else {
+          deliveryStatus = 'sent';
+        }
+      } catch {
+        deliveryStatus = 'failed';
+        onToast('Network error while sending channel message.', 'error');
+      }
+    }
+
+    const newMsg: Message = {
+      id: `msg_${Date.now()}`,
+      businessId: workspace.business.id,
+      conversationId: activeConv.id,
+      senderType:
+        composerMode === 'internal_note'
+          ? 'internal_note'
+          : suggestedReply && composerText === suggestedReply.text
+          ? 'ai'
+          : 'human',
+      text: composerText.trim(),
+      deliveryStatus,
+      providerUsed: suggestedReply?.providerId,
+      explanation: suggestedReply?.explanation,
+      createdAt: new Date().toISOString(),
+    };
+
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === activeConv.id
+          ? {
+              ...c,
+              lastMessage:
+                composerMode === 'internal_note' ? c.lastMessage : newMsg.text,
+              messages: [...c.messages, newMsg],
+              updatedAt: new Date().toISOString(),
+            }
+          : c
+      ),
+    }));
+
+    setComposerText('');
+    setSuggestedReply(null);
+    setSending(false);
+  };
+
+  const toggleAiPaused = () => {
+    if (!activeConv) return;
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === activeConv.id ? { ...c, aiPaused: !c.aiPaused } : c
+      ),
+    }));
+  };
+
+  const toggleResolve = () => {
+    if (!activeConv) return;
+    const nextStatus = activeConv.status === 'resolved' ? 'open' : 'resolved';
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === activeConv.id ? { ...c, status: nextStatus } : c
+      ),
+    }));
+  };
+
+  const handleCreateDraftOrderFromChat = () => {
+    if (!activeConv) return;
+    const extracted = extractOrderDraftFromConversation(
+      activeConv,
+      workspace.products,
+      workspace.business.deliveryAreas,
+      language
+    );
+    setLastExtraction(extracted);
+
+    const matchedProduct = extracted.matchedProduct;
+    const unitPrice = matchedProduct
+      ? matchedProduct.salePrice && matchedProduct.salePrice > 0
+        ? matchedProduct.salePrice
+        : matchedProduct.price
+      : 0;
+    const fee = extracted.deliveryFee;
+    const items = matchedProduct
+      ? [
+          {
+            productId: matchedProduct.id,
+            productName: matchedProduct.name,
+            sku: matchedProduct.sku,
+            quantity: extracted.quantity,
+            variant: extracted.variant,
+            unitPrice,
+          },
+        ]
+      : [];
+
+    const draftCheck = validateOrderDraftForSave({
+      customerName: activeConv.customerName,
+      items,
+      subtotal: extracted.subtotal,
+      deliveryFee: fee,
+      total: extracted.total,
+    });
+    if (!draftCheck.valid) {
+      onToast(draftCheck.errors[0] || 'Invalid draft order data.', 'error');
+      return;
+    }
+
+    const code = `OP-${1044 + workspace.orders.length}`;
+    const missingNote =
+      extracted.missingFields.length > 0
+        ? language === 'ar'
+          ? `تنبيه — حقول ناقصة للمراجعة: ${extracted.missingFields.join('، ')}`
+          : `Missing info to confirm: ${extracted.missingFields.join(', ')}`
+        : language === 'ar'
+        ? 'تم استخراج البيانات من المحادثة — جاهزة لمراجعة وموافقة المالك.'
+        : 'Extracted from conversation — ready for owner review & approval.';
+
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      orders: [
+        {
+          id: `ord_${Date.now()}`,
+          businessId: prev.business.id,
+          orderCode: code,
+          customerId: activeConv.customerId,
+          customerName: activeConv.customerName,
+          phone: extracted.phone,
+          address: extracted.addressHint,
+          wilaya: extracted.matchedArea?.name || '',
+          channel: activeConv.channel,
+          items: matchedProduct
+            ? [
+                {
+                  productId: matchedProduct.id,
+                  productName: matchedProduct.name,
+                  sku: matchedProduct.sku,
+                  quantity: extracted.quantity,
+                  variant: extracted.variant,
+                  unitPrice,
+                },
+              ]
+            : [],
+          subtotal: extracted.subtotal,
+          deliveryFee: fee,
+          total: extracted.total,
+          status: 'ready_for_approval',
+          conversationId: activeConv.id,
+          aiExtracted: true,
+          aiConfidenceNote: missingNote,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        ...prev.orders,
+      ],
+    }));
+    onToast(
+      extracted.missingFields.length > 0
+        ? language === 'ar'
+          ? `تم إنشاء مسودة ${code} مع رصد حقول ناقصة للمتابعة.`
+          : `Draft ${code} created (${extracted.missingFields.length} missing field(s) flagged).`
+        : language === 'ar'
+        ? `تم إنشاء مسودة الطلب ${code} بانتظار موافقتك.`
+        : `Order draft ${code} created and queued for approval.`,
+      extracted.missingFields.length > 0 ? 'info' : 'success'
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <div
+        className={`flex-wrap items-center justify-between gap-3 ${
+          mobilePane === 'list' ? 'flex' : 'hidden lg:flex'
+        }`}
+      >
+        <div>
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+            {t.nav.inbox}
+          </h1>
+          <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar'
+              ? 'إدارة رسائل إنستغرام وواتساب ومسنجر مع ردود مقترحة من الموظف الذكي'
+              : 'Unified Instagram, WhatsApp & Messenger workspace with AI suggestions'}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          icon={<HelpCircle className="w-4 h-4" />}
+          onClick={() => onStartTour('inbox')}
+        >
+          {t.common.showMeHow}
+        </Button>
+      </div>
+
+      {/* 3-column Unified Inbox (desktop) / Focused Pane Switcher (mobile) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:min-h-[620px]">
+        {/* Left: Conversation List */}
+        <Card
+          className={`lg:col-span-3 flex-col max-h-[calc(100dvh-260px)] lg:max-h-[640px] ${
+            mobilePane === 'list' ? 'flex' : 'hidden'
+          } lg:flex`}
+          padding="none"
+        >
+          <div className="p-3.5 border-b border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#667085] absolute top-3 ltr:left-3 rtl:right-3" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t.common.search}
+                aria-label={t.common.search}
+                className="w-full h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] ltr:pl-9 ltr:pr-3 rtl:pr-9 rtl:pl-3 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(['all', 'instagram', 'whatsapp', 'messenger'] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => setChannelFilter(ch)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
+                    channelFilter === ch
+                      ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                      : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                  }`}
+                >
+                  {ch === 'all' ? t.common.all : t.channels[ch]}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setUnreadOnly(!unreadOnly)}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
+                  unreadOnly
+                    ? 'bg-[#FF7A36] text-white'
+                    : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                }`}
+              >
+                {language === 'ar' ? 'غير مقروءة' : 'Unread'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+            {filteredConversations.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#667085]">{t.common.empty}</div>
+            ) : (
+              filteredConversations.map((conv) => (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => handleSelectConversation(conv.id)}
+                  className={`w-full text-start p-3.5 transition-colors cursor-pointer ${
+                    activeConv?.id === conv.id
+                      ? 'bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/10'
+                      : 'hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] truncate">
+                      {conv.customerName}
+                    </span>
+                    {conv.unreadCount > 0 && (
+                      <span className="font-mono-num text-[11px] font-bold text-[#FF7A36]">
+                        {conv.unreadCount}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                    {t.channels[conv.channel]} · {t.statuses[conv.status]}
+                  </div>
+                  <p className="text-xs text-[#667085] dark:text-[#A8B3C7] truncate mt-1">
+                    {conv.lastMessage}
+                  </p>
+                </button>
+              ))
+            )}
+          </div>
+        </Card>
+
+        {/* Middle: Messages Stream + Composer */}
+        <Card
+          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[calc(100dvh-185px)] lg:max-h-[640px] ${
+            mobilePane === 'chat' ? 'flex' : 'hidden'
+          } lg:flex`}
+          padding="none"
+        >
+          {!activeConv ? (
+            <EmptyState
+              icon={<Bot className="w-6 h-6" />}
+              title={t.common.empty}
+              description={
+                language === 'ar'
+                  ? 'اختر محادثة من القائمة لعرضها والرد عليها.'
+                  : 'Select a conversation from the list to view messages.'
+              }
+            />
+          ) : (
+            <>
+              <div className="px-3 sm:px-4 py-3 border-b border-[#E5E7EB] dark:border-[#263247] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobilePane('list')}
+                    aria-label={language === 'ar' ? 'الرجوع للمحادثات' : 'Back to conversations'}
+                    className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+                  >
+                    {language === 'ar' ? (
+                      <ArrowRight className="w-4 h-4" />
+                    ) : (
+                      <ArrowLeft className="w-4 h-4" />
+                    )}
+                  </button>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                      {activeConv.customerName}
+                    </div>
+                    <div className="text-xs text-[#667085] dark:text-[#A8B3C7] truncate">
+                      {t.channels[activeConv.channel]} ·{' '}
+                      {activeConv.aiPaused
+                        ? language === 'ar'
+                          ? 'الذكاء متوقف مؤقتاً'
+                          : 'AI Paused'
+                        : language === 'ar'
+                        ? 'الذكاء نشط'
+                        : 'AI Active'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="lg:hidden"
+                    icon={<UserCircle2 className="w-3.5 h-3.5" />}
+                    onClick={() => setMobilePane('info')}
+                  >
+                    {language === 'ar' ? 'ملف العميل' : 'Customer'}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={toggleAiPaused}>
+                    {activeConv.aiPaused ? (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        {language === 'ar' ? 'استئناف الذكاء' : 'Resume AI'}
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        {language === 'ar' ? 'إيقاف الذكاء' : 'Pause AI'}
+                      </>
+                    )}
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={toggleResolve}>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {activeConv.status === 'resolved'
+                      ? language === 'ar'
+                        ? 'إعادة فتح'
+                        : 'Reopen'
+                      : language === 'ar'
+                      ? 'إنهاء المحادثة'
+                      : 'Resolve'}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex-1 p-3 sm:p-4 space-y-3 overflow-y-auto min-h-[200px] lg:max-h-[420px]">
+                {activeConv.messages.map((m) => {
+                  const isCustomer = m.senderType === 'customer';
+                  const isNote = m.senderType === 'internal_note';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${
+                        isCustomer ? 'items-start' : 'items-end'
+                      }`}
+                    >
+                      <div
+                        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                          isNote
+                            ? 'bg-[#FEF3C7] dark:bg-[#F5A623]/20 text-[#92400E] dark:text-[#FCD34D] border border-[#F5A623]/30'
+                            : isCustomer
+                            ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#172033] dark:text-[#F8FAFC]'
+                            : 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                        }`}
+                      >
+                        <div className="text-[11px] opacity-75 mb-1 font-medium">
+                          {isNote
+                            ? language === 'ar'
+                              ? 'ملاحظة داخلية للفريق'
+                              : 'Internal Note'
+                            : isCustomer
+                            ? activeConv.customerName
+                            : m.senderType === 'ai'
+                            ? language === 'ar'
+                              ? 'الموظف الذكي'
+                              : 'AI Employee'
+                            : language === 'ar'
+                            ? 'رد يدوي'
+                            : 'Human Agent'}
+                        </div>
+                        <p>{m.text}</p>
+                      </div>
+                      <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7] mt-1 px-1 flex items-center gap-2">
+                        <span className="font-mono-num">
+                          {new Date(m.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <span>· {m.deliveryStatus}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* AI Suggested Reply Banner */}
+              {suggestedReply && (
+                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 border border-[#FF7A36]/30 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#FF7A36]">
+                      {suggestedReply.simulated
+                        ? language === 'ar'
+                          ? 'رد مقترح (وضع تجريبي)'
+                          : 'Suggested Reply (Demo Mode)'
+                        : language === 'ar'
+                        ? 'رد مقترح من الموظف الذكي'
+                        : 'Suggested AI Reply'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowExplanation(!showExplanation)}
+                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                        {language === 'ar' ? 'شرح الرد' : 'Explain'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleGenerateAiSuggestion}
+                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        {language === 'ar' ? 'إعادة التوليد' : 'Regenerate'}
+                      </button>
+                    </div>
+                  </div>
+                  {showExplanation && (
+                    <p className="text-[#667085] dark:text-[#A8B3C7]">
+                      {suggestedReply.explanation}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Composer */}
+              <div className="p-3.5 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('reply')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-lg cursor-pointer ${
+                        composerMode === 'reply'
+                          ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                          : 'text-[#667085]'
+                      }`}
+                    >
+                      {language === 'ar' ? 'رد للعميل' : 'Customer Reply'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('internal_note')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-lg cursor-pointer ${
+                        composerMode === 'internal_note'
+                          ? 'bg-[#F5A623] text-white'
+                          : 'text-[#667085]'
+                      }`}
+                    >
+                      {language === 'ar' ? 'ملاحظة داخلية' : 'Internal Note'}
+                    </button>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={generatingAi}
+                    icon={<Sparkles className="w-3.5 h-3.5 text-[#FF7A36]" />}
+                    onClick={handleGenerateAiSuggestion}
+                  >
+                    {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
+                  </Button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <textarea
+                    rows={2}
+                    value={composerText}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    placeholder={
+                      composerMode === 'internal_note'
+                        ? language === 'ar'
+                          ? 'اكتب ملاحظة خاصة لفريق العمل...'
+                          : 'Write internal team note...'
+                        : language === 'ar'
+                        ? 'اكتب ردك هنا أو ولّد رداً مقترحاً...'
+                        : 'Type your reply or generate an AI suggestion...'
+                    }
+                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                  />
+                  <Button
+                    variant="primary"
+                    loading={sending}
+                    disabled={!composerText.trim()}
+                    onClick={handleSendMessage}
+                    className="w-full sm:w-auto sm:self-end"
+                    icon={<Send className="w-4 h-4" />}
+                  >
+                    {language === 'ar' ? 'إرسال' : 'Send'}
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </Card>
+
+        {/* Right: Customer Info & Quick Actions */}
+        <Card
+          className={`lg:col-span-3 space-y-4 ${
+            mobilePane === 'info' ? 'block' : 'hidden'
+          } lg:block`}
+          padding="md"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              {language === 'ar' ? 'ملف العميل والتحكم' : 'Customer & Actions'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setMobilePane('chat')}
+              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#FF7A36] cursor-pointer"
+            >
+              {language === 'ar' ? (
+                <ArrowRight className="w-3.5 h-3.5" />
+              ) : (
+                <ArrowLeft className="w-3.5 h-3.5" />
+              )}
+              <span>{language === 'ar' ? 'رجوع للمحادثة' : 'Back to Chat'}</span>
+            </button>
+          </div>
+          {activeConv ? (
+            <div className="space-y-4 text-xs">
+              <div>
+                <div className="text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'الاسم الكامل' : 'Customer'}
+                </div>
+                <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
+                  {activeConv.customerName}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'الهاتف' : 'Phone'}
+                </div>
+                <div className="font-mono-num text-sm font-medium mt-0.5">
+                  {activeCustomer?.phone || activeConv.customerPhone || '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'إجمالي الإنفاق المؤكد' : 'Confirmed Spending'}
+                </div>
+                <div className="font-mono-num text-sm font-bold text-[#16A36A] mt-0.5">
+                  {(activeCustomer?.confirmedSpending ?? 0).toLocaleString()} {workspace.business.currency}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2">
+                <label className="block text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'تعيين لموظف' : 'Assign Team Member'}
+                </label>
+                <select
+                  value={activeConv.assignedMemberId || ''}
+                  onChange={(e) => {
+                    const memberId = e.target.value;
+                    onUpdateWorkspace((prev) => ({
+                      ...prev,
+                      conversations: prev.conversations.map((c) =>
+                        c.id === activeConv.id ? { ...c, assignedMemberId: memberId } : c
+                      ),
+                    }));
+                  }}
+                  className="w-full h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs"
+                >
+                  <option value="">{language === 'ar' ? 'غير معين' : 'Unassigned'}</option>
+                  {workspace.teamMembers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {lastExtraction && (
+                <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    {lastExtraction.missingFields.length > 0 ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#16A36A] shrink-0" />
+                    )}
+                    <span>
+                      {language === 'ar'
+                        ? lastExtraction.missingFields.length > 0
+                          ? 'معلومات ناقصة في الطلب'
+                          : 'المسودة مكتملة وجاهزة للمراجعة'
+                        : lastExtraction.missingFields.length > 0
+                        ? 'Missing Order Information'
+                        : 'Draft Ready for Review'}
+                    </span>
+                  </div>
+                  {lastExtraction.matchedProduct && (
+                    <div className="text-[#667085] dark:text-[#A8B3C7]">
+                      {lastExtraction.matchedProduct.name} × {lastExtraction.quantity}
+                      {lastExtraction.variant ? ` (${lastExtraction.variant})` : ''}
+                    </div>
+                  )}
+                  {lastExtraction.missingFields.length > 0 && (
+                    <>
+                      <div className="text-[#F5A623] font-medium">
+                        {language === 'ar' ? 'الحقول الناقصة:' : 'Missing:'}{' '}
+                        {lastExtraction.missingFields.join(', ')}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-full"
+                        onClick={() => {
+                          setComposerMode('reply');
+                          setComposerText(lastExtraction.followUpMessage);
+                          setMobilePane('chat');
+                        }}
+                      >
+                        {language === 'ar'
+                          ? 'تجهيز رسالة طلب المعلومات الناقصة'
+                          : 'Insert Missing-Info Follow-Up'}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="w-full"
+                  icon={<ShoppingCart className="w-3.5 h-3.5" />}
+                  onClick={handleCreateDraftOrderFromChat}
+                >
+                  {language === 'ar' ? 'إنشاء مسودة طلب للمراجعة' : 'Create Order Draft'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  icon={<UserCheck className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    onUpdateWorkspace((prev) => ({
+                      ...prev,
+                      conversations: prev.conversations.map((c) =>
+                        c.id === activeConv.id
+                          ? { ...c, status: 'pending_human', aiPaused: true }
+                          : c
+                      ),
+                    }));
+                    onToast(
+                      language === 'ar'
+                        ? 'تم تسليم المحادثة للموظف البشري وإيقاف الذكاء.'
+                        : 'Conversation handed over to human agent.',
+                      'info'
+                    );
+                  }}
+                >
+                  {language === 'ar' ? 'استلام يدوي (إيقاف الذكاء)' : 'Take Over Manually'}
+                </Button>
+              </div>
+
+              <div className="pt-2">
+                <StatusLabel
+                  label={
+                    workspace.business.isDemo
+                      ? t.common.demoTag
+                      : language === 'ar'
+                      ? 'متصل'
+                      : 'Live'
+                  }
+                  tone="info"
+                />
+              </div>
+            </div>
+          ) : null}
+        </Card>
+      </div>
+    </div>
+  );
+};

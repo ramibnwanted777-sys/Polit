@@ -1,0 +1,276 @@
+import type { AiProviderId, AiProviderState } from './types';
+
+export interface ProviderExecutionAttempt {
+  providerId: AiProviderId;
+  model: string;
+}
+
+export interface RoutingDecision {
+  eligible: ProviderExecutionAttempt[];
+  allExhausted: boolean;
+  reasonCode: 'OK' | 'NO_CONFIGURED_PROVIDERS' | 'FREE_QUOTA_EXHAUSTED';
+}
+
+export const GEMINI_FREE_TIER_MODELS = new Set<string>([
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+/**
+ * Strictly enforces free-only model selection.
+ * Never allows paid models or silent fallback to paid models.
+ */
+export function isModelAllowedFree(providerId: AiProviderId, modelId: string): boolean {
+  const normalized = modelId.trim();
+  if (!normalized) return false;
+
+  if (providerId === 'openrouter') {
+    // OpenRouter free models always carry ':free' or use the official 'openrouter/free' router
+    return normalized === 'openrouter/free' || normalized.endsWith(':free');
+  }
+
+  if (providerId === 'gemini') {
+    return GEMINI_FREE_TIER_MODELS.has(normalized);
+  }
+
+  if (providerId === 'groq') {
+    // Allowlist known Groq free-tier text models (excluding paid/external enterprise tiers)
+    return !normalized.includes(':paid') && !normalized.includes('whisper');
+  }
+
+  if (providerId === 'ollama') {
+    // Local inference runs on owner's hardware with zero API billing
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Orders enabled free providers by priority role (primary -> backup),
+ * skipping exhausted, rate-limited, unconfigured, or non-free providers.
+ */
+export function selectFreeProviderRoute(
+  providers: AiProviderState[]
+): RoutingDecision {
+  const configured = providers.filter(
+    (p) =>
+      p.enabled &&
+      p.priorityRole !== 'disabled' &&
+      (p.hasApiKey || p.providerId === 'ollama')
+  );
+
+  if (configured.length === 0) {
+    return {
+      eligible: [],
+      allExhausted: false,
+      reasonCode: 'NO_CONFIGURED_PROVIDERS',
+    };
+  }
+
+  const roleWeight = (role: AiProviderState['priorityRole']): number =>
+    role === 'primary' ? 0 : role === 'backup' ? 1 : 2;
+
+  const sorted = [...configured].sort(
+    (a, b) => roleWeight(a.priorityRole) - roleWeight(b.priorityRole)
+  );
+
+  const eligible: ProviderExecutionAttempt[] = [];
+  for (const p of sorted) {
+    if (p.status === 'quota_exhausted' || p.status === 'rate_limited') {
+      continue;
+    }
+    if (!isModelAllowedFree(p.providerId, p.selectedModel)) {
+      continue;
+    }
+    eligible.push({
+      providerId: p.providerId,
+      model: p.selectedModel,
+    });
+  }
+
+  if (eligible.length === 0) {
+    return {
+      eligible: [],
+      allExhausted: true,
+      reasonCode: 'FREE_QUOTA_EXHAUSTED',
+    };
+  }
+
+  return {
+    eligible,
+    allExhausted: false,
+    reasonCode: 'OK',
+  };
+}
+
+export type ProviderErrorClass =
+  | 'AUTH_ERROR'
+  | 'PERMISSION_ERROR'
+  | 'MODEL_UNAVAILABLE'
+  | 'RATE_LIMIT_OR_QUOTA'
+  | 'PROVIDER_SERVER_ERROR'
+  | 'TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'INVALID_RESPONSE';
+
+export function classifyProviderHttpError(status: number): ProviderErrorClass {
+  if (status === 401) return 'AUTH_ERROR';
+  if (status === 403) return 'PERMISSION_ERROR';
+  if (status === 404) return 'MODEL_UNAVAILABLE';
+  if (status === 429) return 'RATE_LIMIT_OR_QUOTA';
+  if (status >= 500) return 'PROVIDER_SERVER_ERROR';
+  return 'INVALID_RESPONSE';
+}
+
+export function extractRateLimitMetadata(headers: Record<string, string | undefined>): {
+  remainingQuota: string;
+  rateLimitInfo: string;
+  resetTimeInfo: string;
+} {
+  const remaining =
+    headers['x-ratelimit-remaining-requests'] ||
+    headers['x-ratelimit-remaining'] ||
+    headers['x-ratelimit-remaining-tokens'];
+  const limit =
+    headers['x-ratelimit-limit-requests'] ||
+    headers['x-ratelimit-limit'];
+  const reset =
+    headers['x-ratelimit-reset-requests'] ||
+    headers['x-ratelimit-reset'] ||
+    headers['retry-after'];
+
+  return {
+    remainingQuota: remaining ? `${remaining}` : 'Not provided by provider',
+    rateLimitInfo: limit ? `${limit} req` : 'Not provided by provider',
+    resetTimeInfo: reset ? `${reset}` : 'Reset time unknown',
+  };
+}
+
+export interface PlatformProviderCandidate {
+  id: string;
+  providerId: AiProviderId;
+  enabled: boolean;
+  paused: boolean;
+  priority: number;
+  selectedModel: string;
+  hasCredentials: boolean;
+  status: AiProviderState['status'] | 'paused';
+  cooldownUntil?: string;
+  endpointUrl?: string;
+}
+
+/**
+ * Selects eligible free platform providers in admin-configured priority order.
+ * Respects paused state, active rate-limit cooldowns, and free-only model enforcement.
+ * Never allows paid models or account/key rotation tricks to bypass limits.
+ */
+export function selectPlatformProviderRoute(
+  providers: PlatformProviderCandidate[],
+  nowMs: number = Date.now()
+): {
+  eligible: PlatformProviderCandidate[];
+  allExhausted: boolean;
+  reasonCode: 'OK' | 'NO_CONFIGURED_PROVIDERS' | 'FREE_QUOTA_EXHAUSTED';
+} {
+  const configured = providers.filter(
+    (p) => p.enabled && !p.paused && (p.hasCredentials || p.providerId === 'ollama')
+  );
+
+  if (configured.length === 0) {
+    return {
+      eligible: [],
+      allExhausted: false,
+      reasonCode: 'NO_CONFIGURED_PROVIDERS',
+    };
+  }
+
+  const sorted = [...configured].sort((a, b) => a.priority - b.priority);
+
+  const eligible: PlatformProviderCandidate[] = [];
+  for (const p of sorted) {
+    const cooldownActive = p.cooldownUntil ? Date.parse(p.cooldownUntil) > nowMs : false;
+    if (
+      cooldownActive ||
+      p.status === 'quota_exhausted' ||
+      p.status === 'rate_limited' ||
+      p.status === 'paused'
+    ) {
+      continue;
+    }
+    if (!isModelAllowedFree(p.providerId, p.selectedModel)) {
+      continue;
+    }
+    eligible.push(p);
+  }
+
+  if (eligible.length === 0) {
+    return {
+      eligible: [],
+      allExhausted: true,
+      reasonCode: 'FREE_QUOTA_EXHAUSTED',
+    };
+  }
+
+  return {
+    eligible,
+    allExhausted: false,
+    reasonCode: 'OK',
+  };
+}
+
+export function buildToneInstruction(tone?: string): string {
+  switch (tone) {
+    case 'professional':
+    case 'formal':
+      return 'Professional, polite, structured, and clear.';
+    case 'sales_expert':
+    case 'sales_oriented':
+      return 'Helpful sales expert: highlight real product benefits from catalog, clarify size/color options, and guide toward completing order details without pressuring or inventing discounts.';
+    case 'short_direct':
+      return 'Short and direct: answer in 1–2 concise sentences with exact verified numbers.';
+    case 'friendly':
+    default:
+      return 'Warm, friendly, welcoming, and natural.';
+  }
+}
+
+export interface OrderDraftValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+/**
+ * Validates AI-extracted order draft data before saving to workspace/database.
+ */
+export function validateOrderDraftForSave(draft: {
+  customerName?: string;
+  items?: { productName?: string; quantity: number; unitPrice: number }[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+}): OrderDraftValidationResult {
+  const errors: string[] = [];
+  if (!draft.customerName || !draft.customerName.trim()) {
+    errors.push('Customer name is required.');
+  }
+  if (!Number.isFinite(draft.subtotal) || draft.subtotal < 0) {
+    errors.push('Subtotal must be a non-negative number.');
+  }
+  if (!Number.isFinite(draft.deliveryFee) || draft.deliveryFee < 0) {
+    errors.push('Delivery fee must be a non-negative number.');
+  }
+  if (!Number.isFinite(draft.total) || draft.total < 0) {
+    errors.push('Total must be a non-negative number.');
+  }
+  for (const item of draft.items ?? []) {
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0 || item.quantity > 100) {
+      errors.push(`Invalid quantity for item ${item.productName || 'unknown'}.`);
+    }
+    if (!Number.isFinite(item.unitPrice) || item.unitPrice < 0) {
+      errors.push(`Invalid price for item ${item.productName || 'unknown'}.`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+

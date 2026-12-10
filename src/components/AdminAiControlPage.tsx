@@ -1,0 +1,600 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Cpu,
+  HelpCircle,
+  KeyRound,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AdminPlatformProvider,
+  AiProviderId,
+  Language,
+  NavSectionId,
+} from '../shared/types';
+import { getTranslations } from '../shared/i18n';
+import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
+
+interface AdminAiControlPageProps {
+  language: Language;
+  getIdToken: () => Promise<string | null>;
+  onStartTour: (section: NavSectionId) => void;
+  onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+interface StoreUsageRow {
+  businessId: string;
+  dailyUsed: number;
+  dailyLimit: number;
+}
+
+export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
+  language,
+  getIdToken,
+  onStartTour,
+  onToast,
+}) => {
+  const t = getTranslations(language);
+  const [providers, setProviders] = useState<AdminPlatformProvider[]>([]);
+  const [usageRows, setUsageRows] = useState<StoreUsageRow[]>([]);
+  const [lastCheck, setLastCheck] = useState<string | undefined>();
+  const [loading, setLoading] = useState(true);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Add / Edit Provider Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [formProviderId, setFormProviderId] = useState<AiProviderId>('openrouter');
+  const [formName, setFormName] = useState('Platform OpenRouter Free');
+  const [formModel, setFormModel] = useState('openrouter/free');
+  const [formApiKey, setFormApiKey] = useState('');
+  const [formEndpoint, setFormEndpoint] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const authFetch = useCallback(
+    async (url: string, init?: RequestInit) => {
+      const token = await getIdToken();
+      const headers = new Headers(init?.headers || {});
+      headers.set('Content-Type', 'application/json');
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      return fetch(url, { ...init, headers });
+    },
+    [getIdToken]
+  );
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setAccessError(null);
+    try {
+      const res = await authFetch('/api/admin/ai/providers');
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setAccessError(data.error || 'Administrator privileges required.');
+        setProviders([]);
+        return;
+      }
+      setProviders(data.providers || []);
+      setUsageRows(data.businessUsageSummary || []);
+      setLastCheck(data.lastHealthCheckAt);
+    } catch {
+      setAccessError('Failed to contact platform admin API.');
+    } finally {
+      setLoading(false);
+    }
+  }, [authFetch]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleOpenAdd = () => {
+    setEditingId(undefined);
+    setFormProviderId('openrouter');
+    setFormName('Platform OpenRouter Free');
+    setFormModel('openrouter/free');
+    setFormApiKey('');
+    setFormEndpoint('');
+    setModalOpen(true);
+  };
+
+  const handleOpenEdit = (p: AdminPlatformProvider) => {
+    setEditingId(p.id);
+    setFormProviderId(p.providerId);
+    setFormName(p.name);
+    setFormModel(p.selectedModel);
+    setFormApiKey('');
+    setFormEndpoint(p.endpointUrl || '');
+    setModalOpen(true);
+  };
+
+  const handleSaveProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await authFetch('/api/admin/ai/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: editingId,
+          providerId: formProviderId,
+          name: formName.trim(),
+          selectedModel: formModel.trim(),
+          apiKey: formApiKey.trim() || undefined,
+          endpointUrl: formEndpoint.trim() || undefined,
+          enabled: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to save provider.', 'error');
+        return;
+      }
+      setModalOpen(false);
+      await loadData();
+      onToast(
+        language === 'ar'
+          ? 'تم حفظ مزود المنصة وتشفير بيانات الاعتماد على الخادم.'
+          : 'Platform provider saved with encrypted server credentials.',
+        'success'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSelectModel = async (p: AdminPlatformProvider, nextModel: string) => {
+    setBusyId(p.id);
+    try {
+      const res = await authFetch('/api/admin/ai/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: p.id,
+          providerId: p.providerId,
+          name: p.name,
+          selectedModel: nextModel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Model rejected (must be free tier).', 'error');
+        return;
+      }
+      await loadData();
+      onToast(language === 'ar' ? 'تم تحديث النموذج المجاني.' : 'Free model updated.', 'success');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDiscover = async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await authFetch(`/api/admin/ai/providers/${encodeURIComponent(id)}/discover`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      await loadData();
+      onToast(
+        data.ok
+          ? language === 'ar'
+            ? 'تم اكتشاف النماذج المجانية المتوافقة.'
+            : 'Discovered eligible free models.'
+          : data.errorMessage || 'Model discovery failed.',
+        data.ok ? 'success' : 'error'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTest = async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await authFetch(`/api/admin/ai/providers/${encodeURIComponent(id)}/test`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      await loadData();
+      onToast(
+        data.ok
+          ? language === 'ar'
+            ? 'نجح فحص صحة المزود الحي.'
+            : 'Provider live health check passed.'
+          : data.errorMessage || 'Health check failed.',
+        data.ok ? 'success' : 'error'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTogglePause = async (p: AdminPlatformProvider) => {
+    setBusyId(p.id);
+    try {
+      const res = await authFetch(`/api/admin/ai/providers/${encodeURIComponent(p.id)}/pause`, {
+        method: 'POST',
+        body: JSON.stringify({ paused: !p.paused }),
+      });
+      if (res.ok) {
+        await loadData();
+        onToast(
+          !p.paused
+            ? language === 'ar'
+              ? 'تم إيقاف المزود مؤقتاً.'
+              : 'Provider paused.'
+            : language === 'ar'
+            ? 'تم استئناف المزود.'
+            : 'Provider resumed.',
+          'info'
+        );
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMovePriority = async (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= providers.length) return;
+    const reordered = [...providers];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(target, 0, moved);
+    const orderedIds = reordered.map((p) => p.id);
+    const res = await authFetch('/api/admin/ai/providers/priority', {
+      method: 'POST',
+      body: JSON.stringify({ orderedIds }),
+    });
+    if (res.ok) {
+      await loadData();
+      onToast(language === 'ar' ? 'تم تحديث أولوية المزودين.' : 'Provider priorities updated.', 'success');
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await authFetch(`/api/admin/ai/providers/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await loadData();
+        onToast(language === 'ar' ? 'تم حذف المزود.' : 'Provider removed.', 'info');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (accessError) {
+    return (
+      <Card padding="lg" className="border-[#E5484D]/50 bg-[#FEF2F2] dark:bg-[#2A1215] space-y-3">
+        <div className="flex items-center gap-2 text-[#E5484D] font-bold text-base">
+          <ShieldAlert className="w-5 h-5" />
+          <span>{language === 'ar' ? 'وصول مقيّد لمديري المنصة فقط' : 'Restricted Administrator Access'}</span>
+        </div>
+        <p className="text-xs text-[#172033] dark:text-[#F8FAFC]">{accessError}</p>
+      </Card>
+    );
+  }
+
+  const totalReq = providers.reduce((s, p) => s + p.totalRequests, 0);
+  const totalErr = providers.reduce((s, p) => s + p.totalErrors, 0);
+  const activeCount = providers.filter((p) => p.enabled && !p.paused && p.hasCredentials).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold text-[#FF7A36] flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{language === 'ar' ? 'صلاحية مسؤول المنصة الموثق' : 'VERIFIED PLATFORM ADMIN ONLY'}</span>
+          </div>
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+            {t.nav.admin_ai_control}
+          </h1>
+          <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar'
+              ? 'إدارة مفاتيح المنصة المشفرة، النماذج المجانية فقط، أولويات التبديل التلقائي، واستهلاك المتاجر'
+              : 'Configure encrypted backend credentials, eligible free models, fallback priority, and store allowances'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="primary" icon={<Plus className="w-4 h-4" />} onClick={handleOpenAdd}>
+            {language === 'ar' ? 'إضافة مزود منصة' : 'Add Platform Provider'}
+          </Button>
+          <Button size="sm" variant="outline" icon={<RefreshCw className="w-4 h-4" />} onClick={loadData}>
+            {language === 'ar' ? 'تحديث' : 'Refresh'}
+          </Button>
+          <Button size="sm" variant="outline" icon={<HelpCircle className="w-4 h-4" />} onClick={() => onStartTour('admin_ai_control')}>
+            {t.common.showMeHow}
+          </Button>
+        </div>
+      </div>
+
+      {/* Metrics Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'المزودون النشطون' : 'Active Free Providers'}
+          </div>
+          <div dir="ltr" className="font-mono-num text-xl font-bold mt-1">
+            {activeCount} / {providers.length}
+          </div>
+        </Card>
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'إجمالي الطلبات' : 'Total Platform Requests'}
+          </div>
+          <div className="font-mono-num text-xl font-bold mt-1">{totalReq}</div>
+        </Card>
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'إجمالي الأخطاء' : 'Recorded Errors'}
+          </div>
+          <div className="font-mono-num text-xl font-bold mt-1 text-[#E5484D]">{totalErr}</div>
+        </Card>
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'آخر فحص صحة' : 'Last Health Check'}
+          </div>
+          <div className="font-mono-num text-xs font-semibold mt-2">
+            {lastCheck ? new Date(lastCheck).toLocaleTimeString() : '—'}
+          </div>
+        </Card>
+      </div>
+
+      {/* Providers List */}
+      {loading ? (
+        <Card padding="lg" className="text-center text-xs text-[#667085]">
+          {t.common.loading}
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {providers.map((p, idx) => (
+            <Card key={p.id} padding="lg" className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#FFF0E8] text-[#FF7A36] dark:bg-[#FF7A36]/20">
+                      #{p.priority}
+                    </span>
+                    <Cpu className="w-4 h-4 text-[#FF7A36]" />
+                    <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</h2>
+                  </div>
+                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num">
+                    {p.providerId} · {p.maskedKey || (p.hasCredentials ? 'Configured' : 'No Key')}
+                  </div>
+                </div>
+                <StatusLabel
+                  label={t.statuses[p.status] || p.status}
+                  tone={
+                    p.status === 'connected'
+                      ? 'success'
+                      : p.status === 'paused' || p.status === 'rate_limited'
+                      ? 'warning'
+                      : p.status === 'error'
+                      ? 'danger'
+                      : 'neutral'
+                  }
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs bg-[#F8FAFC] dark:bg-[#0B1220] p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
+                <div>
+                  <span className="text-[#667085]">{language === 'ar' ? 'الحصة:' : 'Quota:'}</span>
+                  <div className="font-medium mt-0.5">{p.remainingQuota}</div>
+                </div>
+                <div>
+                  <span className="text-[#667085]">{language === 'ar' ? 'حد المعدل:' : 'Rate Limit:'}</span>
+                  <div className="font-medium mt-0.5">{p.rateLimitInfo}</div>
+                </div>
+                <div>
+                  <span className="text-[#667085]">{language === 'ar' ? 'الطلبات / الأخطاء:' : 'Req / Err:'}</span>
+                  <div dir="ltr" className="font-mono-num font-bold mt-0.5">
+                    {p.totalRequests} / {p.totalErrors}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[#667085]">{language === 'ar' ? 'التجديد:' : 'Reset:'}</span>
+                  <div className="font-medium mt-0.5">{p.resetTimeInfo}</div>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar' ? 'النموذج المجاني المختار' : 'Selected Free Model'}
+                </label>
+                <select
+                  value={p.selectedModel}
+                  onChange={(e) => handleSelectModel(p, e.target.value)}
+                  className="mt-1.5 w-full h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs font-mono-num"
+                >
+                  {p.availableModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {p.lastError && (
+                <div className="text-xs text-[#E5484D] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{p.lastError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<KeyRound className="w-3.5 h-3.5" />}
+                  onClick={() => handleOpenEdit(p)}
+                >
+                  {language === 'ar' ? 'بيانات الاعتماد' : 'Credentials'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busyId === p.id}
+                  icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                  onClick={() => handleTest(p.id)}
+                >
+                  {t.common.testConnection}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={busyId === p.id}
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={() => handleDiscover(p.id)}
+                >
+                  {language === 'ar' ? 'اكتشاف' : 'Discover'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={p.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  onClick={() => handleTogglePause(p)}
+                >
+                  {p.paused ? (language === 'ar' ? 'استئناف' : 'Resume') : language === 'ar' ? 'إيقاف' : 'Pause'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={idx === 0}
+                  onClick={() => handleMovePriority(idx, -1)}
+                  aria-label="Move priority up"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={idx === providers.length - 1}
+                  onClick={() => handleMovePriority(idx, 1)}
+                  aria-label="Move priority down"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </Button>
+                {providers.length > 1 && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={() => handleDelete(p.id)}
+                  >
+                    {t.common.delete}
+                  </Button>
+                )}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Per-Store Usage Monitoring Table */}
+      <Card padding="lg" className="space-y-3">
+        <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          {language === 'ar' ? 'مراقبة استهلاك المتاجر اليومي (منع استنزاف المنصة)' : 'Per-Store Daily Quota Usage'}
+        </h2>
+        {usageRows.length === 0 ? (
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'لم تُسجل طلبات متاجر بعد في هذه الجلسة.' : 'No store AI usage recorded yet in this runtime session.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs">
+            {usageRows.map((row) => (
+              <div key={row.businessId} className="py-2.5 flex items-center justify-between gap-2">
+                <span className="font-mono-num font-semibold">{row.businessId}</span>
+                <span dir="ltr" className="font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {row.dailyUsed} / {row.dailyLimit}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Add / Edit Platform Provider Modal */}
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingId ? (language === 'ar' ? 'تحديث مزود المنصة' : 'Configure Platform Provider') : language === 'ar' ? 'إضافة مزود منصة' : 'Add Platform Provider'}
+      >
+        <form onSubmit={handleSaveProvider} className="space-y-4 text-xs">
+          <SelectField
+            label={language === 'ar' ? 'نوع المزود' : 'Provider'}
+            value={formProviderId}
+            onChange={(e) => {
+              const id = e.target.value as AiProviderId;
+              setFormProviderId(id);
+              if (id === 'openrouter') setFormModel('openrouter/free');
+              else if (id === 'gemini') setFormModel('gemini-4-hydrogen');
+              else if (id === 'groq') setFormModel('llama-3.3-70b-versatile');
+              else setFormModel('llama3.2');
+            }}
+          >
+            <option value="gemini">Google Gemini Free Tier</option>
+            <option value="openrouter">OpenRouter (:free only)</option>
+            <option value="groq">Groq Free Tier</option>
+            <option value="ollama">Self-Hosted Ollama</option>
+          </SelectField>
+          <InputField
+            label={language === 'ar' ? 'الاسم التعريفي' : 'Display Name'}
+            value={formName}
+            onChange={(e) => setFormName(e.target.value)}
+            required
+          />
+          <InputField
+            label={language === 'ar' ? 'معرّف النموذج المجاني' : 'Eligible Free Model ID'}
+            value={formModel}
+            onChange={(e) => setFormModel(e.target.value)}
+            required
+          />
+          {formProviderId === 'ollama' ? (
+            <InputField
+              label="Ollama Endpoint URL"
+              value={formEndpoint}
+              onChange={(e) => setFormEndpoint(e.target.value)}
+              placeholder="http://127.0.0.1:11434"
+            />
+          ) : (
+            <InputField
+              label={
+                editingId
+                  ? language === 'ar'
+                    ? 'مفتاح API جديد (اتركه فارغاً للإبقاء على الحالي)'
+                    : 'New API Key (leave blank to keep current encrypted key)'
+                  : language === 'ar'
+                  ? 'مفتاح API المجاني (يُشفّر AES-256-GCM على الخادم)'
+                  : 'Provider API Key (encrypted AES-256-GCM on backend)'
+              }
+              type="password"
+              value={formApiKey}
+              onChange={(e) => setFormApiKey(e.target.value)}
+              placeholder="sk-... / AIza... / gsk_..."
+            />
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setModalOpen(false)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" variant="primary" loading={saving}>
+              {t.common.save}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

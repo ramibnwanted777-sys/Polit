@@ -1,0 +1,6 @@
+{
+  "name": "OrderPilot AI",
+  "description": "منصة SaaS متعددة المستأجرين لإدارة محادثات العملاء والطلبات عبر إنستغرام وواتساب ومسنجر بالذكاء الاصطناعي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
