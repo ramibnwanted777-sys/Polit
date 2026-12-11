@@ -619,3 +619,8 @@ export async function sendOfficialChannelMessage(params: {
     };
   }
 }
+
+export function listSanitizedChannelStatuses(businessId: string): SanitizedChannelStatus[] {
+  const channels: ChannelType[] = ['instagram', 'whatsapp', 'messenger'];
+  return channels.map((ch) => getSanitizedChannelStatus(businessId, ch));
+}

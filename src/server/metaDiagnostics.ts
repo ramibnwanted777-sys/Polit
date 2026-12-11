@@ -426,3 +426,11 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
     checks,
   };
 }
+
+export async function listMessengerStoreSummaries(): Promise<unknown[]> {
+  return [];
+}
+
+export async function runMessengerDiagnostics(businessId?: string): Promise<unknown> {
+  return runMetaFullDiagnostics(businessId);
+}

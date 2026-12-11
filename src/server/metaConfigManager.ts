@@ -5,6 +5,7 @@ import { maskApiKey } from '../shared/security';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
 import { getAppUrl, getRedirectUri } from './metaOAuth';
 import { recordAuditLog } from './superAdminSystem';
+import { classifyMetaApiError } from './channelAdapters';
 
 const DEFAULT_VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
 const DEFAULT_META_CONFIG_FILE = path.resolve(DEFAULT_VAULT_DIR, 'meta-platform-config.json');
@@ -463,4 +464,17 @@ export async function testMetaPlatformConnection(params: {
       config: getSanitizedMetaConfig(),
     };
   }
+}
+
+export function classifyPlatformMetaError(status: number, rawBody: unknown) {
+  return classifyMetaApiError(status, rawBody);
+}
+
+export async function verifyMetaAppCredentials(params: {
+  appId: string;
+  appSecret: string;
+  graphApiVersion?: string;
+}): Promise<{ ok: boolean; appName?: string; error?: string }> {
+  const res = await testMetaPlatformConnection({ adminEmail: 'system', adminUid: 'system' });
+  return { ok: res.ok, appName: res.appName, error: res.error };
 }
