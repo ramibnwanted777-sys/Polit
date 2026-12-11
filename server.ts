@@ -32,7 +32,7 @@ import {
   isGeminiConfiguredOnServer,
 } from './src/server/providers';
 import {
-  getAuthorizedAdminEmails,
+  getBackendFirebaseDiagnostics,
   requireAuthenticatedUser,
   requirePlatformAdmin,
   requireSuperAdmin,
@@ -86,35 +86,28 @@ import {
   classifyMetaApiError,
   disconnectChannelCredentials,
   findConnectionByPageId,
-  getChannelCredentials,
   getSanitizedChannelStatus,
-  normalizeMetaAccessToken,
   registerWebhookEventId,
   saveChannelCredentials,
   sendOfficialChannelMessage,
   setChannelAiAutoReply,
   subscribePageToMessengerWebhooks,
   testOfficialChannelConnection,
-  validateManualMetaTokenFormat,
   verifyMetaWebhookSignature,
 } from './src/server/channelAdapters';
 import {
   OAUTH_SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
-  consumeOAuthLaunchToken,
   consumeOAuthState,
-  consumeRecentOAuthError,
-  createOAuthLaunchToken,
   createOAuthState,
   createPendingPageSession,
   deletePendingPageSession,
-  findPendingPageSessionForOwner,
   getAppUrl,
+  getOAuthCookieOptions,
   getPendingPageSession,
   getRedirectUri,
   isAllowedRequestOrigin,
   parseCookieHeader,
-  recordRecentOAuthError,
   renderOAuthCallbackHtml,
   type PendingMetaPage,
 } from './src/server/metaOAuth';
@@ -124,18 +117,21 @@ import {
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
   setMessengerConversationAiPaused,
-  updateStoreAiAutoReply,
   upsertStoreContext,
 } from './src/server/messengerService';
 import {
-  findBusinessIdsByVerifyToken,
   getEffectiveMetaCredentials,
   getSanitizedMetaConfig,
-  recordMetaWebhookEvent,
-  recordMetaWebhookVerify,
-  saveMetaBusinessConfig,
-  testMetaBusinessConnection,
+  saveMetaPlatformConfig,
+  testMetaPlatformConnection,
 } from './src/server/metaConfigManager';
+import { runMetaFullDiagnostics } from './src/server/metaDiagnostics';
+import {
+  getAdminActivationRequests,
+  isSupabaseAdminConfigured,
+  reviewStoreActivation,
+} from './src/server/supabaseAdmin';
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -145,20 +141,6 @@ const app = express();
 app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 
-const BASE_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/',
-};
-
-const STATE_COOKIE_BASE = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/auth/callback',
-};
-
 // Security headers
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -167,53 +149,19 @@ app.use((_req, res, next) => {
   next();
 });
 
-function getClientIp(req: Request): string {
-  const cfIp = req.header('cf-connecting-ip');
-  if (cfIp) return cfIp.trim();
-  const xff = req.header('x-forwarded-for');
-  if (xff) {
-    const first = xff.split(',')[0].trim();
-    if (first) return first;
-  }
-  return req.ip || req.socket.remoteAddress || 'local';
-}
-
-// Sliding window rate limiter for /api routes (isolated by auth token hash when present)
+// Simple per-IP sliding window rate limiter for /api routes
 const rateHits = new Map<string, { count: number; resetAt: number }>();
 function apiRateLimit(req: Request, res: Response, next: NextFunction) {
-  // Never rate-limit health checks or incoming Meta webhooks
-  if (req.path === '/health' || req.path.startsWith('/webhooks')) {
-    return next();
-  }
-
-  const ip = getClientIp(req);
-  const authHeader = req.header('authorization') || '';
-  const rateKey = authHeader.startsWith('Bearer ') && authHeader.length > 20
-    ? `usr:${crypto.createHash('sha256').update(authHeader).digest('hex').slice(0, 16)}`
-    : `ip:${ip}`;
-
+  const ip = req.ip || 'local';
   const now = Date.now();
-  const entry = rateHits.get(rateKey);
+  const entry = rateHits.get(ip);
   if (!entry || now > entry.resetAt) {
-    rateHits.set(rateKey, { count: 1, resetAt: now + 60_000 });
-    if (rateHits.size > 5000) {
-      for (const [key, val] of rateHits.entries()) {
-        if (now > val.resetAt) rateHits.delete(key);
-      }
-    }
+    rateHits.set(ip, { count: 1, resetAt: now + 60_000 });
     return next();
   }
   entry.count += 1;
-
-  // Dedicated limits: generous for admin dashboards (3,000/min) and normal tenant usage (1,200/min)
-  const maxAllowed = req.path.startsWith('/admin') ? 3000 : 1200;
-  if (entry.count > maxAllowed) {
-    return res.status(429).json({
-      ok: false,
-      error: 'Rate limit exceeded. Try again shortly.',
-      errorAr: 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.',
-      retryAfterSeconds: Math.ceil((entry.resetAt - now) / 1000),
-    });
+  if (entry.count > 120) {
+    return res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
   }
   return next();
 }
@@ -228,6 +176,186 @@ app.use(
   })
 );
 
+function buildSimulatedDemoReply(params: {
+  customerMessage: string;
+  language: Language;
+  products: Product[];
+  knowledge: BusinessKnowledge;
+  deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+}): { text: string; explanation: string; extractedOrderIntent: boolean; escalated?: boolean } {
+  const msg = params.customerMessage.toLowerCase();
+  const matchedProduct =
+    params.products.find(
+      (p) =>
+        msg.includes(p.name.toLowerCase()) ||
+        msg.includes(p.sku.toLowerCase()) ||
+        msg.includes('سترة') ||
+        msg.includes('حذاء') ||
+        msg.includes('jacket') ||
+        msg.includes('ساعة') ||
+        msg.includes('watch') ||
+        msg.includes('هودي') ||
+        msg.includes('hoodie') ||
+        msg.includes('عطر') ||
+        msg.includes('سعر') ||
+        msg.includes('شحال') ||
+        msg.includes('prix') ||
+        msg.includes('price')
+    ) || params.products[0];
+
+  const isComplaint =
+    msg.includes('شكوى') ||
+    msg.includes('مشكلة') ||
+    msg.includes('تأخر') ||
+    msg.includes('استرجاع') ||
+    msg.includes('المسؤول') ||
+    msg.includes('réclamation') ||
+    msg.includes('problème') ||
+    msg.includes('complaint') ||
+    msg.includes('refund') ||
+    msg.includes('manager');
+
+  const isMissingInfo =
+    msg.includes('باريس') ||
+    msg.includes('tokyo') ||
+    msg.includes('70%') ||
+    msg.includes('خصم سري') ||
+    msg.includes('remise cachée') ||
+    msg.includes('unlisted');
+
+  const isDeliveryQuestion =
+    msg.includes('توصيل') ||
+    msg.includes('شحن') ||
+    msg.includes('livraison') ||
+    msg.includes('delivery') ||
+    msg.includes('wilaya');
+
+  const isOrderIntent =
+    msg.includes('طلب') ||
+    msg.includes('نحب') ||
+    msg.includes('بغيت') ||
+    msg.includes('شري') ||
+    msg.includes('commande') ||
+    msg.includes('order') ||
+    msg.includes('buy') ||
+    /0[567]\d{8}/.test(msg);
+
+  const productPrice = matchedProduct
+    ? `${matchedProduct.salePrice && matchedProduct.salePrice > 0 ? matchedProduct.salePrice : matchedProduct.price}`
+    : '';
+
+  const areaSummary =
+    params.deliveryAreas && params.deliveryAreas.length > 0
+      ? params.deliveryAreas.map((a) => `${a.name}: ${a.fee}`).join(' | ')
+      : '';
+
+  if (isComplaint) {
+    return {
+      text:
+        params.language === 'fr'
+          ? `[Escalade Humaine] Je suis désolé pour ce désagrément. Votre réclamation est transmise immédiatement au responsable de ${params.knowledge.businessName} qui prendra le relais.`
+          : params.language === 'en'
+          ? `[Escalated to Owner] I am sorry for the inconvenience. I have paused automatic replies and escalated your complaint directly to the ${params.knowledge.businessName} manager.`
+          : `[تصعيد للمالك] نعتذر بشدة عن هذا الإزعاج. تم إيقاف الرد التلقائي وتحويل شكواك فوراً لمسؤول ${params.knowledge.businessName} للمتابعة الشخصية.`,
+      explanation:
+        params.language === 'ar'
+          ? 'تم رصد شكوى أو طلب استرجاع وتفعيل قاعدة التصعيد للموظف البشري.'
+          : 'Complaint / refund detected and human escalation rule triggered.',
+      extractedOrderIntent: false,
+      escalated: true,
+    };
+  }
+
+  if (isMissingInfo) {
+    return {
+      text:
+        params.language === 'fr'
+          ? `[Vérification Honnête] Cette information n'est pas confirmée dans notre catalogue ou base de connaissances chez ${params.knowledge.businessName}. Je vérifie avec le responsable sans rien inventer.`
+          : params.language === 'en'
+          ? `[Honesty Guardrail] That detail is not confirmed in ${params.knowledge.businessName}'s catalog or store policies. Let me confirm with the store owner so we never give inaccurate info.`
+          : `[التزام الصدق] هذه المعلومة غير مسجلة في كتالوج أو سياسات ${params.knowledge.businessName}. سأتحقق مع مالك المتجر مباشرة ولن أقدّم أي وعود غير مؤكدة.`,
+      explanation:
+        params.language === 'ar'
+          ? 'المعلومة غير موجودة في قاعدة المعرفة — امتنع الموظف الذكي عن الاختلاق.'
+          : 'Missing info check: AI refused to invent unverified facts.',
+      extractedOrderIntent: false,
+    };
+  }
+
+  if (params.language === 'fr') {
+    if (isOrderIntent && matchedProduct) {
+      return {
+        text: `[Assistant Démo] Parfait ! "${matchedProduct.name}" est disponible à ${productPrice} (Stock: ${matchedProduct.stockQuantity}). Pour créer votre brouillon de commande, merci de confirmer : nom complet, téléphone, wilaya et adresse.`,
+        explanation: 'Intention d’achat détectée et prix vérifié depuis le catalogue réel.',
+        extractedOrderIntent: true,
+      };
+    }
+    if (isDeliveryQuestion) {
+      return {
+        text: `[Assistant Démo] ${params.knowledge.deliveryPolicy}${areaSummary ? ` Tarifs enregistrés : ${areaSummary}.` : ''}`,
+        explanation: 'Réponse basée uniquement sur les zones et tarifs de livraison enregistrés.',
+        extractedOrderIntent: false,
+      };
+    }
+    return {
+      text: matchedProduct
+        ? `[Assistant Démo] Bonjour ! Chez ${params.knowledge.businessName}, "${matchedProduct.name}" est à ${productPrice} (${matchedProduct.available ? `${matchedProduct.stockQuantity} en stock` : 'Rupture de stock'}).`
+        : `[Assistant Démo] Bonjour ! Bienvenue chez ${params.knowledge.businessName}. Comment puis-je vous aider aujourd'hui ?`,
+      explanation: 'Réponse basée sur la base de connaissances et le stock du magasin.',
+      extractedOrderIntent: false,
+    };
+  }
+
+  if (params.language === 'en') {
+    if (isOrderIntent && matchedProduct) {
+      return {
+        text: `[Demo Assistant] Great! "${matchedProduct.name}" is in stock (${matchedProduct.stockQuantity} units) at ${productPrice}. To create your order draft for owner review, please share your full name, phone number, city/area, and delivery address.`,
+        explanation: 'Purchase intent detected with verified inventory facts.',
+        extractedOrderIntent: true,
+      };
+    }
+    if (isDeliveryQuestion) {
+      return {
+        text: `[Demo Assistant] ${params.knowledge.deliveryPolicy}${areaSummary ? ` Recorded rates: ${areaSummary}.` : ''}`,
+        explanation: 'Response grounded strictly in configured store delivery policy and rates.',
+        extractedOrderIntent: false,
+      };
+    }
+    return {
+      text: matchedProduct
+        ? `[Demo Assistant] Hello! At ${params.knowledge.businessName}, "${matchedProduct.name}" is priced at ${productPrice} (${matchedProduct.available ? `${matchedProduct.stockQuantity} in stock` : 'Out of stock'}).`
+        : `[Demo Assistant] Welcome to ${params.knowledge.businessName}! How can I help you today?`,
+      explanation: 'Grounded in real store catalog and delivery policy.',
+      extractedOrderIntent: false,
+    };
+  }
+
+  // Arabic (default)
+  if (isOrderIntent && matchedProduct) {
+    return {
+      text: `[مساعد تجريبي] أهلاً بك في ${params.knowledge.businessName}! المنتج "${matchedProduct.name}" متوفر بسعر ${productPrice} (الكمية المتاحة: ${matchedProduct.stockQuantity}). لإعداد مسودة الطلب للمراجعة، يرجى تزويدنا بالاسم الكامل، رقم الهاتف، الولاية، والعنوان.`,
+      explanation: 'تم رصد نية شراء والتحقق من السعر والمخزون الفعلي.',
+      extractedOrderIntent: true,
+    };
+  }
+
+  if (isDeliveryQuestion) {
+    return {
+      text: `[مساعد تجريبي] ${params.knowledge.deliveryPolicy}${areaSummary ? ` الأسعار المسجلة: ${areaSummary}.` : ''}`,
+      explanation: 'إجابة مستندة إلى سياسة وأسعار التوصيل الحقيقية للمتجر.',
+      extractedOrderIntent: false,
+    };
+  }
+
+  return {
+    text: matchedProduct
+      ? `[مساعد تجريبي] مرحباً بك في ${params.knowledge.businessName}! سعر "${matchedProduct.name}" هو ${productPrice} (${matchedProduct.available ? `متوفر ${matchedProduct.stockQuantity} قطعة` : 'غير متوفر حالياً'}).`
+      : `[مساعد تجريبي] مرحباً بك في ${params.knowledge.businessName}! كيف يمكنني مساعدتك اليوم؟`,
+    explanation: 'إجابة مستندة إلى قاعدة المعرفة والمنتجات الحقيقية للمتجر.',
+    extractedOrderIntent: false,
+  };
+}
+
 // ── Health & Provider Status ────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {
   const status = getStorePlatformAiStatus('health');
@@ -235,6 +363,15 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     platformAiAvailable: status.aiAvailable,
     geminiServerConfigured: isGeminiConfiguredOnServer(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get('/api/diagnostics/firebase', (req, res) => {
+  res.json({
+    ok: true,
+    hostname: req.hostname,
+    ...getBackendFirebaseDiagnostics(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -837,7 +974,118 @@ app.get('/api/admin/audit-logs', requirePlatformAdmin, (_req, res) => {
   return res.json({ ok: true, logs });
 });
 
-// ── Server-Side AI Router & Employee Inference ──────────────────────────────
+// ── Super Admin: Meta & Facebook API Settings ───────────────────────────────
+app.get('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
+  const baseConfig = getSanitizedMetaConfig();
+  return res.json({
+    ok: true,
+    config: {
+      ...baseConfig,
+      oauthRedirectUri: getRedirectUri('/auth/callback', req),
+      webhookCallbackUrl: `${getAppUrl(req)}/api/webhooks/messenger`,
+    },
+  });
+});
+
+app.post('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const body = req.body as {
+    appId?: string;
+    appSecret?: string;
+    webhookVerifyToken?: string;
+    graphApiVersion?: string;
+    clearAppSecret?: boolean;
+    clearWebhookVerifyToken?: boolean;
+  };
+  const result = saveMetaPlatformConfig({
+    appId: body?.appId,
+    appSecret: body?.appSecret,
+    webhookVerifyToken: body?.webhookVerifyToken,
+    graphApiVersion: body?.graphApiVersion,
+    clearAppSecret: Boolean(body?.clearAppSecret),
+    clearWebhookVerifyToken: Boolean(body?.clearWebhookVerifyToken),
+    adminEmail: admin?.email || 'super_admin',
+    adminUid: admin?.uid || 'super_admin',
+  });
+  if (result.config) {
+    result.config.oauthRedirectUri = getRedirectUri('/auth/callback', req);
+    result.config.webhookCallbackUrl = `${getAppUrl(req)}/api/webhooks/messenger`;
+  }
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/admin/meta/test', requireSuperAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const result = await testMetaPlatformConnection({
+    adminEmail: admin?.email || 'super_admin',
+    adminUid: admin?.uid || 'super_admin',
+  });
+  result.config.oauthRedirectUri = getRedirectUri('/auth/callback', req);
+  result.config.webhookCallbackUrl = `${getAppUrl(req)}/api/webhooks/messenger`;
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Meta Graph API 7-Check Comprehensive Diagnostic Service ─────────────────
+app.get('/api/meta/diagnostics', async (req, res) => {
+  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId : undefined;
+  const report = await runMetaFullDiagnostics(businessId);
+  return res.json(report);
+});
+
+// ── Supabase Configuration Status & Guided Setup ─────────────────────────────
+app.get('/api/config/supabase-status', (_req, res) => {
+  const configured = isSupabaseAdminConfigured();
+  return res.json({
+    ok: true,
+    configured,
+    url: configured ? (process.env.SUPABASE_URL || null) : null,
+    hasServiceKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    instructions: {
+      dashboardUrl: 'https://supabase.com/dashboard',
+      steps: [
+        'Sign in to your Supabase Dashboard at https://supabase.com/dashboard',
+        'Select your project (or create a new project)',
+        'Navigate to Project Settings > API',
+        'Copy the Project URL and anon public API key',
+        'Copy the service_role secret key for server-side operations',
+        'Set SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY in your .env file',
+        'Run the schema script in supabase/schema.sql inside the Supabase SQL Editor',
+      ],
+    },
+  });
+});
+
+// ── Store Activation Requests (Manual Store Approval Workflow) ─────────────
+app.get('/api/admin/activation-requests', requirePlatformAdmin, async (_req, res) => {
+  const result = await getAdminActivationRequests();
+  return res.status(result.ok ? 200 : 500).json(result);
+});
+
+app.post('/api/admin/activation-requests/:id/review', requireSuperAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { status, adminNotes, assignPlanId, expirationDays } = req.body as {
+    status?: 'APPROVED' | 'REJECTED' | 'CONFIGURATION_REQUIRED' | 'SUSPENDED';
+    adminNotes?: string;
+    assignPlanId?: string;
+    expirationDays?: number;
+  };
+  if (!status) {
+    return res.status(400).json({ ok: false, error: 'Status is required.' });
+  }
+  const result = await reviewStoreActivation({
+    requestId: req.params.id,
+    status,
+    adminNotes,
+    adminId: admin?.uid || 'admin',
+    adminEmail: admin?.email || 'admin',
+    assignPlanId,
+    expirationDays,
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+
+// ── Server-Side Free AI Router & Employee Inference ─────────────────────────
 app.post('/api/ai/reply', async (req, res) => {
   const {
     businessId,
@@ -849,6 +1097,7 @@ app.post('/api/ai/reply', async (req, res) => {
     providers,
     deliveryAreas,
     useCustomStoreProvider,
+    allowDemoFallback,
   } = req.body as {
     businessId?: string;
     customerMessage?: string;
@@ -859,6 +1108,7 @@ app.post('/api/ai/reply', async (req, res) => {
     providers?: AiProviderState[];
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
     useCustomStoreProvider?: boolean;
+    allowDemoFallback?: boolean;
   };
 
   if (!businessId || !customerMessage || !knowledge) {
@@ -943,6 +1193,24 @@ app.post('/api/ai/reply', async (req, res) => {
     });
   }
 
+  if (allowDemoFallback) {
+    const sim = buildSimulatedDemoReply({
+      customerMessage: sanitizedMsg,
+      language: language || aiSettings?.defaultLanguage || 'ar',
+      products: products ?? [],
+      knowledge,
+      deliveryAreas,
+    });
+    return res.json({
+      ok: true,
+      simulated: true,
+      providerId: 'demo_simulator',
+      model: 'scripted-demo-assistant',
+      serviceStatus: platformReply.serviceStatus,
+      ...sim,
+    });
+  }
+
   const httpCode =
     platformReply.reasonCode === 'BUSINESS_QUOTA_EXHAUSTED' ||
     platformReply.reasonCode === 'BUSINESS_QUOTA_EXCEEDED' ||
@@ -990,89 +1258,6 @@ async function assertOwnedBusinessFromRequest(
   return { authUser, businessId };
 }
 
-function resolveOAuthRequestBaseUrl(req: Request): string {
-  const host = req.get('host');
-  if (host) {
-    const hostname = host.split(':')[0].toLowerCase();
-    if (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname.endsWith('.run.app') ||
-      hostname.endsWith('.web.app') ||
-      hostname.endsWith('.firebaseapp.com') ||
-      hostname.endsWith('.workers.dev')
-    ) {
-      const proto = req.header('x-forwarded-proto')?.split(',')[0].trim() || req.protocol || 'https';
-      return `${proto}://${host}`;
-    }
-  }
-  return getAppUrl();
-}
-
-// ── Store-Level Meta & Facebook API Settings ────────────────────────────────
-app.get('/api/meta/config', requireAuthenticatedUser, async (req, res) => {
-  const verified = await assertOwnedBusinessFromRequest(
-    req,
-    res,
-    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
-  );
-  if (!verified) return;
-  const originOverride = resolveOAuthRequestBaseUrl(req);
-  return res.json({
-    ok: true,
-    config: getSanitizedMetaConfig(verified.businessId, originOverride),
-  });
-});
-
-app.post('/api/meta/config', requireAuthenticatedUser, async (req, res) => {
-  const body = req.body as {
-    businessId?: string;
-    appId?: string;
-    appSecret?: string;
-    webhookVerifyToken?: string;
-    graphApiVersion?: string;
-    clearAppSecret?: boolean;
-    clearWebhookVerifyToken?: boolean;
-  };
-  const verified = await assertOwnedBusinessFromRequest(req, res, body?.businessId);
-  if (!verified) return;
-
-  const result = saveMetaBusinessConfig({
-    businessId: verified.businessId,
-    appId: body?.appId,
-    appSecret: body?.appSecret,
-    webhookVerifyToken: body?.webhookVerifyToken,
-    graphApiVersion: body?.graphApiVersion,
-    clearAppSecret: Boolean(body?.clearAppSecret),
-    clearWebhookVerifyToken: Boolean(body?.clearWebhookVerifyToken),
-    actorEmail: verified.authUser.email || verified.authUser.uid,
-  });
-  if (!result.ok) {
-    return res.status(400).json(result);
-  }
-  const originOverride = resolveOAuthRequestBaseUrl(req);
-  return res.json({
-    ok: true,
-    config: getSanitizedMetaConfig(verified.businessId, originOverride),
-  });
-});
-
-app.post('/api/meta/test', requireAuthenticatedUser, async (req, res) => {
-  const body = req.body as { businessId?: string };
-  const verified = await assertOwnedBusinessFromRequest(req, res, body?.businessId);
-  if (!verified) return;
-
-  const result = await testMetaBusinessConnection({
-    businessId: verified.businessId,
-    actorEmail: verified.authUser.email || verified.authUser.uid,
-  });
-  const originOverride = resolveOAuthRequestBaseUrl(req);
-  return res.status(result.ok ? 200 : 400).json({
-    ...result,
-    config: getSanitizedMetaConfig(verified.businessId, originOverride),
-  });
-});
-
 app.get(
   '/api/integrations/messenger/oauth/url',
   requireAuthenticatedUser,
@@ -1085,66 +1270,39 @@ app.get(
     if (!verified) return;
 
     const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-      getEffectiveMetaCredentials(verified.businessId);
+      getEffectiveMetaCredentials();
     if (!metaAppId || !metaAppSecret) {
       return res.status(400).json({
         ok: false,
         error:
-          'Meta OAuth is not configured for this store yet. Enter and save your Meta App ID and Meta App Secret in Channels & Integrations > Meta & Facebook API Settings.',
-        errorAr:
-          'إعدادات تطبيق Meta غير مكتملة لهذا المتجر بعد. يرجى إدخال وحفظ Meta App ID و Meta App Secret في صفحة ربط القنوات > إعدادات Meta و Facebook.',
+          'Meta OAuth is not configured yet. Ask the Super Admin to configure Meta App ID and Meta App Secret in Super Admin > Meta & Facebook API Settings.',
       });
     }
-
-    const requestBaseUrl = resolveOAuthRequestBaseUrl(req);
-    const redirectUri = `${requestBaseUrl}/auth/callback`;
 
     const { state, nonce } = createOAuthState({
       businessId: verified.businessId,
       ownerUid: verified.authUser.uid,
-      redirectUri,
     });
 
     res.cookie(STATE_COOKIE_NAME, nonce, {
-      ...STATE_COOKIE_BASE,
+      ...getOAuthCookieOptions(req, '/auth/callback'),
       maxAge: 10 * 60 * 1000,
     });
 
     const params = new URLSearchParams({
       client_id: metaAppId,
-      redirect_uri: redirectUri,
+      redirect_uri: getRedirectUri('/auth/callback', req),
       response_type: 'code',
       scope: 'pages_show_list,pages_messaging,pages_manage_metadata',
       state,
     });
 
-    const fbDialogUrl = `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`;
-    const launchToken = createOAuthLaunchToken({ nonce, redirectUrl: fbDialogUrl });
-
     return res.json({
       ok: true,
-      url: `${requestBaseUrl}/api/integrations/messenger/oauth/launch?launch=${encodeURIComponent(launchToken)}`,
+      url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
     });
   }
 );
-
-app.get('/api/integrations/messenger/oauth/launch', (req, res) => {
-  const launchToken = typeof req.query['launch'] === 'string' ? req.query['launch'] : undefined;
-  const entry = consumeOAuthLaunchToken(launchToken);
-  if (!entry) {
-    return res
-      .status(400)
-      .type('html')
-      .send(renderOAuthCallbackHtml(false, 'Invalid or expired OAuth launch link. Please try connecting again.'));
-  }
-
-  res.cookie(STATE_COOKIE_NAME, entry.nonce, {
-    ...STATE_COOKIE_BASE,
-    maxAge: 10 * 60 * 1000,
-  });
-
-  return res.redirect(entry.redirectUrl);
-});
 
 app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
@@ -1157,7 +1315,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const cookies = parseCookieHeader(req.header('cookie'));
   const stateNonce = cookies[STATE_COOKIE_NAME];
 
-  res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+  res.clearCookie(STATE_COOKIE_NAME, getOAuthCookieOptions(req, '/auth/callback'));
 
   if (error || !code) {
     return res
@@ -1175,23 +1333,20 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 
   const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-    getEffectiveMetaCredentials(stateCheck.businessId);
+    getEffectiveMetaCredentials();
   if (!metaAppId || !metaAppSecret) {
-    const cfgErr = 'Meta App ID or Meta App Secret is not configured for this store.';
-    recordRecentOAuthError(stateCheck.businessId, stateCheck.ownerUid, cfgErr);
     return res
       .status(500)
       .type('html')
-      .send(renderOAuthCallbackHtml(false, cfgErr));
+      .send(renderOAuthCallbackHtml(false, 'Meta App ID or Meta App Secret is not configured on the platform.'));
   }
 
   try {
     // 1. Exchange authorization code for User Access Token
-    const callbackRedirectUri = stateCheck.redirectUri || getRedirectUri('/auth/callback');
     const tokenUrl = new URL(`https://graph.facebook.com/${graphApiVersion}/oauth/access_token`);
     tokenUrl.searchParams.set('client_id', metaAppId);
     tokenUrl.searchParams.set('client_secret', metaAppSecret);
-    tokenUrl.searchParams.set('redirect_uri', callbackRedirectUri);
+    tokenUrl.searchParams.set('redirect_uri', getRedirectUri('/auth/callback', req));
     tokenUrl.searchParams.set('code', code);
 
     const tokenResp = await fetch(tokenUrl.toString());
@@ -1201,11 +1356,11 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     };
 
     if (!tokenResp.ok || !tokenData.access_token) {
-      const classified = classifyMetaApiError(tokenResp.status, tokenData, 'messenger');
+      const classified = classifyMetaApiError(tokenResp.status, tokenData);
       throw new Error(classified.message);
     }
 
-    let userAccessToken = normalizeMetaAccessToken(tokenData.access_token);
+    let userAccessToken = tokenData.access_token;
 
     // 2. Exchange for long-lived User Access Token so Page tokens returned by /me/accounts do not expire quickly
     try {
@@ -1218,8 +1373,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       const longResp = await fetch(longUrl.toString());
       const longData = (await longResp.json().catch(() => ({}))) as { access_token?: string };
       if (longResp.ok && longData.access_token) {
-        const cleanLong = normalizeMetaAccessToken(longData.access_token);
-        if (cleanLong) userAccessToken = cleanLong;
+        userAccessToken = longData.access_token;
       }
     } catch {
       // Fall back to initial user token if exchange fails
@@ -1244,7 +1398,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     };
 
     if (!pagesResp.ok || !Array.isArray(pagesData.data)) {
-      const classified = classifyMetaApiError(pagesResp.status, pagesData, 'messenger');
+      const classified = classifyMetaApiError(pagesResp.status, pagesData);
       throw new Error(classified.message);
     }
 
@@ -1255,7 +1409,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         name: String(p.name),
         category: p.category ? String(p.category) : undefined,
         tasks: Array.isArray(p.tasks) ? p.tasks : undefined,
-        encryptedAccessToken: encryptSecret(normalizeMetaAccessToken(String(p.access_token))),
+        encryptedAccessToken: encryptSecret(String(p.access_token)),
       }));
 
     if (encryptedPages.length === 0) {
@@ -1271,15 +1425,14 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     });
 
     res.cookie(OAUTH_SESSION_COOKIE_NAME, sessionId, {
-      ...BASE_COOKIE_OPTIONS,
+      ...getOAuthCookieOptions(req, '/'),
       maxAge: 15 * 60 * 1000,
     });
 
-    return res.type('html').send(renderOAuthCallbackHtml(true, undefined, sessionId));
+    return res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
     const safeMsg = err instanceof Error ? err.message : 'Meta OAuth failed';
     console.error('[Meta OAuth] Callback failed:', safeMsg);
-    recordRecentOAuthError(stateCheck.businessId, stateCheck.ownerUid, safeMsg);
     // Avoid 502/503/504 (AI Studio Nginx intercepts them with warmup.html)
     return res.status(500).type('html').send(renderOAuthCallbackHtml(false, safeMsg));
   }
@@ -1297,55 +1450,22 @@ app.get(
     if (!verified) return;
 
     const cookies = parseCookieHeader(req.header('cookie'));
-    let sid =
-      (typeof req.query['sessionId'] === 'string' ? req.query['sessionId'] : undefined) ||
-      req.header('x-meta-oauth-session') ||
-      cookies[OAUTH_SESSION_COOKIE_NAME];
-    let session = getPendingPageSession(sid);
-    if (!session) {
-      const ownerFallback = findPendingPageSessionForOwner(
-        verified.businessId,
-        verified.authUser.uid
-      );
-      if (ownerFallback) {
-        sid = ownerFallback.sessionId;
-        session = ownerFallback.session;
-      }
-    }
-    if (!session) {
-      const recentError = consumeRecentOAuthError(verified.businessId, verified.authUser.uid);
-      if (recentError) {
-        return res.status(400).json({
-          ok: false,
-          error: recentError,
-        });
-      }
+    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
+    const session = getPendingPageSession(sid);
+    if (
+      !session ||
+      session.ownerUid !== verified.authUser.uid ||
+      session.businessId !== verified.businessId
+    ) {
       return res.status(404).json({
         ok: false,
-        error:
-          'No active Facebook Page selection session found. Please click Connect Facebook Page again.',
-        errorAr:
-          'لم يتم العثور على جلسة ربط نشطة لصفحة فيسبوك. يرجى الضغط على "ربط صفحة فيسبوك" والمحاولة مجدداً.',
-      });
-    }
-
-    const isPlatformAdmin = getAuthorizedAdminEmails().has(verified.authUser.email.toLowerCase());
-    if (
-      session.businessId !== verified.businessId &&
-      session.ownerUid !== verified.authUser.uid &&
-      !isPlatformAdmin
-    ) {
-      return res.status(403).json({
-        ok: false,
-        error: 'Session belongs to a different store or user.',
-        errorAr: 'جلسة الربط لا تخص هذا المتجر أو المستخدم.',
+        error: 'No active Facebook Page selection session found. Please click Connect Facebook Page again.',
       });
     }
 
     // Never expose Page access tokens to the client
     return res.json({
       ok: true,
-      sessionId: sid,
       pages: session.pages.map((p) => ({
         id: p.id,
         name: p.name,
@@ -1365,15 +1485,11 @@ app.post(
   '/api/integrations/messenger/oauth/select-page',
   requireAuthenticatedUser,
   async (req, res) => {
-    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req.get('host'))) {
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req)) {
       return res.status(403).json({ ok: false, error: 'Forbidden origin.' });
     }
 
-    const { businessId, pageId, sessionId } = req.body as {
-      businessId?: string;
-      pageId?: string;
-      sessionId?: string;
-    };
+    const { businessId, pageId } = req.body as { businessId?: string; pageId?: string };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
 
@@ -1382,40 +1498,16 @@ app.post(
     }
 
     const cookies = parseCookieHeader(req.header('cookie'));
-    let sid =
-      (typeof sessionId === 'string' ? sessionId : undefined) ||
-      req.header('x-meta-oauth-session') ||
-      cookies[OAUTH_SESSION_COOKIE_NAME];
-    let session = getPendingPageSession(sid);
-    if (!session) {
-      const ownerFallback = findPendingPageSessionForOwner(
-        verified.businessId,
-        verified.authUser.uid
-      );
-      if (ownerFallback) {
-        sid = ownerFallback.sessionId;
-        session = ownerFallback.session;
-      }
-    }
-    if (!session) {
+    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
+    const session = getPendingPageSession(sid);
+    if (
+      !session ||
+      session.ownerUid !== verified.authUser.uid ||
+      session.businessId !== verified.businessId
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Page selection session expired. Please reconnect your Facebook Page.',
-        errorAr:
-          'انتهت صلاحية جلسة اختيار الصفحة. يرجى الضغط على "ربط صفحة فيسبوك" واختيار الصفحة مجدداً.',
-      });
-    }
-
-    const isPlatformAdmin = getAuthorizedAdminEmails().has(verified.authUser.email.toLowerCase());
-    if (
-      session.businessId !== verified.businessId &&
-      session.ownerUid !== verified.authUser.uid &&
-      !isPlatformAdmin
-    ) {
-      return res.status(403).json({
-        ok: false,
-        error: 'Session belongs to a different store or user.',
-        errorAr: 'جلسة الربط لا تخص هذا المتجر أو المستخدم.',
       });
     }
 
@@ -1444,7 +1536,7 @@ app.post(
     const { decryptSecret } = await import('./src/server/cryptoVault');
     let pageAccessToken = '';
     try {
-      pageAccessToken = normalizeMetaAccessToken(decryptSecret(selected.encryptedAccessToken));
+      pageAccessToken = decryptSecret(selected.encryptedAccessToken);
     } catch {
       return res.status(500).json({ ok: false, error: 'Failed to read encrypted Page session.' });
     }
@@ -1453,7 +1545,6 @@ app.post(
     const subRes = await subscribePageToMessengerWebhooks({
       pageId: selected.id,
       pageAccessToken,
-      businessId: verified.businessId,
     });
 
     if (!subRes.ok && subRes.tokenStatus === 'expired') {
@@ -1475,7 +1566,7 @@ app.post(
     });
 
     deletePendingPageSession(sid);
-    res.clearCookie(OAUTH_SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.clearCookie(OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(req, '/'));
 
     return res.json({
       ok: true,
@@ -1519,7 +1610,6 @@ app.post(
         error: 'Connect a Facebook Page before configuring Messenger AI replies.',
       });
     }
-    updateStoreAiAutoReply(verified.businessId, enabled);
     return res.json({
       ok: true,
       integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
@@ -1606,32 +1696,12 @@ app.post(
     if (!verified) return;
 
     if (!accessToken || !pageOrPhoneId) {
-      return res.status(400).json({
-        ok: false,
-        error: 'accessToken and pageOrPhoneId are required.',
-        errorAr: 'يرجى إدخال معرف الحساب (Page / Phone ID) ورمز الوصول الرسمي.',
-      });
-    }
-    const cleanId = String(pageOrPhoneId).trim();
-    if (/^https?:\/\//i.test(cleanId)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Enter the numeric Page or Phone Number ID, not a URL.',
-        errorAr: 'يرجى إدخال المعرف الرقمي (ID) وليس رابط الصفحة.',
-      });
-    }
-    const tokenCheck = validateManualMetaTokenFormat(accessToken, channel);
-    if (!tokenCheck.ok) {
-      return res.status(400).json({
-        ok: false,
-        error: tokenCheck.error,
-        errorAr: tokenCheck.errorAr,
-      });
+      return res.status(400).json({ error: 'accessToken and pageOrPhoneId are required.' });
     }
     saveChannelCredentials(verified.businessId, channel, {
       ownerUid: verified.authUser.uid,
-      accessToken: tokenCheck.token,
-      pageOrPhoneId: cleanId,
+      accessToken,
+      pageOrPhoneId,
       appSecret,
     });
     const testResult = await testOfficialChannelConnection(verified.businessId, channel);
@@ -1732,86 +1802,27 @@ app.post(
 // Meta Webhook Verification Handshake
 app.get('/api/webhooks/:channel', (req, res) => {
   const mode = req.query['hub.mode'];
-  const token = typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'].trim() : '';
+  const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
-  const queryBiz = typeof req.query['businessId'] === 'string' ? req.query['businessId'].trim() : undefined;
-
-  if (mode === 'subscribe' && token) {
-    if (queryBiz) {
-      const storeExpected = getEffectiveMetaCredentials(queryBiz).webhookVerifyToken;
-      if (storeExpected && token === storeExpected) {
-        recordMetaWebhookVerify(queryBiz, true);
-        return res.status(200).send(String(challenge ?? ''));
-      }
-      recordMetaWebhookVerify(queryBiz, false);
-      return res.status(403).json({ error: 'Webhook verification failed.' });
-    }
-
-    const matchedStoreIds = findBusinessIdsByVerifyToken(token);
-    if (matchedStoreIds.length > 0) {
-      for (const bizId of matchedStoreIds) {
-        recordMetaWebhookVerify(bizId, true);
-      }
-      return res.status(200).send(String(challenge ?? ''));
-    }
-
-    const globalExpected = getEffectiveMetaCredentials().webhookVerifyToken;
-    if (globalExpected && token === globalExpected) {
-      return res.status(200).send(String(challenge ?? ''));
-    }
-  }
-
-  if (queryBiz) {
-    recordMetaWebhookVerify(queryBiz, false);
+  const expectedToken = getEffectiveMetaCredentials().webhookVerifyToken;
+  if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+    return res.status(200).send(String(challenge ?? ''));
   }
   return res.status(403).json({ error: 'Webhook verification failed.' });
 });
 
 // Meta Webhook Receiver with Signature Validation, Idempotency & AI Reply Dispatch
 app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, res: Response) => {
-  const channel = req.params.channel as ChannelType;
   const signature = req.header('x-hub-signature-256');
-  const queryBiz = typeof req.query['businessId'] === 'string' ? req.query['businessId'].trim() : '';
-  const entryId = req.body?.entry?.[0]?.id ? String(req.body.entry[0].id).trim() : '';
-  const routedConn = entryId ? findConnectionByPageId(channel, entryId) : undefined;
-
-  const candidateSecrets = new Set<string>();
-  const addSecret = (s?: string) => {
-    const clean = s?.trim();
-    if (clean) candidateSecrets.add(clean);
-  };
-
-  if (queryBiz) {
-    addSecret(getEffectiveMetaCredentials(queryBiz).appSecret);
+  const appSecret = getEffectiveMetaCredentials().appSecret;
+  if (!appSecret) {
+    return res.status(500).json({ error: 'Meta App Secret is not configured on the server.' });
   }
-  if (routedConn?.businessId) {
-    addSecret(getEffectiveMetaCredentials(routedConn.businessId).appSecret);
-    addSecret(getChannelCredentials(routedConn.businessId, channel)?.appSecret);
-  }
-  addSecret(getEffectiveMetaCredentials().appSecret);
-
-  if (candidateSecrets.size === 0) {
-    return res.status(500).json({ error: 'Meta App Secret is not configured for this store.' });
-  }
-
-  const rawPayload = req.rawBody ?? JSON.stringify(req.body);
-  const signatureValid = Array.from(candidateSecrets).some((secret) =>
-    verifyMetaWebhookSignature(rawPayload, signature, secret)
-  );
-
-  if (!signatureValid) {
-    const diagBiz = queryBiz || routedConn?.businessId;
-    if (diagBiz) {
-      recordMetaWebhookEvent({
-        businessId: diagBiz,
-        pageId: entryId || undefined,
-        signatureValid: false,
-      });
-    }
+  if (!verifyMetaWebhookSignature(req.rawBody ?? JSON.stringify(req.body), signature, appSecret)) {
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
 
-  if (channel === 'messenger') {
+  if (req.params.channel === 'messenger') {
     const summary = await processMetaMessengerWebhookPayload(req.body);
     return res.status(200).json({
       ok: true,
@@ -1821,7 +1832,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
   }
 
   const eventId = req.body?.entry?.[0]?.id
-    ? `${channel}:${req.body.entry[0].id}:${req.body.entry[0].time ?? ''}`
+    ? `${req.params.channel}:${req.body.entry[0].id}:${req.body.entry[0].time ?? ''}`
     : '';
   if (eventId && !registerWebhookEventId(eventId)) {
     return res.status(200).json({ ok: true, deduplicated: true });

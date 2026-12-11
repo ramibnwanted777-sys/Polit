@@ -3,6 +3,9 @@ import type { Language } from './types';
 export interface TranslationBundle {
   appName: string;
   tagline: string;
+  demoBanner: string;
+  resetDemo: string;
+  exitDemo: string;
   nav: {
     overview: string;
     inbox: string;
@@ -13,7 +16,6 @@ export interface TranslationBundle {
     automations: string;
     analytics: string;
     integrations: string;
-    subscriptions: string;
     ai_providers: string;
     admin_ai_control: string;
     academy: string;
@@ -37,7 +39,18 @@ export interface TranslationBundle {
     title: string;
     subtitle: string;
     signInGoogle: string;
+    launchDemo: string;
+    emailTab: string;
+    registerTab: string;
+    forgotTab: string;
+    emailLabel: string;
+    passwordLabel: string;
+    nameLabel: string;
+    submitSignIn: string;
+    submitRegister: string;
+    submitReset: string;
     googleNotice: string;
+    demoNote: string;
   };
   common: {
     save: string;
@@ -56,6 +69,7 @@ export interface TranslationBundle {
     refreshModels: string;
     loading: string;
     empty: string;
+    demoTag: string;
     all: string;
     actions: string;
     status: string;
@@ -75,6 +89,9 @@ export interface TranslationBundle {
 const AR: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'موظفك الذكي لمحادثات العملاء والطلبات',
+  demoBanner: 'وضع تجريبي تفاعلي — لا تُرسل رسائل حقيقية ولا توجد قنوات متصلة فعلياً',
+  resetDemo: 'إعادة ضبط البيانات التجريبية',
+  exitDemo: 'تسجيل الخروج من التجربة',
   nav: {
     overview: 'نظرة عامة',
     inbox: 'صندوق الرسائل الموحّد',
@@ -84,8 +101,7 @@ const AR: TranslationBundle = {
     customers: 'العملاء (CRM)',
     automations: 'الأتمتة',
     analytics: 'التحليلات',
-    integrations: 'ربط القنوات وإعدادات Meta',
-    subscriptions: 'الاشتراكات والباقات',
+    integrations: 'ربط القنوات',
     ai_providers: 'مزود ذكاء مخصص',
     admin_ai_control: 'إدارة مزودي الذكاء (Admin)',
     academy: 'الأكاديمية التفاعلية',
@@ -106,11 +122,21 @@ const AR: TranslationBundle = {
     onboarding: 'إعداد المتجر السريع',
   },
   auth: {
-    title: 'منصة أتمتة المبيعات ومحادثات العملاء لمتجرك',
-    subtitle:
-      'وحّد رسائل فيسبوك مسنجر وواتساب وإنستغرام في صندوق واحد، وأدر طلباتك وموظفك الذكي واشتراكات متجرك باحترافية وأمان.',
+    title: 'مرحباً بك في OrderPilot AI',
+    subtitle: 'أتمتة محادثات إنستغرام وواتساب ومسنجر وتحصيل الطلبات بدقة وموثوقية.',
     signInGoogle: 'المتابعة بحساب Google',
-    googleNotice: 'تسجيل دخول موثوق ومحمي بالكامل عبر Google Identity و Firebase Auth.',
+    launchDemo: 'جرّب متجراً تجريبياً متكاملاً',
+    emailTab: 'تسجيل الدخول',
+    registerTab: 'إنشاء حساب',
+    forgotTab: 'نسيت كلمة المرور',
+    emailLabel: 'البريد الإلكتروني',
+    passwordLabel: 'كلمة المرور',
+    nameLabel: 'الاسم الكامل',
+    submitSignIn: 'دخول للمنصة',
+    submitRegister: 'إنشاء حساب متجر جديد',
+    submitReset: 'إرسال رابط الاستعادة',
+    googleNotice: 'مصادقة Google مفعّلة ومؤمنة مباشرة عبر Firebase Auth.',
+    demoNote: 'يمكنك تجربة كامل المنصة فوراً بدون مفاتيح API أو ربط قنوات حقيقية.',
   },
   common: {
     save: 'حفظ التغييرات',
@@ -129,6 +155,7 @@ const AR: TranslationBundle = {
     refreshModels: 'تحديث النماذج',
     loading: 'جاري التحميل...',
     empty: 'لا توجد عناصر مطابقة حالياً.',
+    demoTag: 'بيانات تجريبية',
     all: 'الكل',
     actions: 'الإجراءات',
     status: 'الحالة',
@@ -157,7 +184,7 @@ const AR: TranslationBundle = {
     connected: 'متصل',
     not_configured: 'غير مُعد',
     rate_limited: 'تجاوز حد الطلبات',
-    quota_exhausted: 'نفدت الحصة الشهرية',
+    quota_exhausted: 'نفدت الحصة المجانية',
     error: 'خطأ في الاتصال',
     paused: 'متوقف مؤقتاً',
   },
@@ -172,6 +199,9 @@ const AR: TranslationBundle = {
 const FR: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'Votre employé IA pour les conversations clients et commandes',
+  demoBanner: 'Mode Démo Interactif — Aucun message réel envoyé, aucun canal officiel connecté',
+  resetDemo: 'Réinitialiser la démo',
+  exitDemo: 'Quitter la démo',
   nav: {
     overview: 'Vue d’ensemble',
     inbox: 'Boîte unifiée',
@@ -181,8 +211,7 @@ const FR: TranslationBundle = {
     customers: 'Clients (CRM)',
     automations: 'Automatisations',
     analytics: 'Analytique',
-    integrations: 'Canaux & Config Meta',
-    subscriptions: 'Abonnements',
+    integrations: 'Intégrations',
     ai_providers: 'Fournisseur IA personnalisé',
     admin_ai_control: 'Centre contrôle IA (Admin)',
     academy: 'Académie',
@@ -203,11 +232,21 @@ const FR: TranslationBundle = {
     onboarding: 'Assistant rapide',
   },
   auth: {
-    title: 'Pilotez vos ventes et messages clients sur une plateforme unifiée',
-    subtitle:
-      'Centralisez Facebook Messenger, WhatsApp et Instagram, automatisez vos réponses et maîtrisez la validation des commandes.',
+    title: 'Bienvenue sur OrderPilot AI',
+    subtitle: 'Centralisez Instagram, WhatsApp et Messenger et automatisez vos commandes en toute maîtrise.',
     signInGoogle: 'Continuer avec Google',
-    googleNotice: 'Authentification sécurisée directement via Google Identity et Firebase Auth.',
+    launchDemo: 'Essayer une boutique démo complète',
+    emailTab: 'Connexion',
+    registerTab: 'Inscription',
+    forgotTab: 'Mot de passe oublié',
+    emailLabel: 'Adresse e-mail',
+    passwordLabel: 'Mot de passe',
+    nameLabel: 'Nom complet',
+    submitSignIn: 'Se connecter',
+    submitRegister: 'Créer mon espace boutique',
+    submitReset: 'Envoyer le lien',
+    googleNotice: 'Authentification Google sécurisée via Firebase Auth.',
+    demoNote: 'Testez toutes les fonctionnalités sans clé API ni compte Meta.',
   },
   common: {
     save: 'Enregistrer',
@@ -226,6 +265,7 @@ const FR: TranslationBundle = {
     refreshModels: 'Actualiser modèles',
     loading: 'Chargement...',
     empty: 'Aucun élément correspondant.',
+    demoTag: 'Données Démo',
     all: 'Tout',
     actions: 'Actions',
     status: 'Statut',
@@ -254,7 +294,7 @@ const FR: TranslationBundle = {
     connected: 'Connecté',
     not_configured: 'Non configuré',
     rate_limited: 'Limite atteinte',
-    quota_exhausted: 'Quota mensuel atteint',
+    quota_exhausted: 'Quota gratuit épuisé',
     error: 'Erreur',
     paused: 'En pause',
   },
@@ -269,6 +309,9 @@ const FR: TranslationBundle = {
 const EN: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'Your AI employee for customer conversations and orders',
+  demoBanner: 'Interactive Demo Mode — No real messages sent, no live external channels connected',
+  resetDemo: 'Reset Demo Data',
+  exitDemo: 'Exit Demo',
   nav: {
     overview: 'Overview',
     inbox: 'Unified Inbox',
@@ -278,8 +321,7 @@ const EN: TranslationBundle = {
     customers: 'Customers',
     automations: 'Automations',
     analytics: 'Analytics',
-    integrations: 'Channels & Meta API',
-    subscriptions: 'Subscriptions',
+    integrations: 'Integrations',
     ai_providers: 'Custom AI Provider',
     admin_ai_control: 'AI Control Center (Admin)',
     academy: 'Academy',
@@ -300,11 +342,21 @@ const EN: TranslationBundle = {
     onboarding: 'Quick Store Setup',
   },
   auth: {
-    title: 'Automate Customer Conversations and Orders for Your Store',
-    subtitle:
-      'Unify Facebook Messenger, WhatsApp, and Instagram in one reliable workspace with owner-controlled order approvals and managed AI.',
+    title: 'Welcome to OrderPilot AI',
+    subtitle: 'Manage Instagram, WhatsApp, and Messenger conversations and collect orders safely.',
     signInGoogle: 'Continue with Google',
-    googleNotice: 'Enterprise authentication secured directly via Google Identity & Firebase Auth.',
+    launchDemo: 'Try a Complete Demo Store',
+    emailTab: 'Sign In',
+    registerTab: 'Create Account',
+    forgotTab: 'Reset Password',
+    emailLabel: 'Email address',
+    passwordLabel: 'Password',
+    nameLabel: 'Full name',
+    submitSignIn: 'Sign In',
+    submitRegister: 'Create Store Workspace',
+    submitReset: 'Send Reset Link',
+    googleNotice: 'Google sign-in is secured directly through Firebase Auth.',
+    demoNote: 'Explore every workflow immediately with zero API keys required.',
   },
   common: {
     save: 'Save Changes',
@@ -323,6 +375,7 @@ const EN: TranslationBundle = {
     refreshModels: 'Refresh Models',
     loading: 'Loading...',
     empty: 'No matching items found.',
+    demoTag: 'Demo Data',
     all: 'All',
     actions: 'Actions',
     status: 'Status',
@@ -351,7 +404,7 @@ const EN: TranslationBundle = {
     connected: 'Connected',
     not_configured: 'Not Configured',
     rate_limited: 'Rate Limited',
-    quota_exhausted: 'Quota Reached',
+    quota_exhausted: 'Free Quota Exhausted',
     error: 'Error',
     paused: 'Paused',
   },

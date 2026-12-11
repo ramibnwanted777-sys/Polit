@@ -1,10 +1,19 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
+  onIdTokenChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  onAuthStateChanged,
+  updatePassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -43,13 +52,88 @@ import type {
   UserAccountSummary,
 } from '../shared/types';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+import {
+  EXPECTED_FIREBASE_PROJECT_ID,
+  EXPECTED_FIREBASE_AUTH_DOMAIN,
+  LEGACY_MISMATCHED_PROJECT_ID,
+  FIREBASE_WEB_CONFIG_STORAGE_KEY,
+  loadStoredFirebaseWebConfig,
+  saveCustomFirebaseWebConfig,
+  clearCustomFirebaseWebConfig,
+  parseFirebaseConfigSnippet,
+  resolveFirebaseConfig,
+  evaluateFirebaseConfig,
+  assertFirebaseDiagnosticsReady,
+  type FirebaseWebConfigShape,
+  type FirebaseConfigSource,
+  type FirebaseRuntimeDiagnostics,
+} from '../shared/firebaseConfig';
+
+export {
+  EXPECTED_FIREBASE_PROJECT_ID,
+  EXPECTED_FIREBASE_AUTH_DOMAIN,
+  LEGACY_MISMATCHED_PROJECT_ID,
+  FIREBASE_WEB_CONFIG_STORAGE_KEY,
+  loadStoredFirebaseWebConfig,
+  saveCustomFirebaseWebConfig,
+  clearCustomFirebaseWebConfig,
+  parseFirebaseConfigSnippet,
+  resolveFirebaseConfig,
+  evaluateFirebaseConfig,
+  type FirebaseWebConfigShape,
+  type FirebaseConfigSource,
+  type FirebaseRuntimeDiagnostics,
+};
+
+const resolvedBundle = resolveFirebaseConfig({
+  env:
+    ((typeof import.meta !== 'undefined' && import.meta.env) as Record<string, string | undefined>) ||
+    {},
+  baseConfig: firebaseConfig as Partial<FirebaseWebConfigShape>,
+});
+const resolvedFirebaseConfig = resolvedBundle.config;
+const firebaseDiagnosticsSnapshot = evaluateFirebaseConfig(resolvedBundle);
+
+// Initialize Firebase strictly once to avoid duplicate app initialization across HMR/modules
+const app: FirebaseApp =
+  getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
+
+export const db =
+  resolvedFirebaseConfig.firestoreDatabaseId &&
+  resolvedFirebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
+
 export const auth = getAuth(app);
+
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
+
+export function getFirebaseRuntimeConfig() {
+  return {
+    projectId: resolvedFirebaseConfig.projectId,
+    authDomain: resolvedFirebaseConfig.authDomain,
+    firestoreDatabaseId: resolvedFirebaseConfig.firestoreDatabaseId || '(default)',
+  };
+}
+
+export function getFirebaseRuntimeDiagnostics(): FirebaseRuntimeDiagnostics {
+  return {
+    ...firebaseDiagnosticsSnapshot,
+    hostname:
+      typeof window !== 'undefined' ? window.location.hostname : firebaseDiagnosticsSnapshot.hostname,
+  };
+}
+
+export function assertFirebaseProjectReady(): void {
+  assertFirebaseDiagnosticsReady(getFirebaseRuntimeDiagnostics());
+}
 
 const SUPER_ADMIN_DEFAULT_EMAILS = new Set([
   'ramimc679@gmail.com',
   'ramibusnes@gmail.com',
+  'islambosnaa1@gmail.com',
 ]);
 
 export enum OperationType {
@@ -134,6 +218,9 @@ function normalizeCurrency(val: unknown): Currency {
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (!getFirebaseRuntimeDiagnostics().isConfigured) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -147,17 +234,69 @@ export async function testFirestoreConnection(): Promise<boolean> {
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
+  assertFirebaseProjectReady();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, provider);
   return result.user;
 }
 
+export async function loginWithFirebaseEmail(params: {
+  email: string;
+  password: string;
+}): Promise<User> {
+  assertFirebaseProjectReady();
+  const cred = await signInWithEmailAndPassword(auth, params.email.trim(), params.password);
+  return cred.user;
+}
+
+export async function registerWithFirebaseEmail(params: {
+  email: string;
+  password: string;
+  fullName?: string;
+}): Promise<{ user: User; verificationEmailSent: boolean }> {
+  assertFirebaseProjectReady();
+  const cred = await createUserWithEmailAndPassword(auth, params.email.trim(), params.password);
+  const displayName = (params.fullName || '').trim();
+  if (displayName) {
+    await updateProfile(cred.user, { displayName }).catch(() => {});
+  }
+  let verificationEmailSent = false;
+  try {
+    await sendEmailVerification(cred.user);
+    verificationEmailSent = true;
+  } catch {
+    verificationEmailSent = false;
+  }
+  return { user: cred.user, verificationEmailSent };
+}
+
+export async function resendFirebaseVerificationEmail(): Promise<void> {
+  assertFirebaseProjectReady();
+  if (!auth.currentUser) {
+    throw new Error('Please sign in first to resend the verification email.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function requestFirebasePasswordReset(email: string): Promise<void> {
+  assertFirebaseProjectReady();
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function updateFirebaseAccountPassword(newPassword: string): Promise<void> {
+  assertFirebaseProjectReady();
+  if (!auth.currentUser) {
+    throw new Error('No authenticated Firebase user session found.');
+  }
+  await updatePassword(auth.currentUser, newPassword);
+}
+
 export async function logoutFirebaseUser(): Promise<void> {
   await signOut(auth);
 }
 
-export { onAuthStateChanged };
+export { onAuthStateChanged, onIdTokenChanged };
 
 export async function ensureUserProfileInFirestore(user: User, preferredLanguage: 'ar' | 'fr' | 'en') {
   const userPath = `users/${user.uid}`;
@@ -407,9 +546,9 @@ export function getDefaultSubscriptionPlans(): SubscriptionPlan[] {
   return [
     {
       id: 'free',
-      name: 'Starter Trial',
+      name: 'Free Starter',
       tier: 'free',
-      description: 'الباقة التمهيدية لبدء تشغيل الموظف الذكي واستقبال الطلبات',
+      description: 'تجربة مجانية للمتاجر الناشئة لتجربة الموظف الذكي',
       priceMonthly: 0,
       priceYearly: 0,
       currency: 'DZD',

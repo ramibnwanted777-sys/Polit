@@ -14,6 +14,7 @@ import type {
   UserAccountSummary,
 } from '../shared/types';
 import { getStorePlatformAiStatus } from './platformAiManager';
+import { getSupabaseAdmin } from './supabaseAdmin';
 
 const VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
 const PLANS_FILE = path.resolve(VAULT_DIR, 'subscription-plans.json');
@@ -60,9 +61,9 @@ export function getDefaultPlans(): SubscriptionPlan[] {
   return [
     {
       id: 'free',
-      name: 'Starter Trial',
+      name: 'Free Starter',
       tier: 'free',
-      description: 'الباقة التمهيدية لبدء تشغيل الموظف الذكي واستقبال الطلبات',
+      description: 'تجربة مجانية للمتاجر الناشئة لتجربة الموظف الذكي',
       priceMonthly: 0,
       priceYearly: 0,
       currency: 'DZD',
@@ -554,20 +555,35 @@ export function getRegisteredBusiness(businessId: string): RegisteredBusinessRec
   return all.find((b) => b.id === businessId);
 }
 
+const EXPECTED_FIREBASE_PROJECT_ID = 'order-pilot-ai-972df';
+
 function getFirebaseConfigForRest(): { projectId: string; databaseId: string } | null {
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  const envDatabaseId = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '').trim();
+  const targetProjectId = envProjectId || EXPECTED_FIREBASE_PROJECT_ID;
+
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
-      projectId?: string;
-      firestoreDatabaseId?: string;
-    };
-    if (parsed.projectId && parsed.firestoreDatabaseId) {
-      return { projectId: parsed.projectId, databaseId: parsed.firestoreDatabaseId };
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      if (parsed.projectId === targetProjectId) {
+        return {
+          projectId: targetProjectId,
+          databaseId: envDatabaseId || parsed.firestoreDatabaseId || '(default)',
+        };
+      }
     }
   } catch {
     // Ignore
   }
-  return null;
+
+  return {
+    projectId: targetProjectId,
+    databaseId: envDatabaseId || '(default)',
+  };
 }
 
 export async function verifyStoreOwnership(params: {
@@ -591,6 +607,54 @@ export async function verifyStoreOwnership(params: {
       status: 403,
       error: 'Forbidden: You do not own this store account.',
     };
+  }
+
+  // Verify against Supabase stores & store_members if Supabase Admin is configured
+  const supabase = getSupabaseAdmin();
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(businessId);
+  if (supabase && isUuid) {
+    try {
+      const { data: storeRow } = await supabase
+        .from('stores')
+        .select('id, owner_id, name, category, description, language, currency, is_suspended')
+        .eq('id', businessId)
+        .single();
+
+      if (storeRow) {
+        if (storeRow.owner_id === uid) {
+          registerOrUpdateBusiness({
+            id: businessId,
+            ownerId: uid,
+            ownerEmail: email,
+            name: storeRow.name || `Store #${businessId.slice(0, 8)}`,
+            category: storeRow.category || 'General Store',
+            description: storeRow.description || '',
+            language: storeRow.language || 'ar',
+            currency: (storeRow.currency as Currency) || 'DZD',
+          });
+          return { ok: true };
+        }
+        // Check active staff membership in store_members
+        const { data: memberRow } = await supabase
+          .from('store_members')
+          .select('id, role, status')
+          .eq('store_id', businessId)
+          .eq('user_id', uid)
+          .eq('status', 'active')
+          .maybeSingle();
+
+        if (memberRow) {
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          status: 403,
+          error: 'Forbidden: You do not own this store account.',
+        };
+      }
+    } catch {
+      // Fall through to Firestore check
+    }
   }
 
   // Fallback: verify directly against Firestore business document using caller's ID token
@@ -814,7 +878,7 @@ export function getAllAdminRoles(): AdminUserRecord[] {
   const list = readJsonFile<AdminUserRecord[]>(ADMIN_ROLES_FILE, []);
   // Ensure default super admins are always seeded
   const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
-  const defaultEmails = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
+  const defaultEmails = ['ramimc679@gmail.com', 'ramibusnes@gmail.com', 'islambosnaa1@gmail.com'];
   if (superAdminEnv) defaultEmails.unshift(superAdminEnv);
 
   const now = new Date().toISOString();
@@ -942,7 +1006,8 @@ export function bootstrapSuperAdmin(params: {
   const isConfiguredEmail =
     (configuredSuperEmail && cleanEmail === configuredSuperEmail) ||
     cleanEmail === 'ramimc679@gmail.com' ||
-    cleanEmail === 'ramibusnes@gmail.com';
+    cleanEmail === 'ramibusnes@gmail.com' ||
+    cleanEmail === 'islambosnaa1@gmail.com';
 
   const isSecretMatch = configuredSecret && params.bootstrapSecret && params.bootstrapSecret.trim() === configuredSecret;
 

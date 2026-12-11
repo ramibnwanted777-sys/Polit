@@ -24,6 +24,12 @@ import {
 } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
 import { saveProductToFirestore, deleteProductFromFirestore } from '../services/firebaseClient';
+import {
+  deleteProductFromSupabase,
+  isSupabaseConfigured,
+  upsertProductInSupabase,
+} from '../services/supabaseClient';
+import { cacheProductsLocally } from '../services/localDb';
 import { Button, Card, InputField, Modal, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface ProductsPageProps {
@@ -242,10 +248,27 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     }));
 
     if (isCloudAuth && !workspace.business.isDemo) {
-      try {
-        await saveProductToFirestore(workspace.business.id, product, isNew);
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
+      if (isSupabaseConfigured()) {
+        try {
+          const res = await upsertProductInSupabase(workspace.business.id, product);
+          if (!res.ok) {
+            onToast(res.error || 'Supabase sync error', 'error');
+          } else if (res.product) {
+            onUpdateWorkspace((prev) => ({
+              ...prev,
+              products: prev.products.map((item) => (item.id === product.id ? res.product! : item)),
+            }));
+          }
+        } catch (err) {
+          onToast(err instanceof Error ? err.message : 'Supabase sync error', 'error');
+        }
+        void cacheProductsLocally([product]);
+      } else {
+        try {
+          await saveProductToFirestore(workspace.business.id, product, isNew);
+        } catch (err) {
+          onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
+        }
       }
     }
 
@@ -268,7 +291,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       products: prev.products.filter((item) => item.id !== p.id),
     }));
     if (isCloudAuth && !workspace.business.isDemo) {
-      await deleteProductFromFirestore(workspace.business.id, p.id);
+      if (isSupabaseConfigured()) {
+        await deleteProductFromSupabase(workspace.business.id, p.id);
+      } else {
+        await deleteProductFromFirestore(workspace.business.id, p.id);
+      }
     }
     onToast(language === 'ar' ? 'تم حذف المنتج.' : 'Product removed.', 'info');
   };

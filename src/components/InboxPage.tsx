@@ -185,6 +185,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+          allowDemoFallback: Boolean(workspace.business.isDemo),
         }),
       });
       const data = await res.json();
@@ -211,7 +212,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           {
             id: `use_${Date.now()}`,
             businessId: prev.business.id,
-            providerId: 'platform_ai',
+            providerId: data.simulated ? 'demo_simulator' : 'platform_ai',
             model: data.model || 'platform-managed',
             requestType: 'suggested_reply',
             success: true,
@@ -244,12 +245,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         ? 'ai'
         : 'human';
 
-    let deliveryStatus: Message['deliveryStatus'] = 'pending';
+    let deliveryStatus: Message['deliveryStatus'] = workspace.business.isDemo ? 'simulated' : 'pending';
     let deliveryError: string | undefined;
     let serverReturnedMsg: Message | undefined;
 
     if (
       composerMode === 'reply' &&
+      !workspace.business.isDemo &&
       isCloudAuth &&
       (integration?.status === 'connected' || integration?.status === 'error')
     ) {
@@ -803,7 +805,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 border border-[#FF7A36]/30 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#FF7A36]">
-                      {language === 'ar'
+                      {suggestedReply.simulated
+                        ? language === 'ar'
+                          ? 'رد مقترح (وضع تجريبي)'
+                          : 'Suggested Reply (Demo Mode)'
+                        : language === 'ar'
                         ? 'رد مقترح من الموظف الذكي'
                         : 'Suggested AI Reply'}
                     </span>
@@ -1086,7 +1092,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               <div className="pt-2">
                 <StatusLabel
-                  label={language === 'ar' ? 'متصل' : 'Live'}
+                  label={
+                    workspace.business.isDemo
+                      ? t.common.demoTag
+                      : language === 'ar'
+                      ? 'متصل'
+                      : 'Live'
+                  }
                   tone="info"
                 />
               </div>

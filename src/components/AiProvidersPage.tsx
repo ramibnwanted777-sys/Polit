@@ -176,8 +176,8 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
       onToast(
         data.ok
           ? language === 'ar'
-            ? `تم تحديث ${data.models?.length || 0} نموذج بنجاح.`
-            : `Refreshed ${data.models?.length || 0} models.`
+            ? `تم تحديث ${data.models?.length || 0} نموذج مجاني.`
+            : `Refreshed ${data.models?.length || 0} free models.`
           : data.errorMessage || 'Failed to refresh models.',
         data.ok ? 'success' : 'error'
       );
@@ -259,8 +259,8 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {language === 'ar'
-              ? 'إدارة مزودي الذكاء الاصطناعي وتوجيه الطلبات بدون انتقال صامت للمدفوع مع تشفير المفاتيح'
-              : 'Managed AI provider routing with strict cost controls and encrypted BYOK keys'}
+              ? 'محرك ذكاء اصطناعي يعطي الأولوية للنماذج المجانية بالكامل — لا انتقال صامت للنماذج المدفوعة أبداً'
+              : 'Free-first AI provider routing with strict zero-paid-fallback guarantee and BYOK encryption'}
           </p>
         </div>
         <Button
@@ -281,12 +281,12 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
             <div className="text-xs space-y-1">
               <div className="font-bold text-[#E5484D]">
                 {language === 'ar'
-                  ? 'حصة الذكاء مستنفدة مؤقتاً (AI quota exhausted)'
-                  : 'AI quota temporarily exhausted across enabled providers'}
+                  ? 'حصة الذكاء المجاني مستنفدة مؤقتاً (Free AI quota exhausted)'
+                  : 'Free AI quota exhausted across enabled providers'}
               </div>
               <p className="text-[#172033] dark:text-[#F8FAFC]">
                 {language === 'ar'
-                  ? 'تم إيقاف الردود التلقائية مؤقتاً مع حفظ جميع الرسائل الواردة. يمكنك الرد يدوياً في صندوق الرسائل أو فحص مزود بديل.'
+                  ? 'تم إيقاف الردود التلقائية مؤقتاً مع حفظ جميع الرسائل الواردة. يمكنك الرد يدوياً في صندوق الرسائل أو فحص مزود مجاني آخر.'
                   : 'Automatic AI replies are paused while preserving incoming messages. Manual human replies remain available.'}
               </p>
             </div>
@@ -328,11 +328,11 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
                   <div className="text-xs font-semibold text-[#16A36A]">
                     {provider.classification === 'local_free'
                       ? language === 'ar'
-                        ? 'تشغيل محلي (Local)'
-                        : 'Local Self-Hosted'
+                        ? 'مجاني محلياً (Local)'
+                        : 'Free Local Self-Hosted'
                       : language === 'ar'
-                      ? 'مزود معتمد — بدون رسوم خفية'
-                      : 'Verified Provider Tier'}
+                      ? 'مجاني — بدون فواتير مفاجئة'
+                      : 'Free Tier / Free Models Only'}
                   </div>
                   <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
                     {provider.name}
@@ -393,7 +393,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
 
               <div>
                 <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
-                  {language === 'ar' ? 'النموذج المختار' : 'Selected Model'}
+                  {language === 'ar' ? 'النموذج المجاني المختار' : 'Selected Free Model'}
                 </label>
                 <select
                   value={provider.selectedModel}

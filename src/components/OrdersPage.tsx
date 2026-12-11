@@ -17,6 +17,8 @@ import {
 } from '../shared/orderLogic';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
+import { isSupabaseConfigured, upsertOrderInSupabase } from '../services/supabaseClient';
+import { saveOfflineOrderDraft } from '../services/localDb';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
 
 interface OrdersPageProps {
@@ -129,18 +131,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       return;
     }
 
+    const nextUpdatedOrder: Order = {
+      ...updatedOrder,
+      status: nextStatus,
+      deliveryTrackingRef: tracking || updatedOrder.deliveryTrackingRef,
+      updatedAt: new Date().toISOString(),
+    };
+
     onUpdateWorkspace((prev) => ({
       ...prev,
-      orders: prev.orders.map((o) =>
-        o.id === updatedOrder.id
-          ? {
-              ...updatedOrder,
-              status: nextStatus,
-              deliveryTrackingRef: tracking || updatedOrder.deliveryTrackingRef,
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      ),
+      orders: prev.orders.map((o) => (o.id === updatedOrder.id ? nextUpdatedOrder : o)),
       academyProgress:
         nextStatus === 'approved' || nextStatus === 'delivered'
           ? { ...prev.academyProgress, orderWorkflowTested: true }
@@ -157,6 +157,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         ...prev.auditLogs,
       ],
     }));
+
+    if (!workspace.business.isDemo && isSupabaseConfigured()) {
+      void upsertOrderInSupabase(workspace.business.id, nextUpdatedOrder).then((res) => {
+        if (!res.ok) {
+          void saveOfflineOrderDraft(workspace.business.id, nextUpdatedOrder);
+        }
+      });
+    }
 
     setReviewOrder(null);
     setEditDraft(null);
@@ -205,6 +213,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       ...prev,
       orders: [newOrder, ...prev.orders],
     }));
+    if (!workspace.business.isDemo && isSupabaseConfigured()) {
+      void upsertOrderInSupabase(workspace.business.id, newOrder).then((res) => {
+        if (!res.ok) {
+          void saveOfflineOrderDraft(workspace.business.id, newOrder);
+        }
+      });
+    }
     setCreateOpen(false);
     setCustName('');
     setCustPhone('');

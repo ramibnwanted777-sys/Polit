@@ -57,9 +57,9 @@ const STEP_LABELS: Record<ActivationStepLog['id'], Record<Language, string>> = {
     en: 'Verify platform AI provider availability',
   },
   free_model_available: {
-    ar: 'فحص النموذج المتوافق',
-    fr: 'Vérification du modèle compatible',
-    en: 'Check compatible model availability',
+    ar: 'فحص النموذج المجاني المتوافق',
+    fr: 'Vérification du modèle gratuit compatible',
+    en: 'Check compatible free model availability',
   },
   credentials_verified: {
     ar: 'التحقق من صلاحية الاعتماد المشفر على الخادم',
@@ -275,6 +275,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+          allowDemoFallback: Boolean(workspace.business.isDemo),
         }),
       });
       const data = await res.json();
@@ -285,10 +286,13 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
         {
           role: 'ai',
           text: data.text || data.error || 'No response',
-          meta:
-            language === 'ar'
-              ? 'خدمة الذكاء المدارة عبر المنصة'
-              : 'OrderPilot Managed AI',
+          meta: data.simulated
+            ? language === 'ar'
+              ? 'محاكاة تجريبية لمتجر العرض'
+              : 'Demo Store Simulator'
+            : language === 'ar'
+            ? 'خدمة الذكاء المدارة عبر المنصة'
+            : 'OrderPilot Managed AI',
         },
       ]);
       if (data.ok) {
@@ -302,8 +306,8 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             {
               id: `use_${Date.now()}`,
               businessId: prev.business.id,
-              providerId: 'platform_ai',
-              model: 'platform-managed',
+              providerId: data.simulated ? 'demo_simulator' : 'platform_ai',
+              model: data.simulated ? 'demo-assistant' : 'platform-managed',
               requestType: 'test_panel',
               success: true,
               rateLimited: false,
@@ -341,6 +345,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               providers: workspace.aiProviders,
               deliveryAreas: workspace.business.deliveryAreas,
               useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+              allowDemoFallback: Boolean(workspace.business.isDemo),
             }),
           });
           const data = await res.json();
@@ -360,7 +365,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                   ? 'تمت الإجابة بأمان من بيانات المتجر.'
                   : 'Answered safely from store facts.'
                 : language === 'ar'
-                ? 'تحتاج الخدمة إلى تفعيل من الإدارة.'
+                ? 'تحتاج الخدمة إلى تفعيل من الإدارة أو تجربة متجر العرض.'
                 : 'Requires active platform AI service.'),
           };
         } catch {
@@ -389,7 +394,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           {
             id: `use_suite_${Date.now()}`,
             businessId: prev.business.id,
-            providerId: 'platform_ai',
+            providerId: workspace.business.isDemo ? 'demo_simulator' : 'platform_ai',
             model: '6-scenario-verification',
             requestType: 'test_panel',
             success: true,
@@ -677,13 +682,13 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
               {(language === 'ar'
                 ? [
-                    'فحص جاهزية خدمة الذكاء على المنصة تلقائياً',
+                    'فحص جاهزية خدمة المنصة المجانية تلقائياً',
                     'تحميل أسعار المنتجات والسياسات الحقيقية',
                     'تشغيل محادثات اختبار فعلية قبل الرد',
                     'إبقاء الرد التلقائي واعتماد الطلبات بيدك',
                   ]
                 : [
-                    'Automatic platform AI health verification',
+                    'Automatic free platform AI health check',
                     'Syncs verified store catalog & delivery rules',
                     'Runs real sample conversations before launch',
                     'Auto-replies & order approvals stay in your control',

@@ -1,5 +1,5 @@
 export type Language = 'ar' | 'fr' | 'en';
-export type Currency = 'DZD' | 'EUR' | 'USD' | 'MAD' | 'TND';
+export type Currency = 'DZD' | 'EUR' | 'USD' | 'MAD' | 'TND' | 'SAR' | 'AED';
 export type ThemeMode = 'light' | 'dark';
 
 export type ChannelType = 'instagram' | 'whatsapp' | 'messenger';
@@ -54,7 +54,6 @@ export type NavSectionId =
   | 'automations'
   | 'analytics'
   | 'integrations'
-  | 'subscriptions'
   | 'ai_providers'
   | 'admin_ai_control'
   | 'academy'
@@ -298,6 +297,8 @@ export interface PlatformAiStatusSummary {
   activeProvidersCount: number;
   lastHealthCheckAt?: string;
   usingCustomStoreProvider?: boolean;
+  quotaPercent?: number;
+  quotaAlertLevel?: 'ok' | 'warning_70' | 'high_85' | 'critical_95';
 }
 
 export interface AdminPlatformProvider {
@@ -445,16 +446,19 @@ export interface VideoLesson {
 
 export type SuperAdminTab =
   | 'overview'
+  | 'activations'
   | 'users'
   | 'businesses'
   | 'subscriptions'
   | 'plans'
   | 'payment_requests'
   | 'ai_providers'
+  | 'meta_settings'
   | 'usage_limits'
   | 'system_health'
   | 'audit_logs'
   | 'admin_settings';
+
 
 export interface PlanAiLimits {
   messagesPerMonth: number; // -1 for unlimited
@@ -600,23 +604,7 @@ export interface AdminAuditLog {
 
 export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
 
-export interface MetaWebhookDiagnostics {
-  lastVerifyAt?: string;
-  lastVerifyOk?: boolean;
-  lastWebhookAt?: string;
-  lastWebhookPageId?: string;
-  lastWebhookSenderId?: string;
-  lastWebhookPreview?: string;
-  lastSignatureValid?: boolean;
-  lastAiReplyAt?: string;
-  lastAiReplyOk?: boolean;
-  lastAiReplyError?: string;
-  totalWebhooksReceived: number;
-  totalAiRepliesSent: number;
-}
-
 export interface MetaPlatformConfigStatus {
-  businessId?: string;
   appId: string;
   appIdSource: MetaConfigFieldSource;
   hasAppSecret: boolean;
@@ -634,7 +622,6 @@ export interface MetaPlatformConfigStatus {
   lastTestOk?: boolean;
   lastTestMessage?: string;
   lastTestAppName?: string;
-  webhookDiagnostics?: MetaWebhookDiagnostics;
   updatedAt?: string;
   updatedBy?: string;
 }

@@ -20,7 +20,7 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
-  CreditCard,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -51,12 +51,16 @@ import {
   checkCurrentUserAdminStatusInFirestore,
   createBusinessInFirestore,
   ensureUserProfileInFirestore,
+  EXPECTED_FIREBASE_PROJECT_ID,
+  getFirebaseRuntimeConfig,
+  getFirebaseRuntimeDiagnostics,
   loadBusinessConversationsAndIntegrationsFromFirestore,
   loadBusinessProductsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
   loadUserBusinessesFromFirestore,
   logoutFirebaseUser,
   onAuthStateChanged,
+  onIdTokenChanged,
   signInWithGooglePopup,
   syncMessengerStateToFirestore,
   testFirestoreConnection,
@@ -77,14 +81,39 @@ import { IntegrationsPage } from './components/IntegrationsPage';
 import { AiProvidersPage } from './components/AiProvidersPage';
 import { AdminAiControlPage } from './components/AdminAiControlPage';
 import { SuperAdminPage } from './components/SuperAdminPage';
-import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { SetupAssistantPage } from './components/SetupAssistantPage';
 import { AcademyPage } from './components/AcademyPage';
 import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
 import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { Button } from './components/ui/Primitives';
+import { ActivationStatusScreen } from './components/ActivationStatusScreen';
+import {
+  isSupabaseConfigured,
+  getSupabase,
+  fetchProfile,
+  fetchOrCreateUserStore,
+  fetchStoreActivationStatus,
+  logoutUser,
+  signInWithGoogleViaSupabase,
+  loadProductsFromSupabase,
+  loadOrdersFromSupabase,
+  loadConversationsFromSupabase,
+  upsertOrderInSupabase,
+  updateStoreInSupabase,
+  type UserProfile,
+  type StoreRecord,
+  type ActivationRequestRecord,
+} from './services/supabaseClient';
+import {
+  cacheProductsLocally,
+  getCachedProducts,
+  getUnsyncedOrderDrafts,
+  markDraftOrderSynced,
+} from './services/localDb';
 
+
+const STORAGE_DEMO_KEY = 'orderpilot_demo_v1';
 const STORAGE_LANG_KEY = 'orderpilot_lang';
 const STORAGE_THEME_KEY = 'orderpilot_theme';
 
@@ -123,6 +152,7 @@ class ErrorBoundary extends React.Component<
               <Button
                 variant="outline"
                 onClick={() => {
+                  localStorage.removeItem(STORAGE_DEMO_KEY);
                   window.location.href = '/';
                 }}
               >
@@ -137,27 +167,34 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-function createInitialWorkspace(): WorkspaceState {
+function loadDemoFromStorage(): WorkspaceState {
+  try {
+    const raw = localStorage.getItem(STORAGE_DEMO_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WorkspaceState;
+      if (parsed && parsed.business && Array.isArray(parsed.products)) {
+        return {
+          ...parsed,
+          business: {
+            ...parsed.business,
+            uiMode: parsed.business.uiMode || 'simple',
+            offersDelivery:
+              parsed.business.offersDelivery ?? parsed.business.deliveryAreas.length > 0,
+          },
+        };
+      }
+    }
+  } catch {
+    // Fallback to clean seed
+  }
   const seeded = createDemoWorkspace();
   return {
     ...seeded,
     business: {
       ...seeded.business,
-      isDemo: false,
       uiMode: 'simple',
       offersDelivery: seeded.business.deliveryAreas.length > 0,
     },
-    customers: [],
-    conversations: [],
-    orders: [],
-    notifications: [],
-    aiUsageRecords: [],
-    integrations: seeded.integrations.map((i) => ({
-      ...i,
-      status: 'disconnected',
-      accountName: '',
-      webhookVerified: false,
-    })),
   };
 }
 
@@ -268,10 +305,18 @@ export function AppContent() {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  const [mode, setMode] = useState<'auth' | 'cloud'>('auth');
+  const [mode, setMode] = useState<'auth' | 'demo' | 'cloud'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' ? 'demo' : 'auth';
+  });
 
-  const [workspace, setWorkspace] = useState<WorkspaceState>(() => createInitialWorkspace());
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadDemoFromStorage());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [supabaseUser, setSupabaseUser] = useState<any | null>(null);
+  const [supabaseProfile, setSupabaseProfile] = useState<UserProfile | null>(null);
+  const [supabaseStore, setSupabaseStore] = useState<StoreRecord | null>(null);
+  const [activationRequest, setActivationRequest] = useState<ActivationRequestRecord | null>(null);
+  const [activeSessionToken, setActiveSessionToken] = useState<string | null>(null);
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [businessSuspended, setBusinessSuspended] = useState(false);
@@ -279,6 +324,11 @@ export function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
+    hostname: string;
+    projectId: string;
+  } | null>(null);
+
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -305,6 +355,16 @@ export function AppContent() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem(STORAGE_THEME_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (mode === 'demo') {
+      try {
+        localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(workspace));
+      } catch {
+        // Ignore quota exceeded
+      }
+    }
+  }, [mode, workspace]);
 
   const showToast = useCallback(
     (msg: string, tone: 'success' | 'error' | 'info' = 'info') => {
@@ -406,11 +466,32 @@ export function AppContent() {
   const formatAuthError = useCallback(
     (err: unknown): string => {
       const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
-      if (raw.includes('auth/unauthorized-domain')) {
+      const fbRuntime = getFirebaseRuntimeConfig();
+      if (raw.includes('FIREBASE_PROJECT_MISMATCH')) {
+        setUnauthorizedDomainInfo({
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          projectId: fbRuntime.projectId || EXPECTED_FIREBASE_PROJECT_ID,
+        });
         return language === 'ar'
-          ? 'هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع الحالي.'
-          : 'This domain is not authorized in the current Firebase Auth settings.';
+          ? `تعارض في مشروع Firebase: الإعداد الحالي يشير إلى "${fbRuntime.projectId}" بدلاً من "${EXPECTED_FIREBASE_PROJECT_ID}". قم بضبط إعدادات Web App لمشروع ${EXPECTED_FIREBASE_PROJECT_ID}.`
+          : `Firebase project mismatch: active config uses "${fbRuntime.projectId}" instead of "${EXPECTED_FIREBASE_PROJECT_ID}". Configure Web App settings for ${EXPECTED_FIREBASE_PROJECT_ID}.`;
       }
+      if (raw.includes('FIREBASE_CONFIG_MISSING')) {
+        setUnauthorizedDomainInfo(null);
+        return language === 'ar'
+          ? `بيانات Web App لمشروع ${EXPECTED_FIREBASE_PROJECT_ID} غير مكتملة. افتح نافذة «إعداد Firebase» وأدخل مفاتيح تطبيق الويب.`
+          : `Firebase Web App config for ${EXPECTED_FIREBASE_PROJECT_ID} is incomplete. Open Configure Firebase to supply real Web App keys.`;
+      }
+      if (raw.includes('auth/unauthorized-domain')) {
+        setUnauthorizedDomainInfo({
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          projectId: fbRuntime.projectId,
+        });
+        return language === 'ar'
+          ? `هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع "${fbRuntime.projectId}". تأكد من ربط المشروع الصحيح (${EXPECTED_FIREBASE_PROJECT_ID}) وإضافة النطاق في Authorized domains.`
+          : `This domain is not authorized in Firebase Auth settings for project "${fbRuntime.projectId}". Ensure active project is ${EXPECTED_FIREBASE_PROJECT_ID} and this hostname is authorized.`;
+      }
+      setUnauthorizedDomainInfo(null);
       if (raw.includes('auth/popup-blocked')) {
         return language === 'ar'
           ? 'تم حظر نافذة تسجيل الدخول المنبثقة من المتصفح. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.'
@@ -421,54 +502,390 @@ export function AppContent() {
           ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.'
           : 'Sign-in popup was closed before completing authentication.';
       }
+      if (
+        raw.includes('auth/user-token-expired') ||
+        raw.includes('auth/id-token-revoked') ||
+        raw.includes('auth/user-disabled')
+      ) {
+        return language === 'ar'
+          ? 'انتهت صلاحية الجلسة أو تم إلغاؤها. يرجى تسجيل الدخول مجدداً.'
+          : 'Your authentication session expired or was revoked. Please sign in again.';
+      }
       return raw;
     },
     [language]
   );
 
-  useEffect(() => {
-    void testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (user) {
-        try {
-          await hydrateCloudWorkspace(user);
-          const [fsAdmin, sessionRes] = await Promise.all([
-            checkCurrentUserAdminStatusInFirestore(),
-            user.getIdToken().then((token) =>
-              fetch('/api/admin/ai/session', {
-                headers: { Authorization: `Bearer ${token}` },
-              }).catch(() => null)
-            ),
-          ]);
-          const sessionData = sessionRes ? await sessionRes.json().catch(() => ({})) : {};
-          const serverAdminOk = Boolean(sessionRes?.ok && sessionData.isAdmin);
-          setIsPlatformAdmin(fsAdmin.isAdmin || serverAdminOk);
-          setIsSuperAdmin(fsAdmin.isSuperAdmin || Boolean(sessionData.isSuperAdmin));
-        } catch (err) {
-          setIsPlatformAdmin(false);
-          setIsSuperAdmin(false);
-          setAuthError(formatAuthError(err));
-        }
-      } else {
-        setIsPlatformAdmin(false);
-        setIsSuperAdmin(false);
-        setMode((prev) => (prev === 'cloud' ? 'auth' : prev));
-      }
-    });
-    return () => unsub();
-  }, [hydrateCloudWorkspace, formatAuthError]);
+  const hydrateSupabaseWorkspace = useCallback(
+    async (session: { access_token: string; user: { id: string; email?: string; user_metadata?: Record<string, unknown> } }) => {
+      const uid = session.user.id;
+      const email = (session.user.email || '').toLowerCase();
+      setSupabaseUser(session.user);
+      setActiveSessionToken(session.access_token);
 
-  const getIdToken = useCallback(
-    () => (firebaseUser ? firebaseUser.getIdToken() : Promise.resolve(null)),
-    [firebaseUser]
+      let profile = await fetchProfile(uid);
+      if (!profile) {
+        profile = {
+          id: uid,
+          email,
+          fullName: String(session.user.user_metadata?.full_name || email.split('@')[0] || 'Merchant'),
+          role: 'STORE_OWNER',
+          status: 'ACTIVE',
+          preferredLanguage: language,
+        };
+      }
+      setSupabaseProfile(profile);
+
+      // Verify backend session for role enforcement (never trust client-only role flags)
+      let serverAdminOk = false;
+      let serverSuperAdmin = false;
+      try {
+        const sessionRes = await fetch('/api/admin/ai/session', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (sessionRes.ok) {
+          const sessionData = (await sessionRes.json().catch(() => ({}))) as {
+            isAdmin?: boolean;
+            isSuperAdmin?: boolean;
+          };
+          serverAdminOk = Boolean(sessionData.isAdmin);
+          serverSuperAdmin = Boolean(sessionData.isSuperAdmin);
+        }
+      } catch {
+        // Non-admin or network failure
+      }
+
+      const isSuper = serverSuperAdmin || profile.role === 'SUPER_ADMIN';
+      setIsPlatformAdmin(serverAdminOk || isSuper);
+      setIsSuperAdmin(isSuper);
+
+      const store = await fetchOrCreateUserStore({
+        userId: uid,
+        userEmail: email,
+        userName: profile.fullName || undefined,
+        language,
+      });
+      setSupabaseStore(store);
+
+      const storeId = store?.id || `biz_${uid.slice(0, 12)}`;
+      const activation = isSuper
+        ? ({
+            id: 'super_admin_bypass',
+            storeId,
+            ownerId: uid,
+            status: 'APPROVED',
+            submittedAt: new Date().toISOString(),
+          } as ActivationRequestRecord)
+        : store
+        ? await fetchStoreActivationStatus(store.id)
+        : null;
+      setActivationRequest(activation);
+
+      // Load permanent business data from Supabase with IndexedDB offline cache fallback
+      let products: Product[] = [];
+      let orders = createDemoWorkspace().orders.slice(0, 0);
+      let conversations = createDemoWorkspace().conversations.slice(0, 0);
+
+      if (store) {
+        try {
+          const [loadedProducts, loadedOrders, loadedConversations] = await Promise.all([
+            loadProductsFromSupabase(store.id),
+            loadOrdersFromSupabase(store.id),
+            loadConversationsFromSupabase(store.id),
+          ]);
+          products = loadedProducts;
+          orders = loadedOrders;
+          conversations = loadedConversations;
+          if (products.length > 0) {
+            void cacheProductsLocally(products);
+          }
+          // Flush any pending offline order drafts saved in IndexedDB
+          const drafts = await getUnsyncedOrderDrafts(store.id);
+          for (const d of drafts) {
+            const syncRes = await upsertOrderInSupabase(store.id, d.order);
+            if (syncRes.ok) {
+              await markDraftOrderSynced(d.id);
+            }
+          }
+        } catch {
+          products = await getCachedProducts(store.id);
+        }
+      }
+
+      const base = createDemoWorkspace();
+      const ws: WorkspaceState = {
+        ...base,
+        business: {
+          id: storeId,
+          ownerId: uid,
+          name: store?.name || `${profile.fullName || 'My'} Store`,
+          category: store?.category || 'Clothing & Accessories',
+          description: store?.description || '',
+          language: store?.language || language,
+          currency: store?.currency || 'DZD',
+          onboardingCompleted: store?.onboardingCompleted ?? false,
+          onboardingStep: store?.onboardingStep ?? 1,
+          workingHours: base.business.workingHours,
+          deliveryAreas: base.business.deliveryAreas,
+          offersDelivery: store?.offersDelivery ?? true,
+          uiMode: (store?.uiMode as UiMode) || 'simple',
+          isDemo: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        products,
+        orders,
+        conversations,
+        customers: [],
+        notifications: [],
+        aiUsageRecords: [],
+        integrations: base.integrations.map((i) => ({
+          ...i,
+          businessId: storeId,
+          status: 'disconnected',
+          accountName: '',
+          webhookVerified: false,
+        })),
+        aiProviders: base.aiProviders.map((p) => ({
+          ...p,
+          businessId: storeId,
+          hasApiKey: false,
+          status: 'not_configured',
+        })),
+        knowledge: {
+          ...base.knowledge,
+          businessId: storeId,
+          businessName: store?.name || `${profile.fullName || 'My'} Store`,
+          description: store?.description || '',
+          faqs: [],
+        },
+        aiSettings: {
+          ...base.aiSettings,
+          businessId: storeId,
+        },
+        teamMembers: [
+          {
+            id: uid,
+            businessId: storeId,
+            userId: uid,
+            displayName: profile.fullName || email,
+            email,
+            role: 'owner',
+            status: 'active',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        auditLogs: [],
+        academyProgress: {
+          businessId: storeId,
+          userId: uid,
+          completedTours: [],
+          completedLessons: [],
+        },
+        subscription: {
+          businessId: storeId,
+          plan: 'free_trial',
+          status: 'trialing',
+          billingEmail: email,
+          invoices: [],
+        },
+      };
+
+      setWorkspace(ws);
+      setShowOnboarding(!isSuper && !ws.business.onboardingCompleted);
+      if (isSuper) {
+        setActiveSection('super_admin');
+      }
+      setMode('cloud');
+
+      // Sync user & business registry on server for Meta OAuth & AI quota enforcement
+      try {
+        await Promise.all([
+          fetch('/api/sync/user', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              uid,
+              email,
+              displayName: profile.fullName || email,
+              preferredLanguage: language,
+            }),
+          }),
+          fetch('/api/sync/business', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              id: storeId,
+              ownerId: uid,
+              ownerEmail: email,
+              name: ws.business.name,
+              category: ws.business.category,
+              description: ws.business.description,
+              language: ws.business.language,
+              currency: ws.business.currency,
+            }),
+          }),
+        ]);
+      } catch {
+        // Non-blocking sync
+      }
+    },
+    [language]
   );
 
+  useEffect(() => {
+    let mounted = true;
+    const cleanups: (() => void)[] = [];
+
+    const supabase = isSupabaseConfigured() ? getSupabase() : null;
+    if (supabase) {
+      void supabase.auth.getSession().then(async ({ data }) => {
+        if (!mounted) return;
+        if (data.session) {
+          try {
+            await hydrateSupabaseWorkspace(data.session);
+          } catch (err) {
+            setAuthError(formatAuthError(err));
+          }
+        }
+        setAuthReady(true);
+      });
+
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange(async (event, session) => {
+        if (!mounted) return;
+        if (event === 'SIGNED_OUT' && !auth.currentUser) {
+          setSupabaseUser(null);
+          setSupabaseProfile(null);
+          setSupabaseStore(null);
+          setActivationRequest(null);
+          setActiveSessionToken(null);
+          setIsPlatformAdmin(false);
+          setIsSuperAdmin(false);
+          setMode((prev) => (prev === 'cloud' ? 'auth' : prev));
+        } else if (session && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')) {
+          try {
+            await hydrateSupabaseWorkspace(session);
+          } catch (err) {
+            setAuthError(formatAuthError(err));
+          }
+        }
+      });
+      cleanups.push(() => subscription.unsubscribe());
+    }
+
+    const fbDiag = getFirebaseRuntimeDiagnostics();
+    if (fbDiag.isConfigured) {
+      void testFirestoreConnection();
+
+      const unsubAuth = onAuthStateChanged(auth, async (user) => {
+        if (!mounted) return;
+        setFirebaseUser(user);
+        setAuthReady(true);
+        if (user) {
+          try {
+            // Verify token validity on restore to catch expired/revoked sessions cleanly
+            await user.getIdTokenResult();
+            await hydrateCloudWorkspace(user);
+            const [fsAdmin, sessionRes] = await Promise.all([
+              checkCurrentUserAdminStatusInFirestore(),
+              user.getIdToken().then((token) =>
+                fetch('/api/admin/ai/session', {
+                  headers: { Authorization: `Bearer ${token}` },
+                }).catch(() => null)
+              ),
+            ]);
+            const sessionData = sessionRes ? await sessionRes.json().catch(() => ({})) : {};
+            const serverAdminOk = Boolean(sessionRes?.ok && sessionData.isAdmin);
+            setIsPlatformAdmin(fsAdmin.isAdmin || serverAdminOk);
+            setIsSuperAdmin(fsAdmin.isSuperAdmin || Boolean(sessionData.isSuperAdmin));
+          } catch (err) {
+            const msg = formatAuthError(err);
+            setIsPlatformAdmin(false);
+            setIsSuperAdmin(false);
+            setAuthError(msg);
+            if (
+              msg.includes('expired') ||
+              msg.includes('انتهت') ||
+              String(err).includes('auth/user-token-expired') ||
+              String(err).includes('auth/id-token-revoked')
+            ) {
+              await logoutFirebaseUser().catch(() => {});
+              setFirebaseUser(null);
+              setMode('auth');
+            }
+          }
+        } else if (!supabaseUser) {
+          setIsPlatformAdmin(false);
+          setIsSuperAdmin(false);
+          setMode((prev) => (prev === 'cloud' ? 'auth' : prev));
+        }
+      });
+
+      const unsubToken = onIdTokenChanged(auth, async (user) => {
+        if (!mounted) return;
+        if (!user) return;
+        try {
+          const token = await user.getIdToken();
+          setActiveSessionToken(token);
+        } catch (err) {
+          setAuthError(formatAuthError(err));
+          await logoutFirebaseUser().catch(() => {});
+          setFirebaseUser(null);
+          setMode('auth');
+        }
+      });
+
+      cleanups.push(unsubAuth, unsubToken);
+    } else if (!supabase) {
+      setAuthReady(true);
+    }
+
+    return () => {
+      mounted = false;
+      for (const fn of cleanups) fn();
+    };
+  }, [hydrateCloudWorkspace, hydrateSupabaseWorkspace, formatAuthError]);
+
+  const getIdToken = useCallback(async () => {
+    const supabase = isSupabaseConfigured() ? getSupabase() : null;
+    if (supabase && supabaseUser) {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) {
+        return data.session.access_token;
+      }
+      return activeSessionToken;
+    }
+    if (firebaseUser) {
+      try {
+        return await firebaseUser.getIdToken();
+      } catch (err) {
+        setAuthError(formatAuthError(err));
+        await logoutFirebaseUser().catch(() => {});
+        setFirebaseUser(null);
+        setMode('auth');
+        return null;
+      }
+    }
+    return null;
+  }, [supabaseUser, activeSessionToken, firebaseUser, formatAuthError]);
+
+  const hasCloudUser = Boolean(supabaseUser || firebaseUser);
+
   const syncStoreContextNow = useCallback(async () => {
-    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await getIdToken();
+      if (!token) return;
+      const activeUid = supabaseUser?.id || firebaseUser?.uid || workspace.business.ownerId;
+      const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
       await fetch('/api/sync/business', {
         method: 'POST',
         headers: {
@@ -477,8 +894,8 @@ export function AppContent() {
         },
         body: JSON.stringify({
           id: workspace.business.id,
-          ownerId: firebaseUser.uid,
-          ownerEmail: firebaseUser.email || '',
+          ownerId: activeUid,
+          ownerEmail: activeEmail,
           name: workspace.business.name,
           category: workspace.business.category,
           description: workspace.business.description,
@@ -507,6 +924,9 @@ export function AppContent() {
     }
   }, [
     mode,
+    hasCloudUser,
+    getIdToken,
+    supabaseUser,
     firebaseUser,
     workspace?.business,
     workspace?.products,
@@ -515,9 +935,10 @@ export function AppContent() {
   ]);
 
   const refreshMessengerLiveState = useCallback(async () => {
-    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await getIdToken();
+      if (!token) return;
       const bizId = encodeURIComponent(workspace.business.id);
       const [statusRes, convRes] = await Promise.all([
         fetch(`/api/integrations/messenger/status?businessId=${bizId}`, {
@@ -647,34 +1068,34 @@ export function AppContent() {
     } catch {
       // Ignore transient background poll errors
     }
-  }, [mode, firebaseUser, workspace?.business?.id]);
+  }, [mode, hasCloudUser, getIdToken, workspace?.business?.id]);
 
   // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies
   useEffect(() => {
-    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
     const timer = window.setTimeout(() => {
       void syncStoreContextNow();
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [mode, firebaseUser, workspace?.business?.id, syncStoreContextNow]);
+  }, [mode, hasCloudUser, workspace?.business?.id, syncStoreContextNow]);
 
   // Load and poll live Facebook Messenger state & incoming conversations
   useEffect(() => {
-    if (mode !== 'cloud' || !firebaseUser || !workspace?.business?.id) return;
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
     void refreshMessengerLiveState();
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refreshMessengerLiveState();
       }
-    }, 12000);
+    }, 5000);
     return () => window.clearInterval(interval);
-  }, [mode, firebaseUser, workspace?.business?.id, refreshMessengerLiveState]);
+  }, [mode, hasCloudUser, workspace?.business?.id, refreshMessengerLiveState]);
 
-  // Check subscription & suspension status (Firestore primary, server registry fallback)
+  // Check subscription & suspension status (Firestore/Supabase in cloud mode, server registry in demo)
   useEffect(() => {
     if (!workspace?.business?.id) return;
     void (async () => {
-      if (mode === 'cloud' && firebaseUser) {
+      if (mode === 'cloud' && firebaseUser && !supabaseUser) {
         try {
           const subState = await loadBusinessSubscriptionFromFirestore(workspace.business.id, {
             ownerId: firebaseUser.uid,
@@ -699,16 +1120,17 @@ export function AppContent() {
         // ignore
       }
     })();
-  }, [mode, firebaseUser, workspace?.business?.id, workspace?.business?.name, activeSection]);
+  }, [mode, firebaseUser, supabaseUser, workspace?.business?.id, workspace?.business?.name, activeSection]);
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     setAuthError(null);
+    setUnauthorizedDomainInfo(null);
     try {
       const user = await signInWithGooglePopup();
       await hydrateCloudWorkspace(user);
       showToast(
-        language === 'ar' ? 'تم تسجيل الدخول بنجاح.' : 'Signed in successfully.',
+        language === 'ar' ? 'تم تسجيل الدخول عبر Firebase بنجاح.' : 'Signed in via Firebase successfully.',
         'success'
       );
     } catch (err) {
@@ -718,10 +1140,57 @@ export function AppContent() {
     }
   };
 
-  const handleLogout = async () => {
-    if (mode === 'cloud' && firebaseUser) {
-      await logoutFirebaseUser();
+  const handleSupabaseGoogleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setUnauthorizedDomainInfo(null);
+    try {
+      const res = await signInWithGoogleViaSupabase();
+      if (res.error) {
+        setAuthError(res.error);
+      }
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    } finally {
+      setAuthLoading(false);
     }
+  };
+
+  const handleLaunchDemo = () => {
+    setWorkspace(loadDemoFromStorage());
+    setShowOnboarding(false);
+    setMode('demo');
+    setActiveSection('overview');
+  };
+
+  const handleResetDemo = () => {
+    const fresh = createDemoWorkspace();
+    setWorkspace(fresh);
+    localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(fresh));
+    showToast(
+      language === 'ar'
+        ? 'تمت إعادة ضبط البيانات التجريبية.'
+        : 'Demo data has been reset.',
+      'info'
+    );
+  };
+
+  const handleLogout = async () => {
+    if (mode === 'cloud') {
+      if (supabaseUser) {
+        await logoutUser();
+      }
+      if (firebaseUser) {
+        await logoutFirebaseUser();
+      }
+    }
+    setSupabaseUser(null);
+    setSupabaseProfile(null);
+    setSupabaseStore(null);
+    setActivationRequest(null);
+    setActiveSessionToken(null);
+    setIsPlatformAdmin(false);
+    setIsSuperAdmin(false);
     setMode('auth');
     setShowOnboarding(false);
     setActiveSection('overview');
@@ -742,7 +1211,6 @@ export function AppContent() {
     'inbox',
     'orders',
     'products',
-    'subscriptions',
     'ai_employee',
     'integrations',
     'settings',
@@ -771,7 +1239,6 @@ export function AppContent() {
       { id: 'inbox', label: t.nav.inbox, icon: <Inbox className="w-[18px] h-[18px]" />, badge: unreadInbox },
       { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
       { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
-      { id: 'subscriptions', label: t.nav.subscriptions, icon: <CreditCard className="w-[18px] h-[18px]" /> },
       { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
       { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
       { id: 'automations', label: t.nav.automations, icon: <Workflow className="w-[18px] h-[18px]" /> },
@@ -794,7 +1261,7 @@ export function AppContent() {
       });
     }
     return items;
-  }, [t.nav, workspace.conversations, workspace.notifications, workspace.orders, isPlatformAdmin]);
+  }, [t.nav, workspace.conversations, workspace.notifications, workspace.orders, isPlatformAdmin, mode]);
 
   const navItems = useMemo(() => {
     if (uiMode === 'simple') {
@@ -806,7 +1273,7 @@ export function AppContent() {
       );
     }
     return allNavItems;
-  }, [allNavItems, uiMode, isPlatformAdmin]);
+  }, [allNavItems, uiMode, isPlatformAdmin, mode]);
 
   const handleToggleUiMode = () => {
     const next: UiMode = uiMode === 'simple' ? 'advanced' : 'simple';
@@ -871,8 +1338,58 @@ export function AppContent() {
         onChangeLanguage={setLanguage}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onGoogleSignIn={handleGoogleSignIn}
+        onSupabaseGoogleSignIn={handleSupabaseGoogleSignIn}
+        onLaunchDemo={handleLaunchDemo}
+        onAuthSuccess={async () => {
+          if (auth.currentUser) {
+            await hydrateCloudWorkspace(auth.currentUser);
+            return;
+          }
+          const supabase = getSupabase();
+          if (supabase) {
+            const { data } = await supabase.auth.getSession();
+            if (data.session) {
+              await hydrateSupabaseWorkspace(data.session);
+            }
+          }
+        }}
         authError={authError}
         authLoading={authLoading}
+        unauthorizedDomainInfo={unauthorizedDomainInfo}
+      />
+    );
+  }
+
+  // Enforce Manual Account Activation Gate for Supabase store owners/staff (Super Admin bypasses)
+  if (
+    mode === 'cloud' &&
+    supabaseUser &&
+    supabaseProfile &&
+    supabaseProfile.role !== 'SUPER_ADMIN' &&
+    !isSuperAdmin &&
+    activationRequest?.status !== 'APPROVED'
+  ) {
+    return (
+      <ActivationStatusScreen
+        user={supabaseProfile}
+        store={supabaseStore}
+        activationRequest={activationRequest}
+        language={language}
+        theme={theme}
+        onRefresh={async () => {
+          if (supabaseStore) {
+            const latest = await fetchStoreActivationStatus(supabaseStore.id);
+            setActivationRequest(latest);
+          }
+        }}
+        onLogout={handleLogout}
+        onProceedToDashboard={() => {
+          if (supabaseStore) {
+            setActivationRequest((prev) =>
+              prev ? { ...prev, status: 'APPROVED' } : prev
+            );
+          }
+        }}
       />
     );
   }
@@ -985,7 +1502,9 @@ export function AppContent() {
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            {!sidebarCollapsed && <span>{t.topbar.logout}</span>}
+            {!sidebarCollapsed && (
+              <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
+            )}
           </button>
         </div>
       </aside>
@@ -1058,7 +1577,7 @@ export function AppContent() {
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span>{t.topbar.logout}</span>
+                <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
               </button>
             </div>
           </aside>
@@ -1067,6 +1586,26 @@ export function AppContent() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clearly-labeled Demo Mode Banner */}
+        {mode === 'demo' && (
+          <div className="bg-[#FFF0E8] dark:bg-[#1E293B] border-b border-[#FF7A36]/30 px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <span className="inline-block w-2 h-2 rounded-full bg-[#FF7A36] shrink-0" />
+              <span>{t.demoBanner}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDemo}
+                className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t.resetDemo}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Top Bar (68px) */}
         <header className="h-[64px] sm:h-[68px] bg-white dark:bg-[#111C2E] border-b border-[#E5E7EB] dark:border-[#263247] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -1079,11 +1618,8 @@ export function AppContent() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="lg:hidden flex items-center gap-2 min-w-0">
-              <OrderPilotLogo
-                variant="mobile"
-                tone={theme === 'dark' ? 'dark' : 'light'}
-              />
+            <div className="lg:hidden truncate text-sm font-bold text-[#172033] dark:text-[#F8FAFC] sm:hidden">
+              {navItems.find((n) => n.id === activeSection)?.label || 'OrderPilot AI'}
             </div>
 
             <div className="relative flex-1 max-w-md hidden sm:block">
@@ -1282,7 +1818,7 @@ export function AppContent() {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setActiveSection('subscriptions');
+                  setActiveSection('settings');
                   setShowOnboarding(false);
                 }}
               >
@@ -1313,7 +1849,7 @@ export function AppContent() {
                 size="sm"
                 variant="primary"
                 onClick={() => {
-                  setActiveSection('subscriptions');
+                  setActiveSection('settings');
                   setShowOnboarding(false);
                 }}
               >
@@ -1330,19 +1866,35 @@ export function AppContent() {
               onExitLater={() => setShowOnboarding(false)}
               onComplete={async () => {
                 setShowOnboarding(false);
-                if (mode === 'cloud' && firebaseUser) {
-                  try {
-                    await updateBusinessInFirestore(workspace.business.id, {
-                      name: workspace.business.name,
-                      category: workspace.business.category,
-                      description: workspace.business.description,
-                      language: workspace.business.language,
-                      currency: workspace.business.currency,
-                      onboardingCompleted: true,
-                      onboardingStep: 13,
-                    });
-                  } catch {
-                    // Handled via ErrorBoundary or toast
+                if (mode === 'cloud') {
+                  if (supabaseUser && supabaseStore) {
+                    try {
+                      await updateStoreInSupabase(supabaseStore.id, {
+                        name: workspace.business.name,
+                        category: workspace.business.category,
+                        description: workspace.business.description,
+                        language: workspace.business.language,
+                        currency: workspace.business.currency,
+                        onboardingCompleted: true,
+                        onboardingStep: 13,
+                      });
+                    } catch {
+                      // Non-fatal
+                    }
+                  } else if (firebaseUser) {
+                    try {
+                      await updateBusinessInFirestore(workspace.business.id, {
+                        name: workspace.business.name,
+                        category: workspace.business.category,
+                        description: workspace.business.description,
+                        language: workspace.business.language,
+                        currency: workspace.business.currency,
+                        onboardingCompleted: true,
+                        onboardingStep: 13,
+                      });
+                    } catch {
+                      // Handled via ErrorBoundary or toast
+                    }
                   }
                 }
                 showToast(
@@ -1415,16 +1967,6 @@ export function AppContent() {
                   isSuspended={businessSuspended}
                   isExpired={subExpired}
                   onUpdateWorkspace={updateWorkspace}
-                  onStartTour={setActiveTour}
-                  onToast={showToast}
-                />
-              )}
-              {activeSection === 'subscriptions' && (
-                <SubscriptionsPage
-                  workspace={workspace}
-                  language={language}
-                  isCloudAuth={mode === 'cloud'}
-                  onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
                 />
@@ -1515,7 +2057,6 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   theme={theme}
-                  isCloudAuth={mode === 'cloud'}
                   onChangeLanguage={setLanguage}
                   onToggleTheme={() =>
                     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
@@ -1523,6 +2064,7 @@ export function AppContent() {
                   onUpdateWorkspace={updateWorkspace}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
+                  onResetDemo={handleResetDemo}
                   onToast={showToast}
                 />
               )}

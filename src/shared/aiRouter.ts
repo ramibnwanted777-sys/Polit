@@ -274,3 +274,39 @@ export function validateOrderDraftForSave(draft: {
   return { valid: errors.length === 0, errors };
 }
 
+export type ResourceAlertLevel = 'ok' | 'warning_70' | 'high_85' | 'critical_95';
+
+export interface ResourceUsageEvaluation {
+  used: number;
+  limit: number;
+  unlimited: boolean;
+  percent: number;
+  level: ResourceAlertLevel;
+}
+
+/**
+ * Computes resource usage ratio and classifies alerts at 70%, 85%, and 95% thresholds.
+ */
+export function evaluateResourceUsageThreshold(used: number, limit: number): ResourceUsageEvaluation {
+  if (limit < 0 || !Number.isFinite(limit)) {
+    return { used: Math.max(0, used), limit, unlimited: true, percent: 0, level: 'ok' };
+  }
+  if (limit === 0) {
+    return {
+      used: Math.max(0, used),
+      limit: 0,
+      unlimited: false,
+      percent: used > 0 ? 100 : 0,
+      level: used > 0 ? 'critical_95' : 'ok',
+    };
+  }
+  const safeUsed = Math.max(0, used);
+  const percent = Math.min(100, Math.round((safeUsed / limit) * 100));
+  let level: ResourceAlertLevel = 'ok';
+  if (percent >= 95) level = 'critical_95';
+  else if (percent >= 85) level = 'high_85';
+  else if (percent >= 70) level = 'warning_70';
+
+  return { used: safeUsed, limit, unlimited: false, percent, level };
+}
+

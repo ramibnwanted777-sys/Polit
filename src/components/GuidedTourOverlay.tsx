@@ -147,29 +147,14 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
     {
       targetSection: 'integrations',
       title: {
-        ar: 'ربط القنوات وإعدادات Meta',
-        fr: 'Canaux et API officielles Meta',
-        en: 'Official Meta API & Store Channels',
+        ar: 'ربط قنوات Meta الرسمية',
+        fr: 'API officielles Meta',
+        en: 'Official Meta Integrations',
       },
       body: {
-        ar: 'أضف مفاتيح تطبيق Meta لمتجرك، واربط صفحة فيسبوك، وتابع فحص Webhook والرد التلقائي مباشرة.',
-        fr: 'Configurez vos identifiants Meta par boutique, connectez votre Page et suivez le diagnostic webhook en direct.',
-        en: 'Configure your store Meta API credentials, connect your Facebook Page, and monitor live webhook & AI reply diagnostics.',
-      },
-    },
-  ],
-  subscriptions: [
-    {
-      targetSection: 'subscriptions',
-      title: {
-        ar: 'إدارة الباقات والاشتراكات',
-        fr: 'Gestion des abonnements',
-        en: 'Subscriptions & Plan Quotas',
-      },
-      body: {
-        ar: 'تعرّف على الباقات والأسعار المحددة من الإدارة الرئيسية، وقدّم طلب الترقية أو التجديد بسهولة.',
-        fr: 'Consultez les formules et tarifs définis par l’administrateur et soumettez votre demande de renouvellement.',
-        en: 'Browse admin-configured plans and quotas, check expiry status, and submit renewal proofs.',
+        ar: 'اربط إنستغرام وواتساب ومسنجر باستخدام Tokens رسمية واختبر الاتصال قبل التفعيل.',
+        fr: 'Connectez vos canaux via jetons officiels et testez la connexion avant activation.',
+        en: 'Connect official Meta tokens and verify connection health before activating.',
       },
     },
   ],

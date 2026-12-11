@@ -61,20 +61,15 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   const [formEndpoint, setFormEndpoint] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const getIdTokenRef = React.useRef(getIdToken);
-  useEffect(() => {
-    getIdTokenRef.current = getIdToken;
-  }, [getIdToken]);
-
   const authFetch = useCallback(
     async (url: string, init?: RequestInit) => {
-      const token = await getIdTokenRef.current();
+      const token = await getIdToken();
       const headers = new Headers(init?.headers || {});
       headers.set('Content-Type', 'application/json');
       if (token) headers.set('Authorization', `Bearer ${token}`);
       return fetch(url, { ...init, headers });
     },
-    []
+    [getIdToken]
   );
 
   const loadData = useCallback(async () => {

@@ -56,8 +56,8 @@ const CONNECTIONS_FILE = path.resolve(VAULT_DIR, 'channel-connections.json');
 const WEBHOOK_EVENTS_FILE = path.resolve(VAULT_DIR, 'webhook-events.json');
 const MAX_STORED_EVENTS = 5000;
 
-function getMetaGraphVersion(businessId?: string): string {
-  return getEffectiveMetaCredentials(businessId).graphApiVersion || 'v21.0';
+function getMetaGraphVersion(): string {
+  return getEffectiveMetaCredentials().graphApiVersion || 'v21.0';
 }
 
 const channelConnections = new Map<string, StoredChannelConnection>();
@@ -125,77 +125,9 @@ export function resetChannelStoresForTest(): void {
   processedWebhookIds.clear();
 }
 
-export function normalizeMetaAccessToken(rawToken: string): string {
-  let clean = String(rawToken || '')
-    .trim()
-    .replace(/^["'`]+|["'`]+$/g, '')
-    .trim();
-  // Strip repeated "Bearer " prefixes if pasted from HTTP headers / Postman
-  while (/^bearer\s+/i.test(clean)) {
-    clean = clean
-      .replace(/^bearer\s+/i, '')
-      .trim()
-      .replace(/^["'`]+|["'`]+$/g, '')
-      .trim();
-  }
-  // Strip any stray internal whitespace/newlines
-  return clean.replace(/\s+/g, '');
-}
-
-export function validateManualMetaTokenFormat(
-  rawToken: string,
-  channel: ChannelType
-): { ok: true; token: string } | { ok: false; error: string; errorAr: string } {
-  const token = normalizeMetaAccessToken(rawToken);
-  if (!token) {
-    return {
-      ok: false,
-      error: 'Meta Access Token is required.',
-      errorAr: 'يرجى إدخال رمز الوصول الرسمي (Meta Access Token).',
-    };
-  }
-  if (/^https?:\/\//i.test(token) || token.includes('facebook.com/') || token.includes('instagram.com/')) {
-    return {
-      ok: false,
-      error:
-        'You entered a URL instead of a Meta Access Token. Paste the token generated from Meta Developers (usually starts with EAA... or IG...).',
-      errorAr:
-        'تم إدخال رابط صفحة بدلاً من رمز الوصول (Access Token). يرجى لصق الرمز الرسمي المستخرج من Meta Developers (غالباً يبدأ بـ EAA... أو IG...).',
-    };
-  }
-  if (/^\d+$/.test(token)) {
-    return {
-      ok: false,
-      error:
-        'You entered a numeric ID in the Access Token field. Enter the Page/Phone ID in the first field and the Meta Access Token in the token field.',
-      errorAr:
-        'تم إدخال رقم معرف (ID) داخل حقل رمز الوصول. ضع المعرف في الحقل الأول وأدخل رمز الوصول (Access Token) في حقل الرمز.',
-    };
-  }
-  if (/^[a-f0-9]{32}$/i.test(token)) {
-    return {
-      ok: false,
-      error:
-        'That looks like a 32-character Meta App Secret, not an Access Token. Generate a System User or Page Access Token in Meta Developers.',
-      errorAr:
-        'القيمة المُدخلة تبدو كـ App Secret (32 خانة) وليست رمز وصول (Access Token). يرجى إنشاء رمز وصول رسمي من Meta Developers.',
-    };
-  }
-  if (token.length < 20) {
-    return {
-      ok: false,
-      error: `The provided ${channel} Access Token is too short or incomplete. Copy the full token from Meta Developers without truncation.`,
-      errorAr:
-        'رمز الوصول المدخل قصير جداً أو غير مكتمل. يرجى نسخ رمز الوصول كاملاً من Meta Developers.',
-    };
-  }
-  return { ok: true, token };
-}
-
 export function classifyMetaApiError(
   status: number,
-  rawBody: unknown,
-  channel: ChannelType = 'messenger'
+  rawBody: unknown
 ): { tokenStatus: ChannelTokenStatus; message: string } {
   const errObj =
     rawBody && typeof rawBody === 'object' && 'error' in rawBody
@@ -205,38 +137,17 @@ export function classifyMetaApiError(
   const code = Number(errObj?.code || 0);
   const subcode = Number(errObj?.error_subcode || 0);
   const metaMsg = errObj?.message ? String(errObj.message) : '';
-  const reconnectTarget =
-    channel === 'messenger'
-      ? 'your Facebook Page'
-      : channel === 'instagram'
-      ? 'your Instagram account with a valid Meta Access Token'
-      : 'your WhatsApp Cloud API token';
 
   // Code 190 = OAuthException (expired, revoked, or invalid access token)
   if (code === 190 || status === 401) {
-    if (subcode === 463 || subcode === 467) {
-      return {
-        tokenStatus: 'expired',
-        message:
-          channel === 'messenger'
-            ? 'Facebook Page access token expired or was invalidated. Please reconnect your Facebook Page.'
-            : `Meta access token expired or was invalidated. Please reconnect ${reconnectTarget}.`,
-      };
-    }
-    if (/cannot parse access token/i.test(metaMsg)) {
-      return {
-        tokenStatus: 'expired',
-        message:
-          channel === 'messenger'
-            ? `Facebook token error: ${metaMsg}. Please reconnect your Facebook Page.`
-            : `Meta token error: ${metaMsg}. Verify that you pasted a complete Meta Access Token (not an App Secret or URL) and reconnect ${reconnectTarget}.`,
-      };
-    }
     return {
       tokenStatus: 'expired',
-      message: metaMsg
-        ? `Facebook token error: ${metaMsg}. Please reconnect ${reconnectTarget}.`
-        : `Meta access token is invalid or expired. Please reconnect ${reconnectTarget}.`,
+      message:
+        subcode === 463 || subcode === 467
+          ? 'Facebook Page access token expired or was invalidated. Please reconnect your Facebook Page.'
+          : metaMsg
+          ? `Facebook token error: ${metaMsg}. Please reconnect your Facebook Page.`
+          : 'Facebook Page access token is invalid or expired. Please reconnect your Page.',
     };
   }
 
@@ -285,16 +196,15 @@ export function saveChannelCredentials(
   const existing = channelConnections.get(key);
   const now = new Date().toISOString();
 
-  const cleanToken = normalizeMetaAccessToken(config.accessToken);
   const record: StoredChannelConnection = {
     businessId,
     channel,
     ownerUid: config.ownerUid ?? existing?.ownerUid,
     pageOrPhoneId: config.pageOrPhoneId.trim(),
     accountName: config.accountName?.trim() || existing?.accountName || config.pageOrPhoneId.trim(),
-    encryptedAccessToken: encryptSecret(cleanToken),
+    encryptedAccessToken: encryptSecret(config.accessToken),
     encryptedAppSecret: config.appSecret
-      ? encryptSecret(config.appSecret.trim())
+      ? encryptSecret(config.appSecret)
       : existing?.encryptedAppSecret,
     tokenStatus: config.tokenStatus ?? 'valid',
     aiAutoReplyEnabled: config.aiAutoReplyEnabled ?? existing?.aiAutoReplyEnabled ?? true,
@@ -420,9 +330,9 @@ export function getChannelCredentials(
   const conn = channelConnections.get(`${businessId}:${channel}`);
   if (!conn) return undefined;
   try {
-    const accessToken = normalizeMetaAccessToken(decryptSecret(conn.encryptedAccessToken));
+    const accessToken = decryptSecret(conn.encryptedAccessToken);
     const appSecret = conn.encryptedAppSecret
-      ? decryptSecret(conn.encryptedAppSecret).trim()
+      ? decryptSecret(conn.encryptedAppSecret)
       : undefined;
     return {
       accessToken,
@@ -465,10 +375,9 @@ export function registerWebhookEventId(eventId: string): boolean {
 export async function subscribePageToMessengerWebhooks(params: {
   pageId: string;
   pageAccessToken: string;
-  businessId?: string;
 }): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
   try {
-    const graphVersion = getMetaGraphVersion(params.businessId);
+    const graphVersion = getMetaGraphVersion();
     const url = new URL(
       `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
         params.pageId.trim()
@@ -476,25 +385,16 @@ export async function subscribePageToMessengerWebhooks(params: {
     );
     url.searchParams.set('subscribed_fields', 'messages,messaging_postbacks');
 
-    const cleanToken = normalizeMetaAccessToken(params.pageAccessToken);
-    if (!cleanToken) {
-      return {
-        ok: false,
-        tokenStatus: 'expired',
-        error: 'Facebook Page access token is missing or empty. Please reconnect your Facebook Page.',
-      };
-    }
-
     const res = await fetch(url.toString(), {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${cleanToken}`,
+        Authorization: `Bearer ${params.pageAccessToken.trim()}`,
       },
     });
 
     const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: unknown };
     if (!res.ok || data.success === false) {
-      const classified = classifyMetaApiError(res.status, data, 'messenger');
+      const classified = classifyMetaApiError(res.status, data);
       return {
         ok: false,
         tokenStatus: classified.tokenStatus,
@@ -519,7 +419,7 @@ export async function fetchFacebookSenderProfile(params: {
   const creds = getChannelCredentials(params.businessId, 'messenger');
   if (!creds) return {};
   try {
-    const graphVersion = getMetaGraphVersion(params.businessId);
+    const graphVersion = getMetaGraphVersion();
     const res = await fetch(
       `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
         params.senderPsid
@@ -563,7 +463,7 @@ export async function testOfficialChannelConnection(
   }
 
   try {
-    const graphVersion = getMetaGraphVersion(businessId);
+    const graphVersion = getMetaGraphVersion();
     const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
     const url =
       channel === 'whatsapp'
@@ -572,9 +472,8 @@ export async function testOfficialChannelConnection(
         ? `https://graph.facebook.com/${graphVersion}/${cleanId}?fields=id,name`
         : `https://graph.facebook.com/${graphVersion}/${cleanId}?fields=name,username`;
 
-    const cleanToken = normalizeMetaAccessToken(creds.accessToken);
     const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${cleanToken}` },
+      headers: { Authorization: `Bearer ${creds.accessToken.trim()}` },
     });
     const data = (await res.json().catch(() => ({}))) as {
       name?: string;
@@ -584,7 +483,7 @@ export async function testOfficialChannelConnection(
       error?: unknown;
     };
     if (!res.ok) {
-      const classified = classifyMetaApiError(res.status, data, channel);
+      const classified = classifyMetaApiError(res.status, data);
       updateChannelHealth(businessId, channel, {
         tokenStatus: classified.tokenStatus,
         lastError: classified.message,
@@ -649,7 +548,7 @@ export async function sendOfficialChannelMessage(params: {
   }
 
   try {
-    const graphVersion = getMetaGraphVersion(params.businessId);
+    const graphVersion = getMetaGraphVersion();
     const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
     const endpoint =
       params.channel === 'whatsapp'
@@ -681,7 +580,7 @@ export async function sendOfficialChannelMessage(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${normalizeMetaAccessToken(creds.accessToken)}`,
+        Authorization: `Bearer ${creds.accessToken.trim()}`,
       },
       body: JSON.stringify(body),
     });
@@ -693,7 +592,7 @@ export async function sendOfficialChannelMessage(params: {
     };
 
     if (!res.ok) {
-      const classified = classifyMetaApiError(res.status, data, params.channel);
+      const classified = classifyMetaApiError(res.status, data);
       if (classified.tokenStatus === 'expired' || classified.tokenStatus === 'permission_error') {
         updateChannelHealth(params.businessId, params.channel, {
           tokenStatus: classified.tokenStatus,

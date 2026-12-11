@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildToneInstruction,
+  evaluateResourceUsageThreshold,
   isModelAllowedFree,
   selectPlatformProviderRoute,
   type PlatformProviderCandidate,
 } from '../shared/aiRouter';
+import { getSupabaseAdmin } from './supabaseAdmin';
 import { sanitizeCustomerMessage } from '../shared/security';
 import type {
   ActivationStepLog,
@@ -294,16 +296,39 @@ export function checkBusinessQuota(businessId: string): {
   };
 }
 
-function recordBusinessUsage(businessId: string): void {
+function recordBusinessUsage(businessId: string, tokensUsed = 0): void {
   const counter = getOrCreateQuotaCounter(businessId);
   counter.dailyCount += 1;
   counter.minuteTimestamps.push(Date.now());
+
+  const supabase = getSupabaseAdmin();
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(businessId);
+  if (supabase && isUuid) {
+    const today = new Date().toISOString().slice(0, 10);
+    void (async () => {
+      try {
+        await supabase.from('ai_usage').upsert(
+          {
+            store_id: businessId,
+            date: today,
+            replies_count: counter.dailyCount,
+            tokens_used: tokensUsed,
+            last_used_at: new Date().toISOString(),
+          },
+          { onConflict: 'store_id,date' }
+        );
+      } catch {
+        // Non-fatal usage logging
+      }
+    })();
+  }
 }
 
 export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSummary {
   const quota = checkBusinessQuota(businessId);
   const candidates = platformProviders.map(toCandidate);
   const route = selectPlatformProviderRoute(candidates);
+  const threshold = evaluateResourceUsageThreshold(quota.dailyUsed, quota.dailyLimit);
 
   let serviceStatus: PlatformAiServiceStatus = 'available';
   let interruptionReason: string | undefined;
@@ -334,6 +359,8 @@ export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSu
     businessPerMinuteLimit: quota.minuteLimit,
     activeProvidersCount: route.eligible.length,
     lastHealthCheckAt: lastGlobalHealthCheckAt,
+    quotaPercent: threshold.percent,
+    quotaAlertLevel: threshold.level,
   };
 }
 
@@ -714,7 +741,7 @@ export async function runPlatformAiChat(params: {
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
       persistPlatformProviders();
-      recordBusinessUsage(params.businessId);
+      recordBusinessUsage(params.businessId, result.totalTokens || 0);
 
       return {
         ok: true,
@@ -777,7 +804,7 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail:
         language === 'ar'
-          ? 'لا يوجد مزود ذكاء اصطناعي مُعد حالياً من طرف إدارة المنصة.'
+          ? 'لا يوجد مزود ذكاء اصطناعي مجاني مُعد حالياً من طرف إدارة المنصة.'
           : 'No platform AI provider is currently configured by the administrator.',
     });
     return {
@@ -806,8 +833,8 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail:
         language === 'ar'
-          ? 'جميع النماذج وصلت للحد المؤقت أو متوقفة حالياً.'
-          : 'No compatible model is currently within rate limits.',
+          ? 'جميع النماذج المجانية وصلت للحد المؤقت أو متوقفة حالياً.'
+          : 'No compatible free model is currently within rate limits.',
     });
     return {
       ok: false,
@@ -823,8 +850,8 @@ export async function runPlatformActivationFlow(params: {
     status: 'passed',
     detail:
       language === 'ar'
-        ? 'تم التحقق من توفر نماذج الذكاء الاصطناعي النشطة.'
-        : 'Verified eligible model availability.',
+        ? 'تم التحقق من توفر نماذج مجانية متوافقة بدون رسوم إضافية.'
+        : 'Verified eligible free-tier model availability.',
   });
 
   // 3. Verify backend credentials
@@ -912,8 +939,8 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail: isQuotaOrRate
         ? language === 'ar'
-          ? 'وصلت الخدمة حالياً إلى حد الاستخدام المؤقت. تم إيقاف الردود التلقائية بأمان مع إمكانية الرد يدوياً أو المحاولة لاحقاً.'
-          : 'The platform AI allowance is temporarily busy. Automatic replies remain safely paused while manual replies stay available.'
+          ? 'وصلت الخدمة المجانية حالياً إلى حد الاستخدام المؤقت. تم إيقاف الردود التلقائية بأمان مع إمكانية الرد يدوياً أو المحاولة لاحقاً.'
+          : 'The shared free AI allowance is temporarily busy. Automatic replies remain safely paused while manual replies stay available.'
         : language === 'ar'
         ? 'تعذر التحقق من الاتصال الحي بخدمة الذكاء حالياً. يرجى المحاولة بعد قليل.'
         : 'Could not reach a live platform AI provider right now. Please try again shortly.',

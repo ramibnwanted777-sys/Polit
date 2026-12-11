@@ -18,7 +18,6 @@ import {
   registerWebhookEventId,
   sendOfficialChannelMessage,
 } from './channelAdapters';
-import { recordMetaAiReplyResult, recordMetaWebhookEvent } from './metaConfigManager';
 import { buildGroundedSystemInstruction, runPlatformAiChat } from './platformAiManager';
 import { enforceBusinessSubscription } from './superAdminSystem';
 
@@ -116,42 +115,6 @@ export function upsertStoreContext(ctx: SyncedStoreContext): void {
   storeContexts.set(ctx.businessId, {
     ...ctx,
     updatedAt: new Date().toISOString(),
-  });
-  persistStoreContexts();
-}
-
-export function updateStoreAiAutoReply(businessId: string, enabled: boolean): void {
-  const existing = storeContexts.get(businessId);
-  if (!existing) return;
-  const now = new Date().toISOString();
-  const nextSettings: AiSettings = existing.aiSettings
-    ? {
-        ...existing.aiSettings,
-        enabled: enabled ? true : existing.aiSettings.enabled,
-        autoReply: enabled,
-        updatedAt: now,
-      }
-    : {
-        businessId,
-        enabled: true,
-        autoReply: enabled,
-        suggestedReplies: true,
-        defaultLanguage: existing.language || 'ar',
-        tone: 'friendly',
-        maxResponseLength: 450,
-        welcomeMessage: '',
-        businessInstructions: '',
-        restrictedSubjects: '',
-        escalationRules: '',
-        dailyMessageLimit: 500,
-        maxTurns: 15,
-        requireHumanApproval: true,
-        updatedAt: now,
-      };
-  storeContexts.set(businessId, {
-    ...existing,
-    aiSettings: nextSettings,
-    updatedAt: now,
   });
   persistStoreContexts();
 }
@@ -505,48 +468,25 @@ export async function processMetaMessengerWebhookPayload(
       );
       persistMessengerInboxes();
       summary.processedMessages += 1;
-      recordMetaWebhookEvent({
-        businessId,
-        pageId,
-        senderId: senderPsid,
-        preview: rawText,
-        signatureValid: true,
-      });
 
-      // Determine if OrderPilot AI auto-reply should run for this incoming customer message.
-      // When Messenger channel AI auto-reply is ON and master AI is not disabled, do not block
-      // on a stale initial aiSettings.autoReply === false value.
+      // Determine if OrderPilot AI auto-reply should run for this incoming customer message
       const latestConn = getChannelConnectionRecord(businessId, 'messenger');
       const storeCtx = getStoreContext(businessId);
-      const channelAiEnabled = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
-      const storeMasterAiEnabled = !storeCtx?.aiSettings || storeCtx.aiSettings.enabled !== false;
+      const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
+      const aiSettingsEnabled =
+        !storeCtx?.aiSettings ||
+        (storeCtx.aiSettings.enabled !== false && storeCtx.aiSettings.autoReply !== false);
 
-      if (!channelAiEnabled || conv.aiPaused || !storeMasterAiEnabled) {
-        const skipReason = conv.aiPaused
-          ? 'AI auto-reply is paused for this specific conversation.'
-          : !channelAiEnabled
-          ? 'Messenger channel AI auto-reply toggle is OFF.'
-          : 'Master AI Employee toggle is OFF.';
+      if (!aiEnabledGlobal || conv.aiPaused || !aiSettingsEnabled) {
         summary.aiRepliesSkipped += 1;
-        recordMetaAiReplyResult({
-          businessId,
-          ok: false,
-          error: skipReason,
-        });
         continue;
       }
 
       const subscriptionCheck = enforceBusinessSubscription(businessId, 'ai_reply');
       if (!subscriptionCheck.allowed) {
-        const subErr = subscriptionCheck.errorMessage || 'Subscription quota or status prevented AI reply.';
-        conv.lastError = subErr;
+        conv.lastError = subscriptionCheck.errorMessage;
         persistMessengerInboxes();
         summary.aiRepliesSkipped += 1;
-        recordMetaAiReplyResult({
-          businessId,
-          ok: false,
-          error: subErr,
-        });
         continue;
       }
 
@@ -567,16 +507,10 @@ export async function processMetaMessengerWebhookPayload(
       });
 
       if (!aiResult.ok || !aiResult.text) {
-        const aiErr = aiResult.error || 'AI service unavailable for auto-reply.';
-        conv.lastError = aiErr;
+        conv.lastError = aiResult.error || 'AI service unavailable for auto-reply.';
         persistMessengerInboxes();
         summary.aiRepliesSkipped += 1;
         if (aiResult.error) summary.errors.push(aiResult.error);
-        recordMetaAiReplyResult({
-          businessId,
-          ok: false,
-          error: aiErr,
-        });
         continue;
       }
 
@@ -593,14 +527,8 @@ export async function processMetaMessengerWebhookPayload(
 
       if (sendOutcome.ok) {
         summary.aiRepliesSent += 1;
-        recordMetaAiReplyResult({ businessId, ok: true });
-      } else {
-        if (sendOutcome.error) summary.errors.push(sendOutcome.error);
-        recordMetaAiReplyResult({
-          businessId,
-          ok: false,
-          error: sendOutcome.error || 'Failed to send reply via Meta Graph API.',
-        });
+      } else if (sendOutcome.error) {
+        summary.errors.push(sendOutcome.error);
       }
     }
   }
