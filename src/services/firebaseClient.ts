@@ -43,6 +43,8 @@ import type {
   Conversation,
   Currency,
   Customer,
+  EditableLayerDesign,
+  GeminiChatSession,
   Language,
   Message,
   PaymentRequest,
@@ -2058,4 +2060,27 @@ export async function syncMessengerStateToFirestore(
     }
   }
 }
+
+export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return {};
+  const token = await currentUser.getIdToken().catch(() => '');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function loadEditableDesignsFromFirestore(_userId?: string): Promise<EditableLayerDesign[]> {
+  return [];
+}
+
+export async function saveEditableDesignToFirestore(_record: EditableLayerDesign): Promise<void> {}
+
+export async function deleteEditableDesignFromFirestore(_userIdOrId: string, _id?: string): Promise<void> {}
+
+export async function loadGeminiChatsFromFirestore(_userId?: string): Promise<GeminiChatSession[]> {
+  return [];
+}
+
+export async function saveGeminiChatToFirestore(_session: GeminiChatSession): Promise<void> {}
+
+export async function deleteGeminiChatFromFirestore(_userIdOrId: string, _id?: string): Promise<void> {}
 

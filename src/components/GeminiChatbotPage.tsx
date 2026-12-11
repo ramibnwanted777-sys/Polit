@@ -202,7 +202,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    const priorHistory = activeSession.messages.map((m) => ({
+    const priorHistory = activeSession.messages.map((m: any) => ({
       role: m.role,
       text: m.text,
     }));
@@ -469,7 +469,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
                 </div>
               </div>
             ) : (
-              activeSession.messages.map((msg) => (
+              activeSession.messages.map((msg: any) => (
                 <div
                   key={msg.id}
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}

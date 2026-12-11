@@ -248,6 +248,51 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
+  subscriptions: [
+    {
+      targetSection: 'subscriptions',
+      title: {
+        ar: 'الاشتراكات والفوترة',
+        fr: 'Abonnements & facturation',
+        en: 'Subscriptions & Billing',
+      },
+      body: {
+        ar: 'إدارة باقة المتجر الحالي ورفع إيصالات الدفع لمراجعة الإدارة وتفعيل التجديد.',
+        fr: 'Gérez votre abonnement et téléchargez vos reçus de paiement.',
+        en: 'Manage your active subscription plan and submit payment proofs for review.',
+      },
+    },
+  ],
+  editable_layers: [
+    {
+      targetSection: 'editable_layers',
+      title: {
+        ar: 'محرر طبقات SVG للتصميم',
+        fr: 'Éditeur de calques SVG',
+        en: 'SVG Layer Studio',
+      },
+      body: {
+        ar: 'تخصيص وتعديل طبقات الأشكال والنصوص وتصدير ملفات SVG جاهزة لمتجرك.',
+        fr: 'Personnalisez les calques de design SVG et exportez vos visuels.',
+        en: 'Customize SVG layers, text, colors, and export designs for your store.',
+      },
+    },
+  ],
+  gemini_chat: [
+    {
+      targetSection: 'gemini_chat',
+      title: {
+        ar: 'مساعد Gemini الذكي',
+        fr: 'Assistant Gemini IA',
+        en: 'Gemini Chat Studio',
+      },
+      body: {
+        ar: 'محادثات ذكية متقدمة مع نماذج Gemini لمساعدة مالك المتجر في كتابة الأوصاف والاستراتيجيات.',
+        fr: 'Discussions avancées avec l’IA pour optimiser votre boutique.',
+        en: 'Advanced interactive sessions with Gemini models for business copywriting and strategy.',
+      },
+    },
+  ],
   super_admin: [
     {
       targetSection: 'super_admin',

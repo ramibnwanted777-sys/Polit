@@ -18,6 +18,9 @@ export interface TranslationBundle {
     integrations: string;
     ai_providers: string;
     admin_ai_control: string;
+    subscriptions: string;
+    editable_layers: string;
+    gemini_chat: string;
     academy: string;
     notifications: string;
     settings: string;
@@ -104,6 +107,9 @@ const AR: TranslationBundle = {
     integrations: 'ربط القنوات',
     ai_providers: 'مزود ذكاء مخصص',
     admin_ai_control: 'إدارة مزودي الذكاء (Admin)',
+    subscriptions: 'الاشتراكات والفوترة',
+    editable_layers: 'محرر طبقات التصميم',
+    gemini_chat: 'مساعد Gemini الذكي',
     academy: 'الأكاديمية التفاعلية',
     notifications: 'الإشعارات',
     settings: 'الإعدادات',
@@ -214,6 +220,9 @@ const FR: TranslationBundle = {
     integrations: 'Intégrations',
     ai_providers: 'Fournisseur IA personnalisé',
     admin_ai_control: 'Centre contrôle IA (Admin)',
+    subscriptions: 'Abonnements',
+    editable_layers: 'Éditeur de calques SVG',
+    gemini_chat: 'Assistant Gemini IA',
     academy: 'Académie',
     notifications: 'Notifications',
     settings: 'Paramètres',
@@ -324,6 +333,9 @@ const EN: TranslationBundle = {
     integrations: 'Integrations',
     ai_providers: 'Custom AI Provider',
     admin_ai_control: 'AI Control Center (Admin)',
+    subscriptions: 'Subscriptions',
+    editable_layers: 'SVG Layer Studio',
+    gemini_chat: 'Gemini Chat Studio',
     academy: 'Academy',
     notifications: 'Notifications',
     settings: 'Settings',

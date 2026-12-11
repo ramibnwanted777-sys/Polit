@@ -27,6 +27,7 @@ export type AiTone =
   | 'sales_oriented';
 
 export type AiProviderId = 'openrouter' | 'gemini' | 'groq' | 'ollama';
+export type GeminiChatModelId = string;
 export type ProviderRole = 'primary' | 'backup' | 'disabled';
 export type ProviderStatus =
   | 'connected'
@@ -56,11 +57,44 @@ export type NavSectionId =
   | 'integrations'
   | 'ai_providers'
   | 'admin_ai_control'
+  | 'subscriptions'
+  | 'editable_layers'
+  | 'gemini_chat'
   | 'academy'
   | 'notifications'
   | 'settings'
   | 'setup_assistant'
   | 'super_admin';
+
+export interface EditableLayerDesign {
+  id: string;
+  userId: string;
+  title: string;
+  svgContent: string;
+  aspectRatio: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GeminiChatMessage {
+  id: string;
+  role: 'user' | 'model' | 'system';
+  text: string;
+  model?: string;
+  createdAt: string;
+}
+
+export interface GeminiChatSession {
+  id: string;
+  userId: string;
+  title: string;
+  model: string;
+  roleId: string;
+  systemInstruction: string;
+  messages: GeminiChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface Business {
   id: string;
