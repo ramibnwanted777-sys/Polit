@@ -249,3 +249,15 @@ export const EmptyState: React.FC<{
     {action}
   </div>
 );
+
+export const ResponsiveTableContainer: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+}> = ({ children, className = '' }) => (
+  <div className={`w-full overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] shadow-xs ${className}`}>
+    <div className="min-w-[640px] inline-block align-middle w-full">
+      {children}
+    </div>
+  </div>
+);
+
