@@ -52,57 +52,45 @@ function extractMetaErrorDetails(rawBody: unknown): {
   };
 }
 
-export function listMessengerStoreSummaries(): MetaMessengerConnectedStoreSummary[] {
-  const statuses = listSanitizedChannelStatuses('messenger');
-  return statuses.map((s) => {
-    const biz = getRegisteredBusiness(s.businessId);
-    return {
-      businessId: s.businessId,
-      businessName: biz?.name || s.accountName || s.businessId,
-      ownerEmail: biz?.ownerEmail,
-      connected: s.connected,
-      status: s.status,
-      pageId: s.pageOrPhoneId,
-      pageName: s.accountName,
-      tokenStatus: s.tokenStatus,
-      webhookVerified: s.webhookVerified,
-      lastCheckedAt: s.lastCheckedAt,
-      lastError: s.lastError,
-    };
-  });
+export async function listMessengerStoreSummaries(): Promise<MetaMessengerConnectedStoreSummary[]> {
+  const statuses = await listSanitizedChannelStatuses('messenger');
+  return Promise.all(
+    statuses.map(async (s) => {
+      const biz = await getRegisteredBusiness(s.businessId);
+      return {
+        businessId: s.businessId,
+        businessName: biz?.name || s.accountName || s.businessId,
+        ownerEmail: biz?.ownerEmail,
+        connected: s.connected,
+        status: s.status,
+        pageId: s.pageOrPhoneId,
+        pageName: s.accountName,
+        tokenStatus: s.tokenStatus,
+        webhookVerified: s.webhookVerified,
+        lastCheckedAt: s.lastCheckedAt,
+        lastError: s.lastError,
+      };
+    })
+  );
 }
 
-/**
- * Runs complete, separate A–F Facebook Messenger diagnostics:
- * A. Meta App authentication
- * B. Facebook Page connection
- * C. Page Access Token validity
- * D. Required Messenger permissions
- * E. Webhook verification
- * F. Messenger message sending capability
- *
- * Never marks Messenger as Connected unless Page connection and required permissions are verified.
- */
 export async function runMessengerDiagnostics(params: {
   businessId?: string;
   timeoutMs?: number;
 }): Promise<MessengerDiagnosticsReport> {
   const testedAt = new Date().toISOString();
   const timeoutMs = params.timeoutMs ?? 10000;
-  const effective = getEffectiveMetaCredentials();
+  const effective = await getEffectiveMetaCredentials();
   const graphVersion = effective.graphApiVersion || 'v21.0';
 
   const targetBusinessId = params.businessId?.trim() || undefined;
-  const bizRecord = targetBusinessId ? getRegisteredBusiness(targetBusinessId) : undefined;
-  const storedCreds = targetBusinessId
-    ? getChannelCredentials(targetBusinessId, 'messenger')
-    : undefined;
-  const storedStatus = targetBusinessId
-    ? getSanitizedChannelStatus(targetBusinessId, 'messenger')
-    : undefined;
+  const [bizRecord, storedCreds, storedStatus, appVerify] = await Promise.all([
+    targetBusinessId ? getRegisteredBusiness(targetBusinessId) : Promise.resolve(undefined),
+    targetBusinessId ? getChannelCredentials(targetBusinessId, 'messenger') : Promise.resolve(undefined),
+    targetBusinessId ? getSanitizedChannelStatus(targetBusinessId, 'messenger') : Promise.resolve(undefined),
+    verifyMetaAppCredentials({ timeoutMs }),
+  ]);
 
-  // A. Meta App Authentication
-  const appVerify = await verifyMetaAppCredentials({ timeoutMs });
   const metaAppAuth: MessengerDiagnosticCheck = {
     key: 'metaAppAuth',
     code: 'A',
@@ -124,7 +112,6 @@ export async function runMessengerDiagnostics(params: {
   let networkErrorOccurred = appVerify.diagnostics.overallStatus === 'Network Error';
   let serviceErrorOccurred = appVerify.diagnostics.overallStatus === 'Meta Service Error';
 
-  // B. Facebook Page Connection
   let pageConnection: MessengerDiagnosticCheck;
   let pageTasks: string[] = [];
   let verifiedPageName = storedStatus?.accountName || '';
@@ -168,7 +155,7 @@ export async function runMessengerDiagnostics(params: {
         capturedCategory = capturedCategory ?? platformClassified.errorCategory;
         if (platformClassified.overallStatus === 'Meta Service Error') serviceErrorOccurred = true;
 
-        updateChannelHealth(targetBusinessId, 'messenger', {
+        await updateChannelHealth(targetBusinessId, 'messenger', {
           tokenStatus: classified.tokenStatus,
           lastError: classified.message,
         });
@@ -215,7 +202,6 @@ export async function runMessengerDiagnostics(params: {
     }
   }
 
-  // C. Page Access Token Validity + extract granted scopes via /debug_token or /me/permissions
   let pageAccessToken: MessengerDiagnosticCheck;
   let tokenValid = false;
   let tokenScopes: string[] | null = null;
@@ -276,7 +262,7 @@ export async function runMessengerDiagnostics(params: {
         if (!info.is_valid) {
           capturedCode = capturedCode ?? info.error?.code ?? 190;
           capturedSubcode = capturedSubcode ?? info.error?.subcode;
-          updateChannelHealth(targetBusinessId!, 'messenger', {
+          await updateChannelHealth(targetBusinessId!, 'messenger', {
             tokenStatus: 'expired',
             lastError: info.error?.message || 'Facebook Page Access Token is invalid or expired.',
           });
@@ -334,7 +320,6 @@ export async function runMessengerDiagnostics(params: {
       };
     }
   } else if (pageReachable) {
-    // Meta App auth failed, so /debug_token couldn't run; verify token directly via /me
     try {
       const meResp = await fetchWithTimeout(
         `https://graph.facebook.com/${graphVersion}/me?fields=id,name`,
@@ -385,7 +370,6 @@ export async function runMessengerDiagnostics(params: {
     };
   }
 
-  // Fallback to /me/permissions when /debug_token didn't supply scopes
   if (storedCreds?.accessToken && tokenValid && tokenScopes === null) {
     try {
       const permResp = await fetchWithTimeout(
@@ -404,11 +388,10 @@ export async function runMessengerDiagnostics(params: {
         }
       }
     } catch {
-      // Handled honestly below as unverifiable permissions
+      // Handled below
     }
   }
 
-  // D. Required Messenger Permissions
   let messengerPermissions: MessengerDiagnosticCheck;
   let hasSendPermission = false;
 
@@ -458,7 +441,7 @@ export async function runMessengerDiagnostics(params: {
 
     if (missing.length > 0) {
       if (targetBusinessId) {
-        updateChannelHealth(targetBusinessId, 'messenger', {
+        await updateChannelHealth(targetBusinessId, 'messenger', {
           tokenStatus: 'permission_error',
           lastError: `Missing required Meta permissions: ${missing.join(', ')}.`,
         });
@@ -476,7 +459,7 @@ export async function runMessengerDiagnostics(params: {
       };
     } else if (!hasPageMessagingTask) {
       if (targetBusinessId) {
-        updateChannelHealth(targetBusinessId, 'messenger', {
+        await updateChannelHealth(targetBusinessId, 'messenger', {
           tokenStatus: 'permission_error',
           lastError: 'Facebook user lacks MESSAGING or MANAGE task on the selected Page.',
         });
@@ -506,7 +489,6 @@ export async function runMessengerDiagnostics(params: {
     }
   }
 
-  // E. Webhook Verification
   let webhookVerification: MessengerDiagnosticCheck;
   const hasVerifyToken = Boolean(effective.webhookVerifyToken);
   const hasAppSecret = Boolean(effective.appSecret);
@@ -564,7 +546,7 @@ export async function runMessengerDiagnostics(params: {
         const classified = classifyMetaApiError(subResp.status, subBody);
         capturedCode = capturedCode ?? errDetails.code;
         capturedSubcode = capturedSubcode ?? errDetails.subcode;
-        updateChannelHealth(targetBusinessId, 'messenger', {
+        await updateChannelHealth(targetBusinessId, 'messenger', {
           webhookVerified: false,
           lastError: classified.message,
         });
@@ -586,7 +568,7 @@ export async function runMessengerDiagnostics(params: {
           : [];
         const hasMessagesField = fields.includes('messages');
 
-        updateChannelHealth(targetBusinessId, 'messenger', {
+        await updateChannelHealth(targetBusinessId, 'messenger', {
           webhookVerified: hasMessagesField,
           webhookSubscribedFields: fields,
         });
@@ -631,7 +613,6 @@ export async function runMessengerDiagnostics(params: {
     }
   }
 
-  // F. Messenger Message Sending Capability
   let sendingCapability: MessengerDiagnosticCheck;
   if (
     metaAppAuth.status === 'passed' &&
@@ -641,7 +622,7 @@ export async function runMessengerDiagnostics(params: {
     webhookVerification.status === 'passed'
   ) {
     if (targetBusinessId) {
-      updateChannelHealth(targetBusinessId, 'messenger', {
+      await updateChannelHealth(targetBusinessId, 'messenger', {
         tokenStatus: 'valid',
         lastError: undefined,
         webhookVerified: true,

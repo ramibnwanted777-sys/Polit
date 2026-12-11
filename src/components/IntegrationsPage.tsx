@@ -556,22 +556,39 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {workspace.integrations.map((intg) => {
           const isMessenger = intg.channel === 'messenger';
-          const isConnected = intg.status === 'connected';
-          const tokenExpired = intg.tokenStatus === 'expired';
+          const isComingSoon = !isMessenger;
+          const isConnected = isMessenger && intg.status === 'connected';
+          const tokenExpired = isMessenger && intg.tokenStatus === 'expired';
 
           return (
-            <Card key={intg.channel} padding="lg" className="space-y-4 flex flex-col justify-between">
+            <Card
+              key={intg.channel}
+              padding="lg"
+              className={`space-y-4 flex flex-col justify-between ${
+                isComingSoon ? 'opacity-85' : ''
+              }`}
+            >
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                      {isMessenger ? 'Meta OAuth · Messenger API' : 'Meta Official API'}
+                      {isMessenger
+                        ? 'Meta OAuth · Messenger API (V1 Live)'
+                        : language === 'ar'
+                        ? 'قريباً في الإصدار القادم'
+                        : 'Meta Official API · Coming Soon'}
                     </div>
                     <h2 className="text-base font-bold mt-0.5">{t.channels[intg.channel]}</h2>
                   </div>
                   <StatusLabel
                     label={
-                      tokenExpired
+                      isComingSoon
+                        ? language === 'ar'
+                          ? 'قريباً'
+                          : language === 'fr'
+                          ? 'Bientôt'
+                          : 'Coming Soon'
+                        : tokenExpired
                         ? language === 'ar'
                           ? 'الرمز منتهي'
                           : 'Token Expired'
@@ -584,7 +601,9 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         : t.statuses.not_configured
                     }
                     tone={
-                      isConnected && !tokenExpired
+                      isComingSoon
+                        ? 'info'
+                        : isConnected && !tokenExpired
                         ? 'success'
                         : intg.status === 'demo'
                         ? 'warning'
@@ -595,30 +614,38 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   />
                 </div>
 
-                <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
-                  <div>
-                    <strong>
-                      {isMessenger
-                        ? language === 'ar'
-                          ? 'الصفحة المربوطة:'
-                          : 'Connected Page:'
-                        : language === 'ar'
-                        ? 'الحساب:'
-                        : 'Account:'}
-                    </strong>{' '}
-                    <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
-                      {intg.accountName || '—'}
-                    </span>
+                {isComingSoon ? (
+                  <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] p-3 text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                    {intg.channel === 'instagram'
+                      ? language === 'ar'
+                        ? 'تكامل Instagram DM قيد التجهيز وسيُتاح قريباً بعد إكمال قناة Facebook Messenger في الإصدار الأول.'
+                        : language === 'fr'
+                        ? 'L’intégration officielle Instagram DM arrive bientôt après la V1 Messenger.'
+                        : 'Official Instagram DM integration is coming soon while V1 launches live on Facebook Messenger.'
+                      : language === 'ar'
+                      ? 'تكامل WhatsApp Cloud API قيد التجهيز وسيُتاح قريباً بعد إطلاق قناة Facebook Messenger في الإصدار الأول.'
+                      : language === 'fr'
+                      ? 'L’intégration officielle WhatsApp Cloud API arrive bientôt après la V1 Messenger.'
+                      : 'Official WhatsApp Cloud API integration is coming soon while V1 launches live on Facebook Messenger.'}
                   </div>
-
-                  {isMessenger && intg.pageOrPhoneId && (
+                ) : (
+                  <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
                     <div>
-                      <strong>Page ID:</strong>{' '}
-                      <code className="font-mono-num text-[11px]">{intg.pageOrPhoneId}</code>
+                      <strong>
+                        {language === 'ar' ? 'الصفحة المربوطة:' : 'Connected Page:'}
+                      </strong>{' '}
+                      <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
+                        {intg.accountName || '—'}
+                      </span>
                     </div>
-                  )}
 
-                  {isMessenger && (
+                    {intg.pageOrPhoneId && (
+                      <div>
+                        <strong>Page ID:</strong>{' '}
+                        <code className="font-mono-num text-[11px]">{intg.pageOrPhoneId}</code>
+                      </div>
+                    )}
+
                     <div>
                       <strong>{language === 'ar' ? 'Webhook الصفحة:' : 'Page Webhook:'}</strong>{' '}
                       {intg.webhookVerified
@@ -629,28 +656,26 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         ? 'بانتظار الربط / الصلاحيات'
                         : 'Not subscribed'}
                     </div>
-                  )}
 
-                  <div>
-                    <strong>Webhook URL:</strong>{' '}
-                    <div className="flex items-center gap-1 mt-0.5">
-                      <code className="font-mono-num text-[11px] break-all">
-                        {webhookBase}/api/webhooks/{intg.channel}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copyValue(`${webhookBase}/api/webhooks/${intg.channel}`)
-                        }
-                        aria-label="Copy Webhook URL"
-                        className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" />
-                      </button>
+                    <div>
+                      <strong>Webhook URL:</strong>{' '}
+                      <div className="flex items-center gap-1 mt-0.5">
+                        <code className="font-mono-num text-[11px] break-all">
+                          {webhookBase}/api/webhooks/{intg.channel}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyValue(`${webhookBase}/api/webhooks/${intg.channel}`)
+                          }
+                          aria-label="Copy Webhook URL"
+                          className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {isMessenger && (
                     <div>
                       <strong>OAuth Redirect URI:</strong>{' '}
                       <div className="flex items-center gap-1 mt-0.5">
@@ -667,14 +692,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         </button>
                       </div>
                     </div>
-                  )}
 
-                  {intg.lastError && (
-                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
-                      {intg.lastError}
-                    </div>
-                  )}
-                </div>
+                    {intg.lastError && (
+                      <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
+                        {intg.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {isMessenger && (isConnected || intg.status === 'error') && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-3">
@@ -759,42 +784,18 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     )}
                   </>
                 ) : (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Link2 className="w-3.5 h-3.5" />}
-                      onClick={() => setConnectChannel(intg.channel)}
-                    >
-                      {isConnected
-                        ? language === 'ar'
-                          ? 'إعادة الربط'
-                          : 'Reconnect'
-                        : language === 'ar'
-                        ? 'إعداد الربط الرسمي'
-                        : 'Connect Official API'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={busy === intg.channel}
-                      icon={<CheckCircle2 className="w-3.5 h-3.5" />}
-                      onClick={() => void handleTest(intg.channel)}
-                    >
-                      {t.common.testConnection}
-                    </Button>
-                    {intg.status !== 'disconnected' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={busy === `disconnect_${intg.channel}`}
-                        icon={<Unlink className="w-3.5 h-3.5" />}
-                        onClick={() => void handleDisconnect(intg.channel)}
-                      >
-                        {language === 'ar' ? 'فصل' : 'Disconnect'}
-                      </Button>
-                    )}
-                  </>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled
+                    icon={<Link2 className="w-3.5 h-3.5" />}
+                  >
+                    {language === 'ar'
+                      ? 'قريباً · Coming Soon'
+                      : language === 'fr'
+                      ? 'Bientôt disponible'
+                      : 'Coming Soon'}
+                  </Button>
                 )}
               </div>
             </Card>

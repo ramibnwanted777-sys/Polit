@@ -26,6 +26,7 @@ import {
 } from '../shared/autopilot';
 import { validateOrderDraftForSave } from '../shared/aiRouter';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseAuthHeaders, saveOrderToFirestore } from '../services/firebaseClient';
 import { Button, Card, EmptyState, StatusLabel } from './ui/Primitives';
 
 interface InboxPageProps {
@@ -72,7 +73,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const token = getIdToken ? await getIdToken() : null;
-    return token ? { Authorization: `Bearer ${token}` } : {};
+    if (token) return { Authorization: `Bearer ${token}` };
+    return getFirebaseAuthHeaders();
   }, [getIdToken]);
 
   const messengerIntegration = workspace.integrations.find(
@@ -172,9 +174,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
     setGeneratingAi(true);
     try {
+      const headers = await authHeaders();
       const res = await fetch('/api/ai/reply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           businessId: workspace.business.id,
           customerMessage: lastCustomerMsg,
@@ -368,7 +371,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     }));
   };
 
-  const handleCreateDraftOrderFromChat = () => {
+  const handleCreateDraftOrderFromChat = async () => {
     if (!activeConv) return;
     const extracted = extractOrderDraftFromConversation(
       activeConv,
@@ -420,52 +423,57 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         ? 'تم استخراج البيانات من المحادثة — جاهزة لمراجعة وموافقة المالك.'
         : 'Extracted from conversation — ready for owner review & approval.';
 
+    const now = new Date().toISOString();
+    const draftOrder = {
+      id: `ord_${Date.now()}`,
+      businessId: workspace.business.id,
+      orderCode: code,
+      customerId: activeConv.customerId,
+      customerName: activeConv.customerName,
+      phone: extracted.phone,
+      address: extracted.addressHint,
+      wilaya: extracted.matchedArea?.name || '',
+      channel: activeConv.channel,
+      items,
+      subtotal: extracted.subtotal,
+      deliveryFee: fee,
+      total: extracted.total,
+      status: 'ready_for_approval' as const,
+      conversationId: activeConv.id,
+      aiExtracted: true,
+      aiConfidenceNote: missingNote,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveOrderToFirestore(workspace.business.id, draftOrder);
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+            ? 'تعذر حفظ مسودة الطلب في قاعدة البيانات.'
+            : 'Failed to save draft order to database.',
+          'error'
+        );
+        return;
+      }
+    }
+
     onUpdateWorkspace((prev) => ({
       ...prev,
-      orders: [
-        {
-          id: `ord_${Date.now()}`,
-          businessId: prev.business.id,
-          orderCode: code,
-          customerId: activeConv.customerId,
-          customerName: activeConv.customerName,
-          phone: extracted.phone,
-          address: extracted.addressHint,
-          wilaya: extracted.matchedArea?.name || '',
-          channel: activeConv.channel,
-          items: matchedProduct
-            ? [
-                {
-                  productId: matchedProduct.id,
-                  productName: matchedProduct.name,
-                  sku: matchedProduct.sku,
-                  quantity: extracted.quantity,
-                  variant: extracted.variant,
-                  unitPrice,
-                },
-              ]
-            : [],
-          subtotal: extracted.subtotal,
-          deliveryFee: fee,
-          total: extracted.total,
-          status: 'ready_for_approval',
-          conversationId: activeConv.id,
-          aiExtracted: true,
-          aiConfidenceNote: missingNote,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        ...prev.orders,
-      ],
+      orders: [draftOrder, ...prev.orders],
     }));
     onToast(
       extracted.missingFields.length > 0
         ? language === 'ar'
-          ? `تم إنشاء مسودة ${code} مع رصد حقول ناقصة للمتابعة.`
-          : `Draft ${code} created (${extracted.missingFields.length} missing field(s) flagged).`
+          ? `تم إنشاء وحفظ مسودة ${code} مع رصد حقول ناقصة للمتابعة.`
+          : `Draft ${code} saved (${extracted.missingFields.length} missing field(s) flagged).`
         : language === 'ar'
-        ? `تم إنشاء مسودة الطلب ${code} بانتظار موافقتك.`
-        : `Order draft ${code} created and queued for approval.`,
+        ? `تم إنشاء وحفظ مسودة الطلب ${code} بانتظار موافقتك.`
+        : `Order draft ${code} saved and queued for approval.`,
       extracted.missingFields.length > 0 ? 'info' : 'success'
     );
   };

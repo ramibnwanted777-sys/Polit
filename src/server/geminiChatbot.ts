@@ -1,4 +1,3 @@
-import { GoogleGenAI, type Content, type GenerateContentResponse } from '@google/genai';
 import {
   isAllowedFreeChatModel,
   normalizeChatHistory,
@@ -6,38 +5,31 @@ import {
 } from '../shared/geminiChat';
 import { extractSvgBlockFromText } from '../shared/svgLayers';
 import type { GeminiChatModelId } from '../shared/types';
+import { getEnvVar } from './runtimeEnv';
 
-function createServerGeminiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.trim().length < 10) {
+function getServerGeminiApiKey(): string | null {
+  const key = (getEnvVar('GEMINI_API_KEY') || '').trim();
+  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 10) {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey: key.trim(),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  return key;
 }
 
-function classifyGeminiErrorStatus(err: unknown): { status: number; message: string } {
-  const msg = err instanceof Error ? err.message : String(err || 'Gemini API request failed');
-  const lower = msg.toLowerCase();
-  if (lower.includes('403') || lower.includes('permission_denied')) {
-    return { status: 403, message: msg };
+function classifyGeminiHttpStatus(httpStatus: number, message: string): { status: number; message: string } {
+  const lower = message.toLowerCase();
+  if (httpStatus === 403 || lower.includes('permission_denied')) {
+    return { status: 403, message };
   }
-  if (lower.includes('400') || lower.includes('api_key_invalid') || lower.includes('invalid_argument')) {
-    return { status: 400, message: msg };
+  if (httpStatus === 400 || lower.includes('api_key_invalid') || lower.includes('invalid_argument')) {
+    return { status: 400, message };
   }
-  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
-    return { status: 429, message: msg };
+  if (httpStatus === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return { status: 429, message };
   }
-  if (lower.includes('404') || lower.includes('not_found')) {
-    return { status: 404, message: msg };
+  if (httpStatus === 404 || lower.includes('not_found')) {
+    return { status: 404, message };
   }
-  return { status: 503, message: msg };
+  return { status: 503, message };
 }
 
 export async function invokeGeminiChatTurn(params: {
@@ -62,8 +54,8 @@ export async function invokeGeminiChatTurn(params: {
     };
   }
 
-  const ai = createServerGeminiClient();
-  if (!ai) {
+  const apiKey = getServerGeminiApiKey();
+  if (!apiKey) {
     return {
       ok: false,
       status: 503,
@@ -73,26 +65,69 @@ export async function invokeGeminiChatTurn(params: {
   }
 
   const cleanHistory = normalizeChatHistory(params.history);
-  const sdkHistory: Content[] = cleanHistory.map((turn) => ({
-    role: turn.role,
-    parts: [{ text: turn.text }],
-  }));
+  const contents = [
+    ...cleanHistory.map((turn) => ({
+      role: turn.role,
+      parts: [{ text: turn.text }],
+    })),
+    {
+      role: 'user',
+      parts: [{ text: params.message.trim().slice(0, 6000) }],
+    },
+  ];
 
   const systemInstruction = (params.systemInstruction || '').trim().slice(0, 4000);
-  const message = params.message.trim().slice(0, 6000);
 
   try {
-    const chat = ai.chats.create({
-      model: params.model,
-      history: sdkHistory,
-      config: systemInstruction ? { systemInstruction } : undefined,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    let resp: Response;
+    try {
+      resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          params.model
+        )}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+            contents,
+          }),
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
-    const response: GenerateContentResponse = await chat.sendMessage({
-      message,
-    });
+    const body = (await resp.json().catch(() => ({}))) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { totalTokenCount?: number };
+      error?: { message?: string };
+    };
 
-    const replyText = response.text?.trim();
+    if (!resp.ok) {
+      const classified = classifyGeminiHttpStatus(
+        resp.status,
+        body.error?.message || `Gemini API returned HTTP ${resp.status}`
+      );
+      return {
+        ok: false,
+        status: classified.status,
+        model: params.model,
+        error: classified.message,
+      };
+    }
+
+    const replyText = body.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || '')
+      .join('')
+      .trim();
+
     if (!replyText) {
       return {
         ok: false,
@@ -107,15 +142,15 @@ export async function invokeGeminiChatTurn(params: {
       status: 200,
       text: replyText,
       model: params.model,
-      totalTokens: response.usageMetadata?.totalTokenCount,
+      totalTokens: body.usageMetadata?.totalTokenCount,
     };
   } catch (err) {
-    const classified = classifyGeminiErrorStatus(err);
+    const msg = err instanceof Error ? err.message : 'Gemini API request failed';
     return {
       ok: false,
-      status: classified.status,
+      status: 503,
       model: params.model,
-      error: classified.message,
+      error: msg,
     };
   }
 }
@@ -137,8 +172,8 @@ export async function generateLayeredSvgDraftWithGemini(params: {
   model: string;
   error?: string;
 }> {
-  const ai = createServerGeminiClient();
-  if (!ai) {
+  const apiKey = getServerGeminiApiKey();
+  if (!apiKey) {
     return {
       ok: false,
       status: 503,
@@ -160,15 +195,53 @@ Rules:
 5. Do not output markdown explanations — return the <svg>...</svg> markup directly.`;
 
   try {
-    const response: GenerateContentResponse = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Design an editable layered vector graphic for: ${userPrompt}`,
-      config: {
-        systemInstruction,
-      },
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    let resp: Response;
+    try {
+      resp = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [
+              { role: 'user', parts: [{ text: `Design an editable layered vector graphic for: ${userPrompt}` }] },
+            ],
+          }),
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
-    const rawText = response.text ?? '';
+    const body = (await resp.json().catch(() => ({}))) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      error?: { message?: string };
+    };
+
+    if (!resp.ok) {
+      const classified = classifyGeminiHttpStatus(
+        resp.status,
+        body.error?.message || `Gemini API returned HTTP ${resp.status}`
+      );
+      return {
+        ok: false,
+        status: classified.status,
+        model: 'gemini-4-hydrogen',
+        error: classified.message,
+      };
+    }
+
+    const rawText =
+      body.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || '')
+        .join('') || '';
     const svg = extractSvgBlockFromText(rawText);
     if (!svg) {
       return {
@@ -186,12 +259,11 @@ Rules:
       model: 'gemini-4-hydrogen',
     };
   } catch (err) {
-    const classified = classifyGeminiErrorStatus(err);
     return {
       ok: false,
-      status: classified.status,
+      status: 503,
       model: 'gemini-4-hydrogen',
-      error: classified.message,
+      error: err instanceof Error ? err.message : 'Gemini API request failed',
     };
   }
 }

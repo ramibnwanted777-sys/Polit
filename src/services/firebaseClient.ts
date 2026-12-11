@@ -1,10 +1,16 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  updateProfile,
   signOut,
-  onAuthStateChanged,
+  onAuthStateChanged as firebaseOnAuthStateChanged,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import {
@@ -22,34 +28,73 @@ import {
   limit,
   serverTimestamp,
   Timestamp,
+  type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  getFirebaseRuntimeDiagnostics,
+  isFirebaseClientConfigured,
+  resolvedFirebaseConfig,
+} from './firebaseConfig';
 import type {
   AdminAuditLog,
   AdminDashboardStats,
   AdminUserRecord,
+  AiSettings,
+  AutomationRule,
+  BusinessKnowledge,
   BusinessSubscriptionRecord,
   ChannelIntegration,
   ChannelType,
   Conversation,
   Currency,
   Customer,
+  DeliveryArea,
   EditableLayerDesign,
+  FaqEntry,
   GeminiChatMessage,
   GeminiChatModelId,
   GeminiChatSession,
   Language,
   Message,
+  NotificationItem,
+  Order,
+  OrderChannel,
+  OrderItem,
+  OrderStatus,
   PaymentRequest,
   PaymentRequestStatus,
   SubscriptionPlan,
   SubscriptionStatus,
+  TeamMember,
+  UiMode,
   UserAccountSummary,
 } from '../shared/types';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const firebaseConfigured = isFirebaseClientConfigured();
+export { getFirebaseRuntimeDiagnostics };
+
+const app: FirebaseApp | null = firebaseConfigured
+  ? initializeApp({
+      apiKey: resolvedFirebaseConfig.apiKey,
+      authDomain: resolvedFirebaseConfig.authDomain,
+      projectId: resolvedFirebaseConfig.projectId,
+      storageBucket: resolvedFirebaseConfig.storageBucket,
+      messagingSenderId: resolvedFirebaseConfig.messagingSenderId,
+      appId: resolvedFirebaseConfig.appId,
+      ...(resolvedFirebaseConfig.measurementId
+        ? { measurementId: resolvedFirebaseConfig.measurementId }
+        : {}),
+    })
+  : null;
+
+export const db: Firestore = app
+  ? resolvedFirebaseConfig.firestoreDatabaseId &&
+    resolvedFirebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+    : getFirestore(app)
+  : (null as unknown as Firestore);
+
+export const auth: Auth = app ? getAuth(app) : (null as unknown as Auth);
 
 const SUPER_ADMIN_DEFAULT_EMAILS = new Set([
   'ramimc679@gmail.com',
@@ -138,6 +183,7 @@ function normalizeCurrency(val: unknown): Currency {
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (!firebaseConfigured || !db) return false;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -150,18 +196,88 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
+function assertAuthReady(): Auth {
+  if (!firebaseConfigured || !auth) {
+    throw new Error(
+      `auth/configuration-not-found: Missing Firebase Web App credentials (VITE_FIREBASE_API_KEY, VITE_FIREBASE_APP_ID) for project ${resolvedFirebaseConfig.projectId}.`
+    );
+  }
+  return auth;
+}
+
 export async function signInWithGooglePopup(): Promise<User> {
+  const readyAuth = assertAuthReady();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(auth, provider);
+  const result = await signInWithPopup(readyAuth, provider);
   return result.user;
 }
 
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const readyAuth = assertAuthReady();
+  const result = await signInWithEmailAndPassword(readyAuth, email.trim(), password);
+  return result.user;
+}
+
+export async function registerWithEmail(
+  email: string,
+  password: string,
+  fullName: string
+): Promise<User> {
+  const readyAuth = assertAuthReady();
+  const result = await createUserWithEmailAndPassword(readyAuth, email.trim(), password);
+  const cleanName = clampString(fullName.trim() || email.split('@')[0] || 'Store Owner', 120);
+  if (cleanName) {
+    await updateProfile(result.user, { displayName: cleanName }).catch(() => {});
+  }
+  await sendEmailVerification(result.user).catch(() => {});
+  return result.user;
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  const readyAuth = assertAuthReady();
+  await sendPasswordResetEmail(readyAuth, email.trim());
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  const readyAuth = assertAuthReady();
+  if (!readyAuth.currentUser) {
+    throw new Error('auth/no-current-user');
+  }
+  await sendEmailVerification(readyAuth.currentUser);
+}
+
+export async function reloadFirebaseUser(): Promise<User | null> {
+  if (!auth?.currentUser) return null;
+  await auth.currentUser.reload();
+  await auth.currentUser.getIdToken(true);
+  return auth.currentUser;
+}
+
 export async function logoutFirebaseUser(): Promise<void> {
+  if (!auth) return;
   await signOut(auth);
 }
 
-export { onAuthStateChanged };
+export function onAuthStateChanged(
+  authInstance: Auth | null,
+  callback: (user: User | null) => void
+): () => void {
+  if (!authInstance) {
+    queueMicrotask(() => callback(null));
+    return () => {};
+  }
+  return firebaseOnAuthStateChanged(authInstance, callback);
+}
+
+export async function getFirebaseAuthHeaders(
+  explicitToken?: string | null
+): Promise<Record<string, string>> {
+  const token =
+    explicitToken ||
+    (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 export async function ensureUserProfileInFirestore(user: User, preferredLanguage: 'ar' | 'fr' | 'en') {
   const userPath = `users/${user.uid}`;
@@ -328,20 +444,54 @@ export async function updateBusinessInFirestore(
     currency?: string;
     onboardingCompleted?: boolean;
     onboardingStep?: number;
+    workingHours?: string;
+    deliveryAreas?: DeliveryArea[];
+    offersDelivery?: boolean;
+    uiMode?: UiMode;
+    aiActivatedAt?: string;
+    autoPilotConfiguredAt?: string;
+    customAiOverrideEnabled?: boolean;
   }
 ) {
+  if (!db) return;
   const path = `businesses/${businessId}`;
   try {
-    await updateDoc(doc(db, 'businesses', businessId), {
-      ...patch,
-      updatedAt: serverTimestamp(),
-    });
+    const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.name !== undefined) cleanPatch.name = clampString(patch.name, 140) || 'My Store';
+    if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 80);
+    if (patch.description !== undefined) cleanPatch.description = clampString(patch.description, 2000);
+    if (patch.language !== undefined) cleanPatch.language = patch.language;
+    if (patch.currency !== undefined) cleanPatch.currency = normalizeCurrency(patch.currency);
+    if (patch.onboardingCompleted !== undefined) cleanPatch.onboardingCompleted = Boolean(patch.onboardingCompleted);
+    if (patch.onboardingStep !== undefined) {
+      cleanPatch.onboardingStep = Math.min(13, Math.max(1, Number(patch.onboardingStep) || 1));
+    }
+    if (patch.workingHours !== undefined) cleanPatch.workingHours = clampString(patch.workingHours, 400);
+    if (patch.deliveryAreas !== undefined) {
+      cleanPatch.deliveryAreas = patch.deliveryAreas.slice(0, 60).map((a) => ({
+        id: sanitizeId(a.id, 'area'),
+        name: clampString(a.name, 100),
+        fee: Math.max(0, Number(a.fee) || 0),
+        estimatedDays: clampString(a.estimatedDays || '', 40),
+      }));
+    }
+    if (patch.offersDelivery !== undefined) cleanPatch.offersDelivery = Boolean(patch.offersDelivery);
+    if (patch.uiMode !== undefined) cleanPatch.uiMode = patch.uiMode;
+    if (patch.aiActivatedAt !== undefined) cleanPatch.aiActivatedAt = clampString(patch.aiActivatedAt, 64);
+    if (patch.autoPilotConfiguredAt !== undefined) {
+      cleanPatch.autoPilotConfiguredAt = clampString(patch.autoPilotConfiguredAt, 64);
+    }
+    if (patch.customAiOverrideEnabled !== undefined) {
+      cleanPatch.customAiOverrideEnabled = Boolean(patch.customAiOverrideEnabled);
+    }
+    await updateDoc(doc(db, 'businesses', businessId), cleanPatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function loadBusinessProductsFromFirestore(businessId: string) {
+  if (!db) return [];
   const path = `businesses/${businessId}/products`;
   try {
     const q = query(
@@ -356,22 +506,28 @@ export async function loadBusinessProductsFromFirestore(businessId: string) {
   }
 }
 
-export async function saveProductToFirestore(businessId: string, product: {
-  id: string;
-  name: string;
-  description: string;
-  sku: string;
-  category: string;
-  price: number;
-  salePrice?: number;
-  stockQuantity: number;
-  available: boolean;
-  sizes: string[];
-  colors: string[];
-}, isNew: boolean) {
+export async function saveProductToFirestore(
+  businessId: string,
+  product: {
+    id: string;
+    name: string;
+    description: string;
+    sku: string;
+    category: string;
+    price: number;
+    salePrice?: number;
+    stockQuantity: number;
+    available: boolean;
+    sizes: string[];
+    colors: string[];
+    imageUrl?: string;
+  },
+  isNew: boolean
+) {
+  if (!db) return;
   const path = `businesses/${businessId}/products/${product.id}`;
   try {
-    const payload = {
+    const payload: Record<string, unknown> = {
       businessId,
       name: clampString(product.name, 160),
       description: clampString(product.description, 2000),
@@ -383,13 +539,22 @@ export async function saveProductToFirestore(businessId: string, product: {
       available: product.available,
       sizes: product.sizes.slice(0, 20),
       colors: product.colors.slice(0, 20),
+      ...(product.imageUrl && product.imageUrl.length <= 240000
+        ? { imageUrl: product.imageUrl }
+        : {}),
       updatedAt: serverTimestamp(),
       ...(isNew ? { createdAt: serverTimestamp() } : {}),
     };
+    const ref = doc(db, 'businesses', businessId, 'products', product.id);
     if (isNew) {
-      await setDoc(doc(db, 'businesses', businessId, 'products', product.id), payload);
+      await setDoc(ref, payload);
     } else {
-      await updateDoc(doc(db, 'businesses', businessId, 'products', product.id), payload);
+      const existingSnap = await getDoc(ref);
+      if (!existingSnap.exists()) {
+        await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+      } else {
+        await updateDoc(ref, payload);
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
@@ -397,6 +562,7 @@ export async function saveProductToFirestore(businessId: string, product: {
 }
 
 export async function deleteProductFromFirestore(businessId: string, productId: string) {
+  if (!db) return;
   const path = `businesses/${businessId}/products/${productId}`;
   try {
     await deleteDoc(doc(db, 'businesses', businessId, 'products', productId));
@@ -2071,7 +2237,7 @@ export async function deleteEditableDesignFromFirestore(
   userId: string,
   designId: string
 ): Promise<void> {
-  if (!auth.currentUser || auth.currentUser.uid !== userId) return;
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return;
   const cleanId = sanitizeId(designId, 'design');
   const path = `users/${userId}/editableDesigns/${cleanId}`;
   try {
@@ -2080,4 +2246,489 @@ export async function deleteEditableDesignFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ── Full Store Operational Persistence (Orders, Customers, Automations, AI Settings, Knowledge, Team, Notifications) ──
+
+export async function saveOrderToFirestore(businessId: string, order: Order): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const orderId = sanitizeId(order.id, 'ord');
+  const path = `businesses/${businessId}/orders/${orderId}`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'orders', orderId);
+    const snap = await getDoc(ref);
+    const items: OrderItem[] = (order.items || []).slice(0, 50).map((it) => ({
+      productId: clampString(it.productId, 128),
+      productName: clampString(it.productName, 160),
+      sku: clampString(it.sku, 64),
+      ...(it.variant ? { variant: clampString(it.variant, 100) } : {}),
+      quantity: Math.max(1, Number(it.quantity) || 1),
+      unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+    }));
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        businessId,
+        orderCode: clampString(order.orderCode || `OP-${Date.now().toString().slice(-4)}`, 40),
+        ...(order.customerId ? { customerId: sanitizeId(order.customerId, 'cust') } : {}),
+        customerName: clampString(order.customerName || 'Customer', 140),
+        phone: clampString(order.phone || '', 40),
+        address: clampString(order.address || '', 300),
+        wilaya: clampString(order.wilaya || '', 80),
+        channel: (['instagram', 'whatsapp', 'messenger', 'manual'].includes(order.channel)
+          ? order.channel
+          : 'manual') as OrderChannel,
+        items,
+        subtotal: Math.max(0, Number(order.subtotal) || 0),
+        deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
+        total: Math.max(0, Number(order.total) || 0),
+        status: (['new', 'collecting_info', 'ready_for_approval'].includes(order.status)
+          ? order.status
+          : 'ready_for_approval') as OrderStatus,
+        ...(order.conversationId ? { conversationId: clampString(order.conversationId, 128) } : {}),
+        aiExtracted: Boolean(order.aiExtracted),
+        ...(order.aiConfidenceNote ? { aiConfidenceNote: clampString(order.aiConfidenceNote, 600) } : {}),
+        ...(order.deliveryTrackingRef
+          ? { deliveryTrackingRef: clampString(order.deliveryTrackingRef, 120) }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        customerName: clampString(order.customerName || 'Customer', 140),
+        phone: clampString(order.phone || '', 40),
+        address: clampString(order.address || '', 300),
+        wilaya: clampString(order.wilaya || '', 80),
+        items,
+        subtotal: Math.max(0, Number(order.subtotal) || 0),
+        deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
+        total: Math.max(0, Number(order.total) || 0),
+        status: order.status,
+        ...(order.aiConfidenceNote ? { aiConfidenceNote: clampString(order.aiConfidenceNote, 600) } : {}),
+        ...(order.deliveryTrackingRef
+          ? { deliveryTrackingRef: clampString(order.deliveryTrackingRef, 120) }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCustomerToFirestore(
+  businessId: string,
+  customer: Customer
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const custId = sanitizeId(customer.id, 'cust');
+  const path = `businesses/${businessId}/customers/${custId}`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'customers', custId);
+    const snap = await getDoc(ref);
+    const common = {
+      fullName: clampString(customer.fullName || 'Customer', 140),
+      phone: clampString(customer.phone || '', 40),
+      tags: (customer.tags || []).map((t) => clampString(t, 40)).filter(Boolean).slice(0, 15),
+      notes: clampString(customer.notes || '', 2000),
+      totalOrders: Math.max(0, Number(customer.totalOrders) || 0),
+      confirmedSpending: Math.max(0, Number(customer.confirmedSpending) || 0),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        businessId,
+        channel: (['instagram', 'whatsapp', 'messenger', 'manual'].includes(customer.channel)
+          ? customer.channel
+          : 'manual') as OrderChannel,
+        ...common,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, common);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCustomerFromFirestore(
+  businessId: string,
+  customerId: string
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const custId = sanitizeId(customerId, 'cust');
+  const path = `businesses/${businessId}/customers/${custId}`;
+  try {
+    await deleteDoc(doc(db, 'businesses', businessId, 'customers', custId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveAutomationToFirestore(
+  businessId: string,
+  rule: AutomationRule
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const ruleId = sanitizeId(rule.id, 'auto');
+  const path = `businesses/${businessId}/automations/${ruleId}`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'automations', ruleId);
+    const snap = await getDoc(ref);
+    const payload = {
+      name: clampString(rule.name, 120) || 'Automation Rule',
+      trigger: clampString(rule.trigger, 60),
+      conditionChannel: rule.conditionChannel || 'all',
+      conditionDetail: clampString(rule.conditionDetail || 'Always', 300),
+      action: clampString(rule.action, 120),
+      enabled: Boolean(rule.enabled),
+      requiresHumanApproval: Boolean(rule.requiresHumanApproval),
+      executionsCount: Math.max(0, Number(rule.executionsCount) || 0),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        businessId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAutomationFromFirestore(
+  businessId: string,
+  automationId: string
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const ruleId = sanitizeId(automationId, 'auto');
+  const path = `businesses/${businessId}/automations/${ruleId}`;
+  try {
+    await deleteDoc(doc(db, 'businesses', businessId, 'automations', ruleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveAiSettingsToFirestore(
+  businessId: string,
+  settings: AiSettings
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const path = `businesses/${businessId}/aiSettings/default`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'aiSettings', 'default');
+    const snap = await getDoc(ref);
+    const validTones = ['professional', 'friendly', 'sales_expert', 'short_direct', 'formal', 'sales_oriented'];
+    const payload = {
+      enabled: Boolean(settings.enabled),
+      autoReply: Boolean(settings.autoReply),
+      suggestedReplies: Boolean(settings.suggestedReplies),
+      defaultLanguage: settings.defaultLanguage || 'ar',
+      autoDetectCustomerLanguage: settings.autoDetectCustomerLanguage ?? true,
+      tone: validTones.includes(settings.tone) ? settings.tone : 'friendly',
+      maxResponseLength: Math.min(4000, Math.max(50, Number(settings.maxResponseLength) || 400)),
+      welcomeMessage: clampString(settings.welcomeMessage || '', 1000),
+      businessInstructions: clampString(settings.businessInstructions || '', 4000),
+      restrictedSubjects: clampString(settings.restrictedSubjects || '', 2000),
+      escalationRules: clampString(settings.escalationRules || '', 2000),
+      dailyMessageLimit: Math.min(100000, Math.max(1, Number(settings.dailyMessageLimit) || 500)),
+      maxTurns: Math.min(100, Math.max(1, Number(settings.maxTurns) || 12)),
+      requireHumanApproval: Boolean(settings.requireHumanApproval),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, { businessId, ...payload });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveKnowledgeToFirestore(
+  businessId: string,
+  knowledge: BusinessKnowledge
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const path = `businesses/${businessId}/knowledge/default`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'knowledge', 'default');
+    const snap = await getDoc(ref);
+    const faqs: FaqEntry[] = (knowledge.faqs || []).slice(0, 50).map((f) => ({
+      id: sanitizeId(f.id, 'faq'),
+      question: clampString(f.question, 300),
+      answer: clampString(f.answer, 1000),
+    }));
+    const payload = {
+      businessName: clampString(knowledge.businessName || 'My Store', 140),
+      description: clampString(knowledge.description || '', 3000),
+      contactPhone: clampString(knowledge.contactPhone || '', 40),
+      contactEmail: clampString(knowledge.contactEmail || '', 254),
+      workingHours: clampString(knowledge.workingHours || '', 400),
+      deliveryPolicy: clampString(knowledge.deliveryPolicy || '', 1500),
+      returnsPolicy: clampString(knowledge.returnsPolicy || '', 1500),
+      refundPolicy: clampString(knowledge.refundPolicy || '', 1500),
+      customInstructions: clampString(knowledge.customInstructions || '', 2000),
+      supportedLanguages: (knowledge.supportedLanguages || ['ar']).slice(0, 5),
+      faqs,
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, { businessId, ...payload });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveTeamMemberToFirestore(
+  businessId: string,
+  member: TeamMember
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const memberId = sanitizeId(member.userId || member.id, 'member');
+  const path = `businesses/${businessId}/members/${memberId}`;
+  try {
+    const ref = doc(db, 'businesses', businessId, 'members', memberId);
+    const snap = await getDoc(ref);
+    const payload = {
+      displayName: clampString(member.displayName, 120) || 'Team Member',
+      email: clampString(member.email || '', 254),
+      role: member.role,
+      status: member.status,
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        businessId,
+        userId: memberId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTeamMemberFromFirestore(
+  businessId: string,
+  memberId: string
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const cleanId = sanitizeId(memberId, 'member');
+  const path = `businesses/${businessId}/members/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'businesses', businessId, 'members', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function markNotificationReadInFirestore(
+  businessId: string,
+  notificationId: string,
+  read = true
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const cleanId = sanitizeId(notificationId, 'notif');
+  const path = `businesses/${businessId}/notifications/${cleanId}`;
+  try {
+    await updateDoc(doc(db, 'businesses', businessId, 'notifications', cleanId), { read });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function loadBusinessOperationalStateFromFirestore(businessId: string): Promise<{
+  orders: Order[];
+  customers: Customer[];
+  automations: AutomationRule[];
+  aiSettings: AiSettings | null;
+  knowledge: BusinessKnowledge | null;
+  notifications: NotificationItem[];
+  teamMembers: TeamMember[];
+}> {
+  if (!db || !auth?.currentUser || !businessId) {
+    return {
+      orders: [],
+      customers: [],
+      automations: [],
+      aiSettings: null,
+      knowledge: null,
+      notifications: [],
+      teamMembers: [],
+    };
+  }
+
+  const [ordersSnap, customersSnap, automationsSnap, aiSettingsSnap, knowledgeSnap, notifsSnap, membersSnap] =
+    await Promise.all([
+      getDocs(query(collection(db, 'businesses', businessId, 'orders'), where('businessId', '==', businessId), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'businesses', businessId, 'customers'), where('businessId', '==', businessId), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'businesses', businessId, 'automations'), where('businessId', '==', businessId), limit(50))).catch(() => null),
+      getDoc(doc(db, 'businesses', businessId, 'aiSettings', 'default')).catch(() => null),
+      getDoc(doc(db, 'businesses', businessId, 'knowledge', 'default')).catch(() => null),
+      getDocs(query(collection(db, 'businesses', businessId, 'notifications'), where('businessId', '==', businessId), limit(50))).catch(() => null),
+      getDocs(query(collection(db, 'businesses', businessId, 'members'), where('businessId', '==', businessId), limit(30))).catch(() => null),
+    ]);
+
+  const orders: Order[] = (ordersSnap?.docs || [])
+    .map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: String(d.id),
+        businessId,
+        orderCode: String(data.orderCode || d.id),
+        ...(data.customerId ? { customerId: String(data.customerId) } : {}),
+        customerName: String(data.customerName || ''),
+        phone: String(data.phone || ''),
+        address: String(data.address || ''),
+        wilaya: String(data.wilaya || ''),
+        channel: (data.channel as OrderChannel) || 'manual',
+        items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
+        subtotal: Number(data.subtotal ?? 0),
+        deliveryFee: Number(data.deliveryFee ?? 0),
+        total: Number(data.total ?? 0),
+        status: (data.status as OrderStatus) || 'ready_for_approval',
+        ...(data.conversationId ? { conversationId: String(data.conversationId) } : {}),
+        aiExtracted: Boolean(data.aiExtracted),
+        ...(data.aiConfidenceNote ? { aiConfidenceNote: String(data.aiConfidenceNote) } : {}),
+        ...(data.deliveryTrackingRef ? { deliveryTrackingRef: String(data.deliveryTrackingRef) } : {}),
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const customers: Customer[] = (customersSnap?.docs || []).map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    const updatedAt = toIsoString(data.updatedAt);
+    return {
+      id: String(d.id),
+      businessId,
+      fullName: String(data.fullName || 'Customer'),
+      phone: String(data.phone || ''),
+      channel: (data.channel as OrderChannel) || 'manual',
+      tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
+      notes: String(data.notes || ''),
+      totalOrders: Number(data.totalOrders ?? 0),
+      confirmedSpending: Number(data.confirmedSpending ?? 0),
+      lastInteraction: updatedAt,
+      createdAt: toIsoString(data.createdAt),
+      updatedAt,
+    };
+  });
+
+  const automations: AutomationRule[] = (automationsSnap?.docs || []).map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    return {
+      id: String(d.id),
+      businessId,
+      name: String(data.name || ''),
+      trigger: (data.trigger as AutomationRule['trigger']) || 'new_message',
+      conditionChannel: (data.conditionChannel as ChannelType | 'all') || 'all',
+      conditionDetail: String(data.conditionDetail || data.condition || 'Always'),
+      action: (data.action as AutomationRule['action']) || 'create_order_draft',
+      enabled: Boolean(data.enabled),
+      requiresHumanApproval: data.requiresHumanApproval !== false,
+      executionsCount: Number(data.executionsCount ?? 0),
+      createdAt: toIsoString(data.createdAt),
+      updatedAt: toIsoString(data.updatedAt),
+    };
+  });
+
+  let aiSettings: AiSettings | null = null;
+  if (aiSettingsSnap && aiSettingsSnap.exists()) {
+    const d = aiSettingsSnap.data() as Record<string, unknown>;
+    aiSettings = {
+      businessId,
+      enabled: d.enabled !== false,
+      autoReply: d.autoReply !== false,
+      suggestedReplies: d.suggestedReplies !== false,
+      defaultLanguage: (d.defaultLanguage as Language) || 'ar',
+      autoDetectCustomerLanguage: d.autoDetectCustomerLanguage !== false,
+      tone: (d.tone as AiSettings['tone']) || 'friendly',
+      maxResponseLength: Number(d.maxResponseLength ?? 400),
+      welcomeMessage: String(d.welcomeMessage || ''),
+      businessInstructions: String(d.businessInstructions || ''),
+      restrictedSubjects: String(d.restrictedSubjects || ''),
+      escalationRules: String(d.escalationRules || ''),
+      dailyMessageLimit: Number(d.dailyMessageLimit ?? 500),
+      maxTurns: Number(d.maxTurns ?? 12),
+      requireHumanApproval: d.requireHumanApproval !== false,
+      updatedAt: toIsoString(d.updatedAt),
+    };
+  }
+
+  let knowledge: BusinessKnowledge | null = null;
+  if (knowledgeSnap && knowledgeSnap.exists()) {
+    const d = knowledgeSnap.data() as Record<string, unknown>;
+    knowledge = {
+      businessId,
+      businessName: String(d.businessName || ''),
+      description: String(d.description || ''),
+      contactPhone: String(d.contactPhone || ''),
+      contactEmail: String(d.contactEmail || ''),
+      workingHours: String(d.workingHours || ''),
+      deliveryPolicy: String(d.deliveryPolicy || ''),
+      returnsPolicy: String(d.returnsPolicy || ''),
+      refundPolicy: String(d.refundPolicy || ''),
+      customInstructions: String(d.customInstructions || ''),
+      supportedLanguages: Array.isArray(d.supportedLanguages)
+        ? (d.supportedLanguages as Language[])
+        : ['ar'],
+      faqs: Array.isArray(d.faqs) ? (d.faqs as FaqEntry[]) : [],
+      updatedAt: toIsoString(d.updatedAt),
+    };
+  }
+
+  const notifications: NotificationItem[] = (notifsSnap?.docs || []).map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    return {
+      id: String(d.id),
+      businessId,
+      category: (data.category as NotificationItem['category']) || 'message',
+      title: String(data.title || ''),
+      body: String(data.body || ''),
+      read: Boolean(data.read),
+      createdAt: toIsoString(data.createdAt),
+    };
+  });
+
+  const teamMembers: TeamMember[] = (membersSnap?.docs || []).map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    return {
+      id: String(d.id),
+      businessId,
+      userId: String(data.userId || d.id),
+      displayName: String(data.displayName || 'Member'),
+      email: String(data.email || ''),
+      role: (data.role as TeamMember['role']) || 'support_agent',
+      status: (data.status as TeamMember['status']) || 'active',
+      createdAt: toIsoString(data.createdAt),
+    };
+  });
+
+  return {
+    orders,
+    customers,
+    automations,
+    aiSettings,
+    knowledge,
+    notifications,
+    teamMembers,
+  };
+}
+
 

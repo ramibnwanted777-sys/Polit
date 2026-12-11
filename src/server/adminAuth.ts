@@ -1,71 +1,14 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import type { Request, Response, NextFunction } from 'express';
+import { getEnvVar, getFirebaseProjectId } from './runtimeEnv';
 import { getAllAdminRoles } from './superAdminSystem';
 
 const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
-
-let cachedFirebaseWebApiKey: string | null = null;
-let cachedConfigMtimeMs = 0;
-
-function getFirebaseWebApiKey(): string {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const stat = fs.statSync(configPath);
-    if (cachedFirebaseWebApiKey && stat.mtimeMs === cachedConfigMtimeMs) {
-      return cachedFirebaseWebApiKey;
-    }
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const parsed = JSON.parse(raw) as { apiKey?: string };
-    cachedFirebaseWebApiKey = parsed.apiKey || '';
-    cachedConfigMtimeMs = stat.mtimeMs;
-    return cachedFirebaseWebApiKey;
-  } catch {
-    return '';
-  }
-}
-
-export function getAuthorizedAdminEmails(): Set<string> {
-  const result = new Set<string>();
-
-  // Add default platform emails
-  for (const e of DEFAULT_ADMIN_EMAILS) {
-    result.add(e.toLowerCase());
-  }
-
-  // Add SUPER_ADMIN_EMAIL from env
-  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
-  if (superAdminEnv) {
-    result.add(superAdminEnv);
-  }
-
-  // Add ADMIN_EMAILS from env
-  const envRaw = process.env.ADMIN_EMAILS;
-  if (envRaw && envRaw.trim()) {
-    envRaw.split(',').forEach((s) => {
-      const trimmed = s.trim().toLowerCase();
-      if (trimmed) result.add(trimmed);
-    });
-  }
-
-  // Add dynamically registered admin roles
-  try {
-    const roles = getAllAdminRoles();
-    for (const r of roles) {
-      if (r.status === 'active' && r.email) {
-        result.add(r.email.toLowerCase());
-      }
-    }
-  } catch {
-    // Fallback gracefully
-  }
-
-  return result;
-}
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 
 export interface AuthenticatedUserContext {
   uid: string;
   email: string;
+  emailVerified: boolean;
   idToken: string;
 }
 
@@ -76,9 +19,114 @@ export interface VerifiedAdminContext {
   isSuperAdmin: boolean;
 }
 
+interface JwksCacheEntry {
+  keys: JsonWebKey[];
+  expiresAtMs: number;
+}
+
+const globalAuthHolder = globalThis as typeof globalThis & {
+  __opFirebaseJwksCache?: JwksCacheEntry | null;
+  __opTestTokenVerifier?:
+    | ((
+        authHeader?: string
+      ) => Promise<
+        { ok: true; user: AuthenticatedUserContext } | { ok: false; status: number; error: string }
+      >)
+    | null;
+};
+
+export function setTokenVerifierForTest(
+  verifier:
+    | ((
+        authHeader?: string
+      ) => Promise<
+        { ok: true; user: AuthenticatedUserContext } | { ok: false; status: number; error: string }
+      >)
+    | null
+): void {
+  globalAuthHolder.__opTestTokenVerifier = verifier;
+}
+
+function decodeBase64UrlToBytes(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeBase64UrlJson<T>(input: string): T {
+  const text = new TextDecoder().decode(decodeBase64UrlToBytes(input));
+  return JSON.parse(text) as T;
+}
+
+async function fetchFirebaseJwks(forceRefresh = false): Promise<JsonWebKey[]> {
+  const cached = globalAuthHolder.__opFirebaseJwksCache;
+  if (!forceRefresh && cached && Date.now() < cached.expiresAtMs) {
+    return cached.keys;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(FIREBASE_JWKS_URL, { signal: controller.signal });
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch Firebase JWKS (${resp.status})`);
+    }
+    const cacheControl = resp.headers.get('cache-control') || '';
+    const maxAgeMatch = /max-age=(\d+)/.exec(cacheControl);
+    const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+    const body = (await resp.json()) as { keys?: JsonWebKey[] };
+    const keys = Array.isArray(body.keys) ? body.keys : [];
+    globalAuthHolder.__opFirebaseJwksCache = {
+      keys,
+      expiresAtMs: Date.now() + maxAgeSec * 1000,
+    };
+    return keys;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getAuthorizedAdminEmails(): Promise<Set<string>> {
+  const result = new Set<string>();
+
+  for (const e of DEFAULT_ADMIN_EMAILS) {
+    result.add(e.toLowerCase());
+  }
+
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
+  if (superAdminEnv) {
+    result.add(superAdminEnv);
+  }
+
+  const envRaw = getEnvVar('ADMIN_EMAILS');
+  if (envRaw && envRaw.trim()) {
+    envRaw.split(',').forEach((s) => {
+      const trimmed = s.trim().toLowerCase();
+      if (trimmed) result.add(trimmed);
+    });
+  }
+
+  try {
+    const roles = await getAllAdminRoles();
+    for (const r of roles) {
+      if (r.status === 'active' && r.email) {
+        result.add(r.email.toLowerCase());
+      }
+    }
+  } catch {
+    // Graceful fallback
+  }
+
+  return result;
+}
+
 /**
- * Verifies any signed-in Firebase Auth user's Bearer ID token server-side
- * via Google Identity Toolkit lookup.
+ * Cryptographically verifies any signed-in Firebase Auth ID token (RS256)
+ * directly via Web Crypto + Google public JWKS pinned strictly to `order-pilot-ai-972df`.
  */
 export async function verifyFirebaseIdToken(
   authHeader?: string
@@ -86,6 +134,10 @@ export async function verifyFirebaseIdToken(
   | { ok: true; user: AuthenticatedUserContext }
   | { ok: false; status: number; error: string }
 > {
+  if (globalAuthHolder.__opTestTokenVerifier) {
+    return globalAuthHolder.__opTestTokenVerifier(authHeader);
+  }
+
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return {
       ok: false,
@@ -93,76 +145,110 @@ export async function verifyFirebaseIdToken(
       error: 'Authentication required. Please sign in to manage store integrations.',
     };
   }
+
   const idToken = authHeader.slice('Bearer '.length).trim();
-  if (!idToken || idToken.length < 20) {
+  const parts = idToken.split('.');
+  if (parts.length !== 3 || idToken.length < 30) {
     return { ok: false, status: 401, error: 'Invalid authentication token.' };
   }
 
-  const apiKey = getFirebaseWebApiKey();
-  if (!apiKey) {
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  try {
+    header = decodeBase64UrlJson<typeof header>(headerB64);
+    payload = decodeBase64UrlJson<typeof payload>(payloadB64);
+  } catch {
+    return { ok: false, status: 401, error: 'Malformed Firebase session token.' };
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    return { ok: false, status: 401, error: 'Unsupported token signature algorithm.' };
+  }
+
+  const projectId = getFirebaseProjectId();
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (payload.aud !== projectId || payload.iss !== expectedIssuer) {
     return {
       ok: false,
-      status: 500,
-      error: 'Server Firebase configuration unavailable for token verification.',
+      status: 401,
+      error: `Firebase token project mismatch (expected ${projectId}).`,
     };
   }
 
+  if (!payload.sub || typeof payload.exp !== 'number' || typeof payload.iat !== 'number') {
+    return { ok: false, status: 401, error: 'Invalid Firebase token claims.' };
+  }
+
+  if (payload.exp <= nowSec || payload.iat > nowSec + 300) {
+    return { ok: false, status: 401, error: 'Expired or invalid Firebase session token.' };
+  }
+
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    let res: globalThis.Response;
-    try {
-      res = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-          signal: controller.signal,
-        }
-      );
-    } finally {
-      clearTimeout(timer);
+    let keys = await fetchFirebaseJwks(false);
+    let jwk = keys.find((k) => (k as JsonWebKey & { kid?: string }).kid === header.kid);
+    if (!jwk) {
+      keys = await fetchFirebaseJwks(true);
+      jwk = keys.find((k) => (k as JsonWebKey & { kid?: string }).kid === header.kid);
+    }
+    if (!jwk) {
+      return { ok: false, status: 401, error: 'Signing key not found for Firebase token.' };
     }
 
-    if (!res.ok) {
-      return { ok: false, status: 401, error: 'Expired or invalid Firebase session token.' };
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+
+    const signedData = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    const rawSig = decodeBase64UrlToBytes(sigB64);
+    const sigBuffer = new ArrayBuffer(rawSig.byteLength);
+    new Uint8Array(sigBuffer).set(rawSig);
+    const verified = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      cryptoKey,
+      sigBuffer,
+      signedData
+    );
+
+    if (!verified) {
+      return { ok: false, status: 401, error: 'Invalid Firebase token signature.' };
     }
 
-    const payload = (await res.json()) as {
-      users?: { localId?: string; email?: string; emailVerified?: boolean }[];
-    };
-    const user = payload.users?.[0];
-    const email = (user?.email || '').trim().toLowerCase();
-    const uid = user?.localId || '';
-
+    const email = (payload.email || '').trim().toLowerCase();
+    const uid = payload.sub.trim();
     if (!uid || !email) {
       return { ok: false, status: 401, error: 'Verified account identity not found.' };
     }
 
-    return { ok: true, user: { uid, email, idToken } };
+    return {
+      ok: true,
+      user: {
+        uid,
+        email,
+        emailVerified: Boolean(payload.email_verified),
+        idToken,
+      },
+    };
   } catch {
     return { ok: false, status: 503, error: 'Unable to verify user identity right now.' };
   }
 }
 
-export async function requireAuthenticatedUser(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyFirebaseIdToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  (req as Request & { authUser?: AuthenticatedUserContext }).authUser = result.user;
-  return next();
-}
-
-/**
- * Verifies a Firebase Auth ID token server-side via Google Identity Toolkit lookup
- * and checks whether the verified account email is in the authorized platform admin list.
- */
 export async function verifyAdminBearerToken(
   authHeader?: string
 ): Promise<
@@ -182,7 +268,7 @@ export async function verifyAdminBearerToken(
   }
 
   const { uid, email } = userCheck.user;
-  const admins = getAuthorizedAdminEmails();
+  const admins = await getAuthorizedAdminEmails();
   if (!admins.has(email)) {
     return {
       ok: false,
@@ -191,9 +277,9 @@ export async function verifyAdminBearerToken(
     };
   }
 
-  const adminRoles = getAllAdminRoles();
+  const adminRoles = await getAllAdminRoles();
   const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
-  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
   const isSuperAdmin =
     roleRecord?.role === 'super_admin' ||
     email === superAdminEnv ||
@@ -211,36 +297,4 @@ export async function verifyAdminBearerToken(
       isSuperAdmin,
     },
   };
-}
-
-export async function requirePlatformAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyAdminBearerToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
-  return next();
-}
-
-export async function requireSuperAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyAdminBearerToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  if (!result.admin.isSuperAdmin) {
-    return res.status(403).json({
-      ok: false,
-      error: 'Forbidden: Only the Super Administrator can execute this sensitive operation.',
-    });
-  }
-  (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
-  return next();
 }

@@ -28,6 +28,7 @@ import {
 import { formatGeminiClientError } from '../shared/geminiChat';
 import {
   deleteEditableDesignFromFirestore,
+  getFirebaseAuthHeaders,
   loadEditableDesignsFromFirestore,
   saveEditableDesignToFirestore,
 } from '../services/firebaseClient';
@@ -184,9 +185,10 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
     setGenerating(true);
     setErrorMsg(null);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/studio/svg-draft', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           prompt: prompt.trim(),
           aspectRatio,

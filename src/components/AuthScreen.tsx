@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Globe, Moon, Play, ShieldCheck, Sun } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Globe, MailCheck, Moon, Play, RefreshCw, ShieldCheck, Sun } from 'lucide-react';
 import type { Language, ThemeMode } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseRuntimeDiagnostics } from '../services/firebaseConfig';
 import { OrderPilotLogo } from './Logo';
 import { Button, Card, InputField } from './ui/Primitives';
 
@@ -11,6 +12,13 @@ interface AuthScreenProps {
   onChangeLanguage: (lang: Language) => void;
   onToggleTheme: () => void;
   onGoogleSignIn: () => Promise<void>;
+  onEmailSignIn: (email: string, password: string) => Promise<void>;
+  onEmailRegister: (email: string, password: string, fullName: string) => Promise<void>;
+  onPasswordReset: (email: string) => Promise<void>;
+  unverifiedUserEmail?: string | null;
+  onResendVerification?: () => Promise<void>;
+  onCheckVerification?: () => Promise<void>;
+  onCancelVerification?: () => Promise<void>;
   onLaunchDemo: () => void;
   authError: string | null;
   authLoading: boolean;
@@ -22,6 +30,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onChangeLanguage,
   onToggleTheme,
   onGoogleSignIn,
+  onEmailSignIn,
+  onEmailRegister,
+  onPasswordReset,
+  unverifiedUserEmail,
+  onResendVerification,
+  onCheckVerification,
+  onCancelVerification,
   onLaunchDemo,
   authError,
   authLoading,
@@ -32,26 +47,67 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const handleEmailForm = (e: React.FormEvent) => {
+  const fbDiagnostics = getFirebaseRuntimeDiagnostics();
+
+  const handleEmailForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (tab === 'forgot') {
-      setNotice(
+    setNotice(null);
+    setLocalError(null);
+
+    if (!fbDiagnostics.configured) {
+      setLocalError(
         language === 'ar'
-          ? 'تتم استعادة الحساب والمصادقة مباشرة عبر حساب Google المرتبط بـ Firebase Auth. يمكنك استخدام زر المتابعة بحساب Google أو دخول الوضع التجريبي.'
+          ? `إعدادات Firebase Web App غير مكتملة للبناء الحالي (${fbDiagnostics.projectId}). أضف المتغيرات العامة ${fbDiagnostics.missingFields.join(', ')} ثم أعد النشر، أو استخدم الوضع التجريبي.`
           : language === 'fr'
-          ? 'L’authentification est gérée via Google Sign-In (Firebase Auth). Utilisez le bouton Google ou lancez le Mode Démo.'
-          : 'Account authentication is secured via Google Sign-In (Firebase Auth). Please use Continue with Google or launch Demo Mode.'
+          ? `Configuration Firebase Web App incomplète pour ${fbDiagnostics.projectId} (${fbDiagnostics.missingFields.join(', ')} manquants).`
+          : `Firebase Web App configuration is incomplete for ${fbDiagnostics.projectId} (missing: ${fbDiagnostics.missingFields.join(', ')}).`
       );
       return;
     }
-    setNotice(
-      language === 'ar'
-        ? 'تم تفعيل تسجيل الدخول الآمن عبر Google في Firebase Auth. اضغط على «المتابعة بحساب Google» لإنشاء متجرك السحابي أو جرّب الوضع التجريبي.'
-        : language === 'fr'
-        ? 'La connexion sécurisée est configurée via Google (Firebase Auth). Cliquez sur « Continuer avec Google » ou utilisez le Mode Démo.'
-        : 'Secure cloud authentication uses Google Sign-In via Firebase Auth. Click "Continue with Google" to open your cloud workspace, or launch Demo Mode.'
-    );
+
+    if (tab === 'forgot') {
+      if (!email.trim()) return;
+      try {
+        await onPasswordReset(email.trim());
+        setNotice(
+          language === 'ar'
+            ? `تم إرسال رابط إعادة تعيين كلمة المرور إلى ${email.trim()}. تحقق من بريدك الإلكتروني (وصندوق الرسائل غير المرغوب فيها).`
+            : language === 'fr'
+            ? `Un lien de réinitialisation a été envoyé à ${email.trim()}.`
+            : `Password reset link sent to ${email.trim()}. Please check your inbox.`
+        );
+      } catch {
+        // Error surfaced via authError prop
+      }
+      return;
+    }
+
+    if (tab === 'register') {
+      if (password.length < 6) {
+        setLocalError(
+          language === 'ar'
+            ? 'كلمة المرور يجب أن تحتوي على 6 أحرف على الأقل.'
+            : language === 'fr'
+            ? 'Le mot de passe doit contenir au moins 6 caractères.'
+            : 'Password must be at least 6 characters.'
+        );
+        return;
+      }
+      try {
+        await onEmailRegister(email.trim(), password, fullName.trim());
+      } catch {
+        // Error surfaced via authError prop
+      }
+      return;
+    }
+
+    try {
+      await onEmailSignIn(email.trim(), password);
+    } catch {
+      // Error surfaced via authError prop
+    }
   };
 
   return (
@@ -92,7 +148,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         <div className="lg:col-span-6 space-y-6">
           <div className="text-xs font-semibold text-[#FF7A36] tracking-wide">
-            OrderPilot AI · Instagram · WhatsApp · Messenger
+            OrderPilot AI · Messenger V1 Live · Instagram & WhatsApp Coming Soon
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold text-[#172033] dark:text-[#F8FAFC] leading-tight [text-wrap:balance]">
             {t.auth.title}
@@ -152,7 +208,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               className="w-full sm:w-auto"
               loading={authLoading}
               icon={<ShieldCheck className="w-4 h-4 text-[#16A36A]" />}
-              onClick={onGoogleSignIn}
+              onClick={() => void onGoogleSignIn()}
             >
               {t.auth.signInGoogle}
             </Button>
@@ -162,95 +218,195 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         <div className="lg:col-span-6">
           <Card padding="lg" className="max-w-md mx-auto w-full">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B1220] mb-5">
-              {(
-                [
-                  { id: 'login', label: t.auth.emailTab },
-                  { id: 'register', label: t.auth.registerTab },
-                  { id: 'forgot', label: t.auth.forgotTab },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setTab(item.id);
-                    setNotice(null);
-                  }}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    tab === item.id
-                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC] shadow-xs'
-                      : 'text-[#667085] dark:text-[#A8B3C7]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="space-y-3 mb-5">
-              <Button
-                variant="secondary"
-                size="lg"
-                className="w-full"
-                loading={authLoading}
-                onClick={onGoogleSignIn}
-              >
-                {t.auth.signInGoogle}
-              </Button>
-              <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] text-center">
-                {t.auth.googleNotice}
-              </p>
-            </div>
-
-            <div className="relative my-4 border-t border-[#E5E7EB] dark:border-[#263247]" />
-
-            <form onSubmit={handleEmailForm} className="space-y-3.5">
-              {tab === 'register' && (
-                <InputField
-                  label={t.auth.nameLabel}
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Rami Benali"
-                  required
-                />
-              )}
-              <InputField
-                label={t.auth.emailLabel}
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@store.dz"
-                required
-              />
-              {tab !== 'forgot' && (
-                <InputField
-                  label={t.auth.passwordLabel}
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                />
-              )}
-              <Button type="submit" variant="outline" className="w-full">
-                {tab === 'login'
-                  ? t.auth.submitSignIn
-                  : tab === 'register'
-                  ? t.auth.submitRegister
-                  : t.auth.submitReset}
-              </Button>
-            </form>
-
-            {notice && (
-              <div className="mt-4 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 text-xs text-[#172033] dark:text-[#F8FAFC] border border-[#FF7A36]/30">
-                {notice}
+            {unverifiedUserEmail ? (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2.5 text-[#FF7A36] font-bold text-base">
+                  <MailCheck className="w-5 h-5 shrink-0" />
+                  <span>
+                    {language === 'ar'
+                      ? 'يرجى تأكيد بريدك الإلكتروني للمتابعة'
+                      : language === 'fr'
+                      ? 'Vérifiez votre e-mail pour continuer'
+                      : 'Verify your email to continue'}
+                  </span>
+                </div>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                  {language === 'ar'
+                    ? `تم إنشاء/تسجيل الحساب (${unverifiedUserEmail}). لحماية متجرك وتطبيق قواعد أمان Firestore، يرجى فتح رابط التفعيل المرسل لبريدك الإلكتروني ثم الضغط على «تحقق من التفعيل».`
+                    : language === 'fr'
+                    ? `Un lien de vérification a été envoyé à ${unverifiedUserEmail}. Cliquez sur le lien puis appuyez sur « Vérifier » pour accéder à votre espace.`
+                    : `A verification link was sent to ${unverifiedUserEmail}. Click the link in your inbox, then press "Check Verification" to unlock your cloud workspace.`}
+                </p>
+                <div className="space-y-2.5">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    loading={authLoading}
+                    icon={<CheckCircle2 className="w-4 h-4" />}
+                    onClick={() => void onCheckVerification?.()}
+                  >
+                    {language === 'ar'
+                      ? 'لقد أكّدت البريد — متابعة'
+                      : language === 'fr'
+                      ? 'J’ai vérifié — Continuer'
+                      : 'I Verified — Continue'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    loading={authLoading}
+                    icon={<RefreshCw className="w-4 h-4" />}
+                    onClick={async () => {
+                      await onResendVerification?.();
+                      setNotice(
+                        language === 'ar'
+                          ? 'تم إعادة إرسال رسالة التأكيد إلى بريدك الإلكتروني.'
+                          : 'Verification email resent.'
+                      );
+                    }}
+                  >
+                    {language === 'ar'
+                      ? 'إعادة إرسال رابط التفعيل'
+                      : language === 'fr'
+                      ? 'Renvoyer le lien'
+                      : 'Resend verification email'}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="w-full"
+                    onClick={() => void onCancelVerification?.()}
+                  >
+                    {language === 'ar'
+                      ? 'تسجيل الخروج / تغيير الحساب'
+                      : language === 'fr'
+                      ? 'Se déconnecter / Changer de compte'
+                      : 'Sign out / Switch account'}
+                  </Button>
+                </div>
+                {notice && (
+                  <div className="p-3 rounded-xl bg-[#ECFDF3] dark:bg-[#0D2618] text-xs text-[#16A36A] border border-[#16A36A]/30">
+                    {notice}
+                  </div>
+                )}
+                {authError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 text-xs text-[#E5484D] border border-[#E5484D]/30">
+                    {authError}
+                  </div>
+                )}
               </div>
-            )}
-            {authError && (
-              <div className="mt-4 p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 text-xs text-[#E5484D] border border-[#E5484D]/30">
-                {authError}
-              </div>
+            ) : (
+              <>
+                {!fbDiagnostics.configured && (
+                  <div className="mb-4 p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#F5A623]/15 border border-[#F5A623]/40 text-xs text-[#92400E] dark:text-[#FCD34D] space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        {language === 'ar'
+                          ? `Firebase (${fbDiagnostics.projectId}) ينتظر مفاتيح Web App`
+                          : `Firebase (${fbDiagnostics.projectId}) Web App keys required`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      {language === 'ar'
+                        ? `أضف المتغيرات العامة (${fbDiagnostics.missingFields.join(' , ')}) لبيئة البناء لتفعيل التسجيل الحقيقي، أو ادخل فوراً عبر الوضع التجريبي.`
+                        : `Set public build variables (${fbDiagnostics.missingFields.join(', ')}) for authDomain ${fbDiagnostics.authDomain}, or use Demo Mode right now.`}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B1220] mb-5">
+                  {(
+                    [
+                      { id: 'login', label: t.auth.emailTab },
+                      { id: 'register', label: t.auth.registerTab },
+                      { id: 'forgot', label: t.auth.forgotTab },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setTab(item.id);
+                        setNotice(null);
+                        setLocalError(null);
+                      }}
+                      className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        tab === item.id
+                          ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC] shadow-xs'
+                          : 'text-[#667085] dark:text-[#A8B3C7]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-3 mb-5">
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    className="w-full"
+                    loading={authLoading}
+                    onClick={() => void onGoogleSignIn()}
+                  >
+                    {t.auth.signInGoogle}
+                  </Button>
+                  <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] text-center">
+                    {t.auth.googleNotice}
+                  </p>
+                </div>
+
+                <div className="relative my-4 border-t border-[#E5E7EB] dark:border-[#263247]" />
+
+                <form onSubmit={handleEmailForm} className="space-y-3.5">
+                  {tab === 'register' && (
+                    <InputField
+                      label={t.auth.nameLabel}
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Rami Benali"
+                      required
+                    />
+                  )}
+                  <InputField
+                    label={t.auth.emailLabel}
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="owner@store.dz"
+                    required
+                  />
+                  {tab !== 'forgot' && (
+                    <InputField
+                      label={t.auth.passwordLabel}
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      required
+                    />
+                  )}
+                  <Button type="submit" variant="outline" className="w-full" loading={authLoading}>
+                    {tab === 'login'
+                      ? t.auth.submitSignIn
+                      : tab === 'register'
+                      ? t.auth.submitRegister
+                      : t.auth.submitReset}
+                  </Button>
+                </form>
+
+                {notice && (
+                  <div className="mt-4 p-3 rounded-xl bg-[#ECFDF3] dark:bg-[#0D2618] text-xs text-[#16A36A] border border-[#16A36A]/30">
+                    {notice}
+                  </div>
+                )}
+                {(localError || authError) && (
+                  <div className="mt-4 p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 text-xs text-[#E5484D] border border-[#E5484D]/30">
+                    {localError || authError}
+                  </div>
+                )}
+              </>
             )}
           </Card>
         </div>

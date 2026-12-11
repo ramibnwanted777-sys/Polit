@@ -1,13 +1,23 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { ChannelType } from '../shared/types';
 import {
   decryptSecret,
   encryptSecret,
+  hmacSha256Hex,
+  sha256Hex,
+  timingSafeEqualStrings,
   type EncryptedSecret,
 } from './cryptoVault';
+import {
+  deleteServerDoc,
+  getServerDoc,
+  listServerCollection,
+  resetInMemoryServerStoreForTest,
+  setServerDoc,
+} from './firestoreRest';
 import { getEffectiveMetaCredentials } from './metaConfigManager';
+
+const CHANNEL_CONNECTIONS_COLLECTION = '_serverChannelConnections';
+const WEBHOOK_EVENTS_COLLECTION = '_serverWebhookEvents';
 
 export interface ChannelCredentialConfig {
   accessToken: string;
@@ -52,78 +62,17 @@ export interface SanitizedChannelStatus {
   updatedAt?: string;
 }
 
-const VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
-const CONNECTIONS_FILE = path.resolve(VAULT_DIR, 'channel-connections.json');
-const WEBHOOK_EVENTS_FILE = path.resolve(VAULT_DIR, 'webhook-events.json');
-const MAX_STORED_EVENTS = 5000;
-
-function getMetaGraphVersion(): string {
-  return getEffectiveMetaCredentials().graphApiVersion || 'v21.0';
+function channelDocId(businessId: string, channel: ChannelType): string {
+  return `${businessId}__${channel}`;
 }
 
-const channelConnections = new Map<string, StoredChannelConnection>();
-const processedWebhookIds = new Set<string>();
-
-function loadPersistedConnections(): void {
-  try {
-    if (!fs.existsSync(CONNECTIONS_FILE)) return;
-    const raw = fs.readFileSync(CONNECTIONS_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as StoredChannelConnection[];
-    if (!Array.isArray(parsed)) return;
-    channelConnections.clear();
-    for (const item of parsed) {
-      if (item && item.businessId && item.channel && item.encryptedAccessToken) {
-        channelConnections.set(`${item.businessId}:${item.channel}`, item);
-      }
-    }
-  } catch {
-    // Graceful recovery on corrupt or unreadable file
-  }
+async function getMetaGraphVersion(): Promise<string> {
+  const creds = await getEffectiveMetaCredentials();
+  return creds.graphApiVersion || 'v21.0';
 }
-
-function persistConnections(): void {
-  try {
-    fs.mkdirSync(VAULT_DIR, { recursive: true });
-    const list = Array.from(channelConnections.values());
-    fs.writeFileSync(CONNECTIONS_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
-  } catch {
-    // Ignore read-only filesystem edge cases
-  }
-}
-
-function loadPersistedWebhookEvents(): void {
-  try {
-    if (!fs.existsSync(WEBHOOK_EVENTS_FILE)) return;
-    const raw = fs.readFileSync(WEBHOOK_EVENTS_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as string[];
-    if (!Array.isArray(parsed)) return;
-    processedWebhookIds.clear();
-    for (const id of parsed.slice(-MAX_STORED_EVENTS)) {
-      if (typeof id === 'string' && id) {
-        processedWebhookIds.add(id);
-      }
-    }
-  } catch {
-    // Ignore
-  }
-}
-
-function persistWebhookEvents(): void {
-  try {
-    fs.mkdirSync(VAULT_DIR, { recursive: true });
-    const recent = Array.from(processedWebhookIds).slice(-MAX_STORED_EVENTS);
-    fs.writeFileSync(WEBHOOK_EVENTS_FILE, JSON.stringify(recent), { mode: 0o600 });
-  } catch {
-    // Ignore
-  }
-}
-
-loadPersistedConnections();
-loadPersistedWebhookEvents();
 
 export function resetChannelStoresForTest(): void {
-  channelConnections.clear();
-  processedWebhookIds.clear();
+  resetInMemoryServerStoreForTest();
 }
 
 export function classifyMetaApiError(
@@ -139,7 +88,6 @@ export function classifyMetaApiError(
   const subcode = Number(errObj?.error_subcode || 0);
   const metaMsg = errObj?.message ? String(errObj.message) : '';
 
-  // Code 190 = OAuthException (expired, revoked, or invalid access token)
   if (code === 190 || status === 401) {
     return {
       tokenStatus: 'expired',
@@ -152,7 +100,6 @@ export function classifyMetaApiError(
     };
   }
 
-  // Codes 10, 200, 230, 294 = Permissions / App Review / Page role error
   if (code === 10 || code === 200 || code === 230 || code === 294 || status === 403) {
     return {
       tokenStatus: 'permission_error',
@@ -162,7 +109,6 @@ export function classifyMetaApiError(
     };
   }
 
-  // Codes 551, 10903, 2018278 = Messaging window / recipient unreachable
   if (code === 551 || code === 10903 || code === 2018278) {
     return {
       tokenStatus: 'valid',
@@ -180,7 +126,7 @@ export function classifyMetaApiError(
   };
 }
 
-export function saveChannelCredentials(
+export async function saveChannelCredentials(
   businessId: string,
   channel: ChannelType,
   config: ChannelCredentialConfig & {
@@ -192,10 +138,15 @@ export function saveChannelCredentials(
     webhookSubscribedFields?: string[];
     lastError?: string;
   }
-): StoredChannelConnection {
-  const key = `${businessId}:${channel}`;
-  const existing = channelConnections.get(key);
+): Promise<StoredChannelConnection> {
+  const docId = channelDocId(businessId, channel);
+  const existing = await getServerDoc<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION, docId);
   const now = new Date().toISOString();
+
+  const encryptedAccessToken = await encryptSecret(config.accessToken);
+  const encryptedAppSecret = config.appSecret
+    ? await encryptSecret(config.appSecret)
+    : existing?.encryptedAppSecret;
 
   const record: StoredChannelConnection = {
     businessId,
@@ -203,10 +154,8 @@ export function saveChannelCredentials(
     ownerUid: config.ownerUid ?? existing?.ownerUid,
     pageOrPhoneId: config.pageOrPhoneId.trim(),
     accountName: config.accountName?.trim() || existing?.accountName || config.pageOrPhoneId.trim(),
-    encryptedAccessToken: encryptSecret(config.accessToken),
-    encryptedAppSecret: config.appSecret
-      ? encryptSecret(config.appSecret)
-      : existing?.encryptedAppSecret,
+    encryptedAccessToken,
+    encryptedAppSecret,
     tokenStatus: config.tokenStatus ?? 'valid',
     aiAutoReplyEnabled: config.aiAutoReplyEnabled ?? existing?.aiAutoReplyEnabled ?? true,
     webhookVerified: config.webhookVerified ?? existing?.webhookVerified ?? false,
@@ -217,54 +166,58 @@ export function saveChannelCredentials(
     updatedAt: now,
   };
 
-  channelConnections.set(key, record);
-  persistConnections();
+  await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, docId, record);
   return record;
 }
 
-export function disconnectChannelCredentials(
+export async function disconnectChannelCredentials(
   businessId: string,
   channel: ChannelType
-): void {
-  channelConnections.delete(`${businessId}:${channel}`);
-  persistConnections();
+): Promise<void> {
+  await deleteServerDoc(CHANNEL_CONNECTIONS_COLLECTION, channelDocId(businessId, channel));
 }
 
-export function getChannelConnectionRecord(
+export async function getChannelConnectionRecord(
   businessId: string,
   channel: ChannelType
-): StoredChannelConnection | undefined {
-  return channelConnections.get(`${businessId}:${channel}`);
+): Promise<StoredChannelConnection | undefined> {
+  const doc = await getServerDoc<StoredChannelConnection>(
+    CHANNEL_CONNECTIONS_COLLECTION,
+    channelDocId(businessId, channel)
+  );
+  return doc || undefined;
 }
 
-export function findConnectionByPageId(
+export async function findConnectionByPageId(
   channel: ChannelType,
   pageOrPhoneId: string
-): StoredChannelConnection | undefined {
+): Promise<StoredChannelConnection | undefined> {
   const cleanId = pageOrPhoneId.trim();
   if (!cleanId) return undefined;
-  for (const conn of channelConnections.values()) {
-    if (conn.channel === channel && conn.pageOrPhoneId === cleanId) {
-      return conn;
+  const rows = await listServerCollection<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION);
+  for (const row of rows) {
+    if (row.data.channel === channel && row.data.pageOrPhoneId === cleanId) {
+      return row.data;
     }
   }
   return undefined;
 }
 
-export function setChannelAiAutoReply(
+export async function setChannelAiAutoReply(
   businessId: string,
   channel: ChannelType,
   enabled: boolean
-): StoredChannelConnection | null {
-  const conn = channelConnections.get(`${businessId}:${channel}`);
+): Promise<StoredChannelConnection | null> {
+  const docId = channelDocId(businessId, channel);
+  const conn = await getServerDoc<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION, docId);
   if (!conn) return null;
   conn.aiAutoReplyEnabled = enabled;
   conn.updatedAt = new Date().toISOString();
-  persistConnections();
+  await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, docId, conn);
   return conn;
 }
 
-export function updateChannelHealth(
+export async function updateChannelHealth(
   businessId: string,
   channel: ChannelType,
   patch: {
@@ -274,8 +227,9 @@ export function updateChannelHealth(
     webhookSubscribedFields?: string[];
     accountName?: string;
   }
-): void {
-  const conn = channelConnections.get(`${businessId}:${channel}`);
+): Promise<void> {
+  const docId = channelDocId(businessId, channel);
+  const conn = await getServerDoc<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION, docId);
   if (!conn) return;
   if (patch.tokenStatus) conn.tokenStatus = patch.tokenStatus;
   conn.lastError = patch.lastError;
@@ -284,14 +238,14 @@ export function updateChannelHealth(
   if (patch.accountName) conn.accountName = patch.accountName;
   conn.lastCheckedAt = new Date().toISOString();
   conn.updatedAt = conn.lastCheckedAt;
-  persistConnections();
+  await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, docId, conn);
 }
 
-export function getSanitizedChannelStatus(
+function formatSanitizedStatus(
   businessId: string,
-  channel: ChannelType
+  channel: ChannelType,
+  conn?: StoredChannelConnection
 ): SanitizedChannelStatus {
-  const conn = channelConnections.get(`${businessId}:${channel}`);
   if (!conn) {
     return {
       connected: false,
@@ -327,26 +281,37 @@ export function getSanitizedChannelStatus(
   };
 }
 
-export function listSanitizedChannelStatuses(channel: ChannelType): SanitizedChannelStatus[] {
+export async function getSanitizedChannelStatus(
+  businessId: string,
+  channel: ChannelType
+): Promise<SanitizedChannelStatus> {
+  const conn = await getChannelConnectionRecord(businessId, channel);
+  return formatSanitizedStatus(businessId, channel, conn);
+}
+
+export async function listSanitizedChannelStatuses(
+  channel: ChannelType
+): Promise<SanitizedChannelStatus[]> {
+  const rows = await listServerCollection<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION);
   const items: SanitizedChannelStatus[] = [];
-  for (const conn of channelConnections.values()) {
-    if (conn.channel === channel) {
-      items.push(getSanitizedChannelStatus(conn.businessId, channel));
+  for (const row of rows) {
+    if (row.data.channel === channel) {
+      items.push(formatSanitizedStatus(row.data.businessId, channel, row.data));
     }
   }
   return items;
 }
 
-export function getChannelCredentials(
+export async function getChannelCredentials(
   businessId: string,
   channel: ChannelType
-): ChannelCredentialConfig | undefined {
-  const conn = channelConnections.get(`${businessId}:${channel}`);
+): Promise<ChannelCredentialConfig | undefined> {
+  const conn = await getChannelConnectionRecord(businessId, channel);
   if (!conn) return undefined;
   try {
-    const accessToken = decryptSecret(conn.encryptedAccessToken);
+    const accessToken = await decryptSecret(conn.encryptedAccessToken);
     const appSecret = conn.encryptedAppSecret
-      ? decryptSecret(conn.encryptedAppSecret)
+      ? await decryptSecret(conn.encryptedAppSecret)
       : undefined;
     return {
       accessToken,
@@ -358,31 +323,26 @@ export function getChannelCredentials(
   }
 }
 
-export function verifyMetaWebhookSignature(
-  rawBody: Buffer | string,
+export async function verifyMetaWebhookSignature(
+  rawBody: Uint8Array | string,
   signatureHeader: string | undefined,
   appSecret: string | undefined
-): boolean {
+): Promise<boolean> {
   if (!appSecret || !signatureHeader) return false;
-  const expected = `sha256=${crypto
-    .createHmac('sha256', appSecret)
-    .update(rawBody)
-    .digest('hex')}`;
-  const sigBuf = Buffer.from(signatureHeader);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length) return false;
-  return crypto.timingSafeEqual(sigBuf, expBuf);
+  const hex = await hmacSha256Hex(appSecret, rawBody);
+  const expected = `sha256=${hex}`;
+  return timingSafeEqualStrings(signatureHeader.trim(), expected);
 }
 
-export function registerWebhookEventId(eventId: string): boolean {
+export async function registerWebhookEventId(eventId: string): Promise<boolean> {
   if (!eventId) return false;
-  if (processedWebhookIds.has(eventId)) return false;
-  processedWebhookIds.add(eventId);
-  if (processedWebhookIds.size > MAX_STORED_EVENTS) {
-    const first = processedWebhookIds.values().next().value;
-    if (first) processedWebhookIds.delete(first);
-  }
-  persistWebhookEvents();
+  const docId = await sha256Hex(eventId);
+  const existing = await getServerDoc<{ eventId?: string }>(WEBHOOK_EVENTS_COLLECTION, docId);
+  if (existing) return false;
+  await setServerDoc(WEBHOOK_EVENTS_COLLECTION, docId, {
+    eventId,
+    createdAt: new Date().toISOString(),
+  });
   return true;
 }
 
@@ -391,7 +351,7 @@ export async function subscribePageToMessengerWebhooks(params: {
   pageAccessToken: string;
 }): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
   try {
-    const graphVersion = getMetaGraphVersion();
+    const graphVersion = await getMetaGraphVersion();
     const url = new URL(
       `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
         params.pageId.trim()
@@ -430,10 +390,10 @@ export async function fetchFacebookSenderProfile(params: {
   businessId: string;
   senderPsid: string;
 }): Promise<{ fullName?: string }> {
-  const creds = getChannelCredentials(params.businessId, 'messenger');
+  const creds = await getChannelCredentials(params.businessId, 'messenger');
   if (!creds) return {};
   try {
-    const graphVersion = getMetaGraphVersion();
+    const graphVersion = await getMetaGraphVersion();
     const res = await fetch(
       `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
         params.senderPsid
@@ -467,7 +427,7 @@ export async function testOfficialChannelConnection(
   tokenStatus?: ChannelTokenStatus;
   error?: string;
 }> {
-  const creds = getChannelCredentials(businessId, channel);
+  const creds = await getChannelCredentials(businessId, channel);
   if (!creds || !creds.accessToken || !creds.pageOrPhoneId) {
     return {
       ok: false,
@@ -477,7 +437,7 @@ export async function testOfficialChannelConnection(
   }
 
   try {
-    const graphVersion = getMetaGraphVersion();
+    const graphVersion = await getMetaGraphVersion();
     const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
     const url =
       channel === 'whatsapp'
@@ -506,7 +466,7 @@ export async function testOfficialChannelConnection(
     };
     if (!res.ok) {
       const classified = classifyMetaApiError(res.status, data);
-      updateChannelHealth(businessId, channel, {
+      await updateChannelHealth(businessId, channel, {
         tokenStatus: classified.tokenStatus,
         lastError: classified.message,
       });
@@ -524,7 +484,7 @@ export async function testOfficialChannelConnection(
       data.display_phone_number ||
       creds.pageOrPhoneId;
 
-    updateChannelHealth(businessId, channel, {
+    await updateChannelHealth(businessId, channel, {
       tokenStatus: 'valid',
       lastError: undefined,
       accountName,
@@ -542,7 +502,7 @@ export async function testOfficialChannelConnection(
         : err instanceof Error
         ? err.message
         : 'Unable to reach Meta Graph API.';
-    updateChannelHealth(businessId, channel, {
+    await updateChannelHealth(businessId, channel, {
       tokenStatus: 'error',
       lastError: message,
     });
@@ -565,7 +525,7 @@ export async function sendOfficialChannelMessage(params: {
   tokenStatus?: ChannelTokenStatus;
   error?: string;
 }> {
-  const creds = getChannelCredentials(params.businessId, params.channel);
+  const creds = await getChannelCredentials(params.businessId, params.channel);
   if (!creds) {
     return {
       ok: false,
@@ -575,7 +535,7 @@ export async function sendOfficialChannelMessage(params: {
   }
 
   try {
-    const graphVersion = getMetaGraphVersion();
+    const graphVersion = await getMetaGraphVersion();
     const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
     const endpoint =
       params.channel === 'whatsapp'
@@ -621,7 +581,7 @@ export async function sendOfficialChannelMessage(params: {
     if (!res.ok) {
       const classified = classifyMetaApiError(res.status, data);
       if (classified.tokenStatus === 'expired' || classified.tokenStatus === 'permission_error') {
-        updateChannelHealth(params.businessId, params.channel, {
+        await updateChannelHealth(params.businessId, params.channel, {
           tokenStatus: classified.tokenStatus,
           lastError: classified.message,
         });

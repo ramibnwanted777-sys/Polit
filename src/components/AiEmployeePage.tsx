@@ -30,6 +30,7 @@ import type { WorkspaceState } from '../data/demoSeed';
 import { buildAiTestScenarios, generateAutoAiProfile } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
 import { escapeCsvCell } from '../shared/security';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface AiEmployeePageProps {
@@ -125,7 +126,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
   const fetchServiceStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
-      const res = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`);
+      const authHeaders = await getFirebaseAuthHeaders();
+      const res = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
+        headers: authHeaders,
+      });
       if (res.ok) {
         const data = (await res.json()) as PlatformAiStatusSummary;
         setServiceStatus(data);
@@ -179,9 +183,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     const preparedAi = generateAutoAiProfile(workspace, aiSettings.defaultLanguage || language);
 
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/ai/activate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           language: aiSettings.defaultLanguage || language,
@@ -262,9 +267,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     setTestInput('');
     setTesting(true);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/ai/reply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           customerMessage: msg,
@@ -332,9 +338,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     const results: ScenarioTestResult[] = await Promise.all(
       scenarios.map(async (sc) => {
         try {
+          const authHeaders = await getFirebaseAuthHeaders();
           const res = await fetch('/api/ai/reply', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({
               businessId: workspace.business.id,
               customerMessage: sc.prompt[language],

@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
 import type {
   AdminAuditLog,
   AdminDashboardStats,
@@ -8,53 +5,44 @@ import type {
   BusinessSubscriptionRecord,
   Currency,
   PaymentRequest,
-  PaymentRequestStatus,
   SubscriptionPlan,
   SubscriptionStatus,
   UserAccountSummary,
 } from '../shared/types';
+import { randomHex } from './cryptoVault';
+import {
+  deleteServerDoc,
+  fetchBusinessDocWithUserToken,
+  getServerDoc,
+  listServerCollection,
+  setServerDoc,
+} from './firestoreRest';
 import { getStorePlatformAiStatus } from './platformAiManager';
+import { getEnvVar } from './runtimeEnv';
 
-const VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
-const PLANS_FILE = path.resolve(VAULT_DIR, 'subscription-plans.json');
-const SUBSCRIPTIONS_FILE = path.resolve(VAULT_DIR, 'business-subscriptions.json');
-const PAYMENT_REQUESTS_FILE = path.resolve(VAULT_DIR, 'payment-requests.json');
-const USERS_REGISTRY_FILE = path.resolve(VAULT_DIR, 'users-registry.json');
-const BUSINESSES_REGISTRY_FILE = path.resolve(VAULT_DIR, 'businesses-registry.json');
-const AUDIT_LOGS_FILE = path.resolve(VAULT_DIR, 'admin-audit-logs.json');
-const ADMIN_ROLES_FILE = path.resolve(VAULT_DIR, 'admin-roles.json');
+const PLANS_COLLECTION = '_serverPlans';
+const SUBSCRIPTIONS_COLLECTION = '_serverSubscriptions';
+const PAYMENT_REQUESTS_COLLECTION = '_serverPaymentRequests';
+const BUSINESSES_COLLECTION = '_serverBusinesses';
+const USERS_COLLECTION = '_serverUsers';
+const ADMIN_ROLES_COLLECTION = '_serverAdmins';
+const AUDIT_LOGS_COLLECTION = '_serverAuditLogs';
 
-function ensureVaultDir() {
-  if (!fs.existsSync(VAULT_DIR)) {
-    fs.mkdirSync(VAULT_DIR, { recursive: true });
-  }
+export interface RegisteredBusinessRecord {
+  id: string;
+  ownerId: string;
+  ownerEmail?: string;
+  name: string;
+  category: string;
+  description: string;
+  language: string;
+  currency: Currency;
+  isSuspended: boolean;
+  suspendedReason?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
-function readJsonFile<T>(filePath: string, fallback: T): T {
-  try {
-    ensureVaultDir();
-    if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2), 'utf8');
-      return fallback;
-    }
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(raw) as T;
-  } catch (err) {
-    console.warn(`[Vault] Failed to read ${filePath}:`, err);
-    return fallback;
-  }
-}
-
-function writeJsonFile<T>(filePath: string, data: T): void {
-  try {
-    ensureVaultDir();
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-  } catch (err) {
-    console.error(`[Vault] Failed to write ${filePath}:`, err);
-  }
-}
-
-// ── Default Subscription Plans ──────────────────────────────────────────────
 export function getDefaultPlans(): SubscriptionPlan[] {
   const now = new Date().toISOString();
   return [
@@ -122,7 +110,7 @@ export function getDefaultPlans(): SubscriptionPlan[] {
         allowedFeatures: ['auto_reply', 'suggested_reply', 'order_extraction', 'advanced_ai'],
         advancedAiAccess: true,
       },
-      productLimit: -1, // Unlimited
+      productLimit: -1,
       teamMemberLimit: 10,
       channelLimit: 3,
       enabled: true,
@@ -140,7 +128,7 @@ export function getDefaultPlans(): SubscriptionPlan[] {
       currency: 'DZD',
       durationDays: 30,
       aiLimits: {
-        messagesPerMonth: -1, // Unlimited
+        messagesPerMonth: -1,
         dailyUsageLimit: 1000,
         maxActiveConversations: -1,
         allowedFeatures: ['auto_reply', 'suggested_reply', 'order_extraction', 'advanced_ai'],
@@ -158,71 +146,70 @@ export function getDefaultPlans(): SubscriptionPlan[] {
 }
 
 // ── Plans API ───────────────────────────────────────────────────────────────
-export function getAllPlans(): SubscriptionPlan[] {
-  const plans = readJsonFile<SubscriptionPlan[]>(PLANS_FILE, []);
-  if (!plans || plans.length === 0) {
+export async function getAllPlans(): Promise<SubscriptionPlan[]> {
+  const rows = await listServerCollection<SubscriptionPlan>(PLANS_COLLECTION);
+  if (rows.length === 0) {
     const defaults = getDefaultPlans();
-    writeJsonFile(PLANS_FILE, defaults);
+    for (const plan of defaults) {
+      await setServerDoc(PLANS_COLLECTION, plan.id, plan);
+    }
     return defaults;
   }
-  return plans;
+  const order = ['free', 'starter', 'pro', 'business'];
+  return rows
+    .map((r) => r.data)
+    .sort((a, b) => {
+      const ia = order.indexOf(a.id);
+      const ib = order.indexOf(b.id);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.priceMonthly - b.priceMonthly;
+    });
 }
 
-export function getPlanById(planId: string): SubscriptionPlan | undefined {
-  const plans = getAllPlans();
+export async function getPlanById(planId: string): Promise<SubscriptionPlan | undefined> {
+  const doc = await getServerDoc<SubscriptionPlan>(PLANS_COLLECTION, planId);
+  if (doc) return doc;
+  const plans = await getAllPlans();
   return plans.find((p) => p.id === planId);
 }
 
-export function upsertPlan(plan: SubscriptionPlan, adminEmail: string, adminUid: string): SubscriptionPlan {
-  const plans = getAllPlans();
-  const existingIdx = plans.findIndex((p) => p.id === plan.id);
+export async function upsertPlan(
+  plan: SubscriptionPlan,
+  adminEmail: string,
+  adminUid: string
+): Promise<SubscriptionPlan> {
+  const existing = await getServerDoc<SubscriptionPlan>(PLANS_COLLECTION, plan.id);
   const now = new Date().toISOString();
-  let updatedPlan: SubscriptionPlan;
+  const updatedPlan: SubscriptionPlan = existing
+    ? { ...existing, ...plan, updatedAt: now }
+    : { ...plan, createdAt: now, updatedAt: now };
 
-  if (existingIdx >= 0) {
-    updatedPlan = {
-      ...plans[existingIdx],
-      ...plan,
-      updatedAt: now,
-    };
-    plans[existingIdx] = updatedPlan;
-    recordAuditLog({
-      adminEmail,
-      adminUid,
-      action: 'UPDATE_PLAN',
-      targetType: 'plan',
-      targetId: plan.id,
-      targetName: plan.name,
-      details: `Updated plan ${plan.name} (${plan.id}). Monthly: ${plan.priceMonthly} ${plan.currency}`,
-    });
-  } else {
-    updatedPlan = {
-      ...plan,
-      createdAt: now,
-      updatedAt: now,
-    };
-    plans.push(updatedPlan);
-    recordAuditLog({
-      adminEmail,
-      adminUid,
-      action: 'CREATE_PLAN',
-      targetType: 'plan',
-      targetId: plan.id,
-      targetName: plan.name,
-      details: `Created new plan ${plan.name} (${plan.id}). Monthly: ${plan.priceMonthly} ${plan.currency}`,
-    });
-  }
-
-  writeJsonFile(PLANS_FILE, plans);
+  await setServerDoc(PLANS_COLLECTION, plan.id, updatedPlan);
+  await recordAuditLog({
+    adminEmail,
+    adminUid,
+    action: existing ? 'UPDATE_PLAN' : 'CREATE_PLAN',
+    targetType: 'plan',
+    targetId: plan.id,
+    targetName: plan.name,
+    details: `${existing ? 'Updated' : 'Created'} plan ${plan.name} (${plan.id}). Monthly: ${
+      plan.priceMonthly
+    } ${plan.currency}`,
+  });
   return updatedPlan;
 }
 
-export function deletePlan(planId: string, adminEmail: string, adminUid: string): { ok: boolean; error?: string } {
-  const subscriptions = getAllSubscriptions();
+export async function deletePlan(
+  planId: string,
+  adminEmail: string,
+  adminUid: string
+): Promise<{ ok: boolean; error?: string }> {
+  const subscriptions = await getAllSubscriptions();
   const activeUsage = subscriptions.filter(
     (s) => s.planId === planId && (s.status === 'active' || s.status === 'trialing')
   );
-
   if (activeUsage.length > 0) {
     return {
       ok: false,
@@ -230,14 +217,13 @@ export function deletePlan(planId: string, adminEmail: string, adminUid: string)
     };
   }
 
-  const plans = getAllPlans();
-  const filtered = plans.filter((p) => p.id !== planId);
-  if (filtered.length === plans.length) {
+  const existing = await getServerDoc<SubscriptionPlan>(PLANS_COLLECTION, planId);
+  if (!existing) {
     return { ok: false, error: 'Plan not found.' };
   }
 
-  writeJsonFile(PLANS_FILE, filtered);
-  recordAuditLog({
+  await deleteServerDoc(PLANS_COLLECTION, planId);
+  await recordAuditLog({
     adminEmail,
     adminUid,
     action: 'DELETE_PLAN',
@@ -249,28 +235,34 @@ export function deletePlan(planId: string, adminEmail: string, adminUid: string)
 }
 
 // ── Subscriptions API ───────────────────────────────────────────────────────
-export function getAllSubscriptions(): BusinessSubscriptionRecord[] {
-  return readJsonFile<BusinessSubscriptionRecord[]>(SUBSCRIPTIONS_FILE, []);
+export async function getAllSubscriptions(): Promise<BusinessSubscriptionRecord[]> {
+  const rows = await listServerCollection<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION);
+  return rows.map((r) => r.data);
 }
 
-export function getBusinessSubscription(businessId: string): BusinessSubscriptionRecord {
-  const subs = getAllSubscriptions();
-  const found = subs.find((s) => s.businessId === businessId);
+export async function updateSubscriptionRecord(sub: BusinessSubscriptionRecord): Promise<void> {
+  const next: BusinessSubscriptionRecord = {
+    ...sub,
+    updatedAt: new Date().toISOString(),
+  };
+  await setServerDoc(SUBSCRIPTIONS_COLLECTION, sub.businessId, next);
+}
+
+export async function getBusinessSubscription(businessId: string): Promise<BusinessSubscriptionRecord> {
+  const found = await getServerDoc<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION, businessId);
   if (found) {
-    // Check if subscription has expired
-    const now = new Date().getTime();
+    const now = Date.now();
     const expiry = new Date(found.expiresAt).getTime();
     if (found.status === 'active' && now > expiry) {
       found.status = 'expired';
       found.updatedAt = new Date().toISOString();
-      updateSubscriptionRecord(found);
+      await updateSubscriptionRecord(found);
     }
     return found;
   }
 
-  // Generate starter trial if none exists
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000); // 14 days trial
+  const expiresAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
   const starter: BusinessSubscriptionRecord = {
     id: `sub_${businessId}`,
     businessId,
@@ -290,23 +282,11 @@ export function getBusinessSubscription(businessId: string): BusinessSubscriptio
     updatedAt: now.toISOString(),
   };
 
-  subs.push(starter);
-  writeJsonFile(SUBSCRIPTIONS_FILE, subs);
+  await setServerDoc(SUBSCRIPTIONS_COLLECTION, businessId, starter);
   return starter;
 }
 
-export function updateSubscriptionRecord(sub: BusinessSubscriptionRecord): void {
-  const subs = getAllSubscriptions();
-  const idx = subs.findIndex((s) => s.id === sub.id || s.businessId === sub.businessId);
-  if (idx >= 0) {
-    subs[idx] = { ...subs[idx], ...sub, updatedAt: new Date().toISOString() };
-  } else {
-    subs.push(sub);
-  }
-  writeJsonFile(SUBSCRIPTIONS_FILE, subs);
-}
-
-export function activateSubscriptionManual(params: {
+export async function activateSubscriptionManual(params: {
   businessId: string;
   businessName?: string;
   ownerEmail?: string;
@@ -316,9 +296,10 @@ export function activateSubscriptionManual(params: {
   adminEmail: string;
   adminUid: string;
   notes?: string;
-}): BusinessSubscriptionRecord {
-  const plan = getPlanById(params.planId) || getAllPlans()[0];
-  const duration = params.durationDays || (params.billingCycle === 'yearly' ? 365 : plan.durationDays || 30);
+}): Promise<BusinessSubscriptionRecord> {
+  const plan = (await getPlanById(params.planId)) || (await getAllPlans())[0];
+  const duration =
+    params.durationDays || (params.billingCycle === 'yearly' ? 365 : plan.durationDays || 30);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + duration * 24 * 60 * 60 * 1000);
 
@@ -342,30 +323,29 @@ export function activateSubscriptionManual(params: {
     updatedAt: now.toISOString(),
   };
 
-  updateSubscriptionRecord(subRecord);
-
-  recordAuditLog({
+  await updateSubscriptionRecord(subRecord);
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: 'ACTIVATE_SUBSCRIPTION',
     targetType: 'subscription',
     targetId: subRecord.id,
     targetName: subRecord.businessName,
-    details: `Manually activated ${plan.name} for business ${params.businessId} until ${expiresAt.toLocaleDateString()}`,
+    details: `Manually activated ${plan.name} for business ${params.businessId} until ${expiresAt.toISOString()}`,
   });
 
   return subRecord;
 }
 
-export function updateSubscriptionStatus(params: {
+export async function updateSubscriptionStatus(params: {
   businessId: string;
   status: SubscriptionStatus;
   reason?: string;
   extendDays?: number;
   adminEmail: string;
   adminUid: string;
-}): BusinessSubscriptionRecord {
-  const sub = getBusinessSubscription(params.businessId);
+}): Promise<BusinessSubscriptionRecord> {
+  const sub = await getBusinessSubscription(params.businessId);
   sub.status = params.status;
   if (params.reason) {
     sub.suspendedReason = params.reason;
@@ -379,27 +359,32 @@ export function updateSubscriptionStatus(params: {
     }
   }
   sub.updatedAt = new Date().toISOString();
-  updateSubscriptionRecord(sub);
+  await updateSubscriptionRecord(sub);
 
-  recordAuditLog({
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: `SUBSCRIPTION_${params.status.toUpperCase()}`,
     targetType: 'subscription',
     targetId: sub.id,
     targetName: sub.businessName,
-    details: `Updated subscription for business ${params.businessId} to ${params.status}. ${params.reason ? `Reason: ${params.reason}` : ''} ${params.extendDays ? `Extended by ${params.extendDays} days.` : ''}`,
+    details: `Updated subscription for business ${params.businessId} to ${params.status}. ${
+      params.reason ? `Reason: ${params.reason}` : ''
+    } ${params.extendDays ? `Extended by ${params.extendDays} days.` : ''}`,
   });
 
   return sub;
 }
 
 // ── Payment Requests API ────────────────────────────────────────────────────
-export function getAllPaymentRequests(): PaymentRequest[] {
-  return readJsonFile<PaymentRequest[]>(PAYMENT_REQUESTS_FILE, []);
+export async function getAllPaymentRequests(): Promise<PaymentRequest[]> {
+  const rows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
+  return rows
+    .map((r) => r.data)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
-export function createPaymentRequest(params: {
+export async function createPaymentRequest(params: {
   businessId: string;
   businessName: string;
   ownerId: string;
@@ -410,13 +395,14 @@ export function createPaymentRequest(params: {
   proofFileName?: string;
   referenceNumber?: string;
   customerNotes?: string;
-}): PaymentRequest {
-  const plan = getPlanById(params.planId) || getAllPlans()[1]; // Starter fallback
+}): Promise<PaymentRequest> {
+  const plans = await getAllPlans();
+  const plan = (await getPlanById(params.planId)) || plans[1] || plans[0];
   const amount = params.billingCycle === 'yearly' ? plan.priceYearly : plan.priceMonthly;
   const now = new Date().toISOString();
 
   const req: PaymentRequest = {
-    id: `payreq_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    id: `payreq_${Date.now()}_${randomHex(4)}`,
     businessId: params.businessId,
     businessName: params.businessName,
     ownerId: params.ownerId,
@@ -435,22 +421,24 @@ export function createPaymentRequest(params: {
     updatedAt: now,
   };
 
-  const all = getAllPaymentRequests();
-  all.unshift(req);
-  writeJsonFile(PAYMENT_REQUESTS_FILE, all);
+  await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
   return req;
 }
 
-export function reviewPaymentRequest(params: {
+export async function reviewPaymentRequest(params: {
   requestId: string;
   status: 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
   adminNotes?: string;
   durationDays?: number;
   adminEmail: string;
   adminUid: string;
-}): { ok: boolean; request?: PaymentRequest; subscription?: BusinessSubscriptionRecord; error?: string } {
-  const requests = getAllPaymentRequests();
-  const req = requests.find((r) => r.id === params.requestId);
+}): Promise<{
+  ok: boolean;
+  request?: PaymentRequest;
+  subscription?: BusinessSubscriptionRecord;
+  error?: string;
+}> {
+  const req = await getServerDoc<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION, params.requestId);
   if (!req) {
     return { ok: false, error: 'Payment request not found.' };
   }
@@ -465,8 +453,7 @@ export function reviewPaymentRequest(params: {
   let activatedSub: BusinessSubscriptionRecord | undefined;
 
   if (params.status === 'APPROVED') {
-    // Activate the subscription
-    activatedSub = activateSubscriptionManual({
+    activatedSub = await activateSubscriptionManual({
       businessId: req.businessId,
       businessName: req.businessName,
       ownerEmail: req.ownerEmail,
@@ -475,43 +462,31 @@ export function reviewPaymentRequest(params: {
       durationDays: params.durationDays,
       adminEmail: params.adminEmail,
       adminUid: params.adminUid,
-      notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${params.adminNotes || ''}`,
+      notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${
+        params.adminNotes || ''
+      }`,
     });
     req.activatedSubscriptionId = activatedSub.id;
   }
 
-  writeJsonFile(PAYMENT_REQUESTS_FILE, requests);
-
-  recordAuditLog({
+  await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: `PAYMENT_${params.status}`,
     targetType: 'payment_request',
     targetId: req.id,
     targetName: req.businessName,
-    details: `${params.status} payment request for ${req.businessName} (${req.amount} ${req.currency}, plan: ${req.planName}). Notes: ${params.adminNotes || 'None'}`,
+    details: `${params.status} payment request for ${req.businessName} (${req.amount} ${
+      req.currency
+    }, plan: ${req.planName}). Notes: ${params.adminNotes || 'None'}`,
   });
 
   return { ok: true, request: req, subscription: activatedSub };
 }
 
 // ── Users & Businesses Registry API ─────────────────────────────────────────
-interface RegisteredBusinessRecord {
-  id: string;
-  ownerId: string;
-  ownerEmail?: string;
-  name: string;
-  category: string;
-  description: string;
-  language: string;
-  currency: Currency;
-  isSuspended: boolean;
-  suspendedReason?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export function registerOrUpdateBusiness(business: {
+export async function registerOrUpdateBusiness(business: {
   id: string;
   ownerId: string;
   ownerEmail?: string;
@@ -520,54 +495,37 @@ export function registerOrUpdateBusiness(business: {
   description?: string;
   language: string;
   currency: Currency;
-}): void {
-  const all = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  const idx = all.findIndex((b) => b.id === business.id);
+}): Promise<void> {
+  const existing = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, business.id);
   const now = new Date().toISOString();
-  if (idx >= 0) {
-    all[idx] = {
-      ...all[idx],
-      ...business,
-      description: business.description || all[idx].description,
-      updatedAt: now,
-    };
-  } else {
-    all.push({
-      id: business.id,
-      ownerId: business.ownerId,
-      ownerEmail: business.ownerEmail || '',
-      name: business.name,
-      category: business.category,
-      description: business.description || '',
-      language: business.language,
-      currency: business.currency,
-      isSuspended: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  writeJsonFile(BUSINESSES_REGISTRY_FILE, all);
+  const next: RegisteredBusinessRecord = existing
+    ? {
+        ...existing,
+        ...business,
+        description: business.description || existing.description,
+        updatedAt: now,
+      }
+    : {
+        id: business.id,
+        ownerId: business.ownerId,
+        ownerEmail: business.ownerEmail || '',
+        name: business.name,
+        category: business.category,
+        description: business.description || '',
+        language: business.language,
+        currency: business.currency,
+        isSuspended: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+  await setServerDoc(BUSINESSES_COLLECTION, business.id, next);
 }
 
-export function getRegisteredBusiness(businessId: string): RegisteredBusinessRecord | undefined {
-  const all = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  return all.find((b) => b.id === businessId);
-}
-
-function getFirebaseConfigForRest(): { projectId: string; databaseId: string } | null {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
-      projectId?: string;
-      firestoreDatabaseId?: string;
-    };
-    if (parsed.projectId && parsed.firestoreDatabaseId) {
-      return { projectId: parsed.projectId, databaseId: parsed.firestoreDatabaseId };
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
+export async function getRegisteredBusiness(
+  businessId: string
+): Promise<RegisteredBusinessRecord | undefined> {
+  const doc = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, businessId);
+  return doc || undefined;
 }
 
 export async function verifyStoreOwnership(params: {
@@ -581,7 +539,7 @@ export async function verifyStoreOwnership(params: {
     return { ok: false, status: 400, error: 'businessId and authenticated user are required.' };
   }
 
-  const existing = getRegisteredBusiness(businessId);
+  const existing = await getRegisteredBusiness(businessId);
   if (existing) {
     if (existing.ownerId === uid) {
       return { ok: true };
@@ -593,60 +551,27 @@ export async function verifyStoreOwnership(params: {
     };
   }
 
-  // Fallback: verify directly against Firestore business document using caller's ID token
-  const fb = getFirebaseConfigForRest();
-  if (fb && idToken) {
-    try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        fb.projectId
-      )}/databases/${encodeURIComponent(fb.databaseId)}/documents/businesses/${encodeURIComponent(
-        businessId
-      )}`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      try {
-        const resp = await fetch(url, {
-          headers: { Authorization: `Bearer ${idToken}` },
-          signal: controller.signal,
+  if (idToken) {
+    const remote = await fetchBusinessDocWithUserToken(businessId, idToken);
+    if (remote.ok && remote.ownerId) {
+      if (remote.ownerId === uid) {
+        await registerOrUpdateBusiness({
+          id: businessId,
+          ownerId: uid,
+          ownerEmail: email,
+          name: remote.name || `Store #${businessId.slice(0, 8)}`,
+          category: remote.category || 'General Store',
+          description: remote.description || '',
+          language: remote.language || 'ar',
+          currency: (remote.currency as Currency) || 'DZD',
         });
-        if (resp.ok) {
-          const docData = (await resp.json()) as {
-            fields?: {
-              ownerId?: { stringValue?: string };
-              name?: { stringValue?: string };
-              category?: { stringValue?: string };
-              description?: { stringValue?: string };
-              language?: { stringValue?: string };
-              currency?: { stringValue?: string };
-            };
-          };
-          const ownerId = docData.fields?.ownerId?.stringValue || '';
-          if (ownerId && ownerId === uid) {
-            registerOrUpdateBusiness({
-              id: businessId,
-              ownerId: uid,
-              ownerEmail: email,
-              name: docData.fields?.name?.stringValue || `Store #${businessId.slice(0, 8)}`,
-              category: docData.fields?.category?.stringValue || 'General Store',
-              description: docData.fields?.description?.stringValue || '',
-              language: docData.fields?.language?.stringValue || 'ar',
-              currency: (docData.fields?.currency?.stringValue as Currency) || 'DZD',
-            });
-            return { ok: true };
-          }
-          if (ownerId && ownerId !== uid) {
-            return {
-              ok: false,
-              status: 403,
-              error: 'Forbidden: You do not own this store account.',
-            };
-          }
-        }
-      } finally {
-        clearTimeout(timer);
+        return { ok: true };
       }
-    } catch {
-      // Fall through cleanly
+      return {
+        ok: false,
+        status: 403,
+        error: 'Forbidden: You do not own this store account.',
+      };
     }
   }
 
@@ -657,26 +582,26 @@ export async function verifyStoreOwnership(params: {
   };
 }
 
-export function setBusinessSuspension(params: {
+export async function setBusinessSuspension(params: {
   businessId: string;
   suspended: boolean;
   reason?: string;
   adminEmail: string;
   adminUid: string;
-}): { ok: boolean; business?: RegisteredBusinessRecord; error?: string } {
-  const all = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  const b = all.find((item) => item.id === params.businessId);
+}): Promise<{ ok: boolean; business?: RegisteredBusinessRecord; error?: string }> {
+  const b = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, params.businessId);
   if (!b) {
     return { ok: false, error: 'Business not found.' };
   }
 
   b.isSuspended = params.suspended;
-  b.suspendedReason = params.suspended ? params.reason || 'Account suspended by platform administrator.' : undefined;
+  b.suspendedReason = params.suspended
+    ? params.reason || 'Account suspended by platform administrator.'
+    : undefined;
   b.updatedAt = new Date().toISOString();
-  writeJsonFile(BUSINESSES_REGISTRY_FILE, all);
+  await setServerDoc(BUSINESSES_COLLECTION, b.id, b);
 
-  // Sync subscription status
-  const sub = getBusinessSubscription(params.businessId);
+  const sub = await getBusinessSubscription(params.businessId);
   if (params.suspended) {
     sub.status = 'suspended';
     sub.suspendedReason = b.suspendedReason;
@@ -684,62 +609,70 @@ export function setBusinessSuspension(params: {
     sub.status = new Date(sub.expiresAt).getTime() > Date.now() ? 'active' : 'expired';
     sub.suspendedReason = undefined;
   }
-  updateSubscriptionRecord(sub);
+  await updateSubscriptionRecord(sub);
 
-  recordAuditLog({
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: params.suspended ? 'SUSPEND_BUSINESS' : 'REACTIVATE_BUSINESS',
     targetType: 'business',
     targetId: b.id,
     targetName: b.name,
-    details: `${params.suspended ? 'Suspended' : 'Reactivated'} business ${b.name} (${b.id}). Reason: ${params.reason || 'No reason provided'}`,
+    details: `${params.suspended ? 'Suspended' : 'Reactivated'} business ${b.name} (${b.id}). Reason: ${
+      params.reason || 'No reason provided'
+    }`,
   });
 
   return { ok: true, business: b };
 }
 
-export function registerOrUpdateUser(user: {
+export async function registerOrUpdateUser(user: {
   uid: string;
   email: string;
   displayName?: string;
   preferredLanguage?: 'ar' | 'fr' | 'en';
-}): void {
-  const users = readJsonFile<UserAccountSummary[]>(USERS_REGISTRY_FILE, []);
-  const idx = users.findIndex((u) => u.uid === user.uid || (user.email && u.email === user.email.toLowerCase()));
+}): Promise<void> {
+  const existing = await getServerDoc<UserAccountSummary>(USERS_COLLECTION, user.uid);
   const now = new Date().toISOString();
-
-  if (idx >= 0) {
-    users[idx].email = user.email ? user.email.toLowerCase() : users[idx].email;
-    users[idx].displayName = user.displayName || users[idx].displayName;
-    if (user.preferredLanguage) users[idx].preferredLanguage = user.preferredLanguage;
-    users[idx].lastActiveAt = now;
-  } else {
-    users.push({
-      uid: user.uid,
-      email: (user.email || '').toLowerCase(),
-      displayName: user.displayName || user.email?.split('@')[0] || 'User',
-      preferredLanguage: user.preferredLanguage || 'ar',
-      status: 'active',
-      role: 'user',
-      businessCount: 0,
-      businesses: [],
-      createdAt: now,
-      lastActiveAt: now,
-    });
-  }
-  writeJsonFile(USERS_REGISTRY_FILE, users);
+  const next: UserAccountSummary = existing
+    ? {
+        ...existing,
+        email: user.email ? user.email.toLowerCase() : existing.email,
+        displayName: user.displayName || existing.displayName,
+        preferredLanguage: user.preferredLanguage || existing.preferredLanguage,
+        lastActiveAt: now,
+      }
+    : {
+        uid: user.uid,
+        email: (user.email || '').toLowerCase(),
+        displayName: user.displayName || user.email?.split('@')[0] || 'User',
+        preferredLanguage: user.preferredLanguage || 'ar',
+        status: 'active',
+        role: 'user',
+        businessCount: 0,
+        businesses: [],
+        createdAt: now,
+        lastActiveAt: now,
+      };
+  await setServerDoc(USERS_COLLECTION, user.uid, next);
 }
 
-export function getAllUsersSummary(): UserAccountSummary[] {
-  const users = readJsonFile<UserAccountSummary[]>(USERS_REGISTRY_FILE, []);
-  const businesses = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  const subscriptions = getAllSubscriptions();
+export async function getAllUsersSummary(): Promise<UserAccountSummary[]> {
+  const [userRows, bizRows, subscriptions] = await Promise.all([
+    listServerCollection<UserAccountSummary>(USERS_COLLECTION),
+    listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION),
+    getAllSubscriptions(),
+  ]);
+
+  const users = userRows.map((r) => r.data);
+  const businesses = bizRows.map((r) => r.data);
 
   return users.map((u) => {
     const userBusinesses = businesses.filter((b) => b.ownerId === u.uid || b.ownerEmail === u.email);
     const primaryBusiness = userBusinesses[0];
-    const sub = primaryBusiness ? subscriptions.find((s) => s.businessId === primaryBusiness.id) : undefined;
+    const sub = primaryBusiness
+      ? subscriptions.find((s) => s.businessId === primaryBusiness.id)
+      : undefined;
 
     return {
       ...u,
@@ -760,15 +693,14 @@ export function getAllUsersSummary(): UserAccountSummary[] {
   });
 }
 
-export function setUserAccountStatus(params: {
+export async function setUserAccountStatus(params: {
   uid: string;
   status: 'active' | 'suspended' | 'deactivated';
   reason?: string;
   adminEmail: string;
   adminUid: string;
-}): { ok: boolean; user?: UserAccountSummary; error?: string } {
-  const users = readJsonFile<UserAccountSummary[]>(USERS_REGISTRY_FILE, []);
-  const u = users.find((item) => item.uid === params.uid);
+}): Promise<{ ok: boolean; user?: UserAccountSummary; error?: string }> {
+  const u = await getServerDoc<UserAccountSummary>(USERS_COLLECTION, params.uid);
   if (!u) {
     return { ok: false, error: 'User not found in registry.' };
   }
@@ -777,80 +709,83 @@ export function setUserAccountStatus(params: {
   if (params.reason) {
     u.notes = params.reason;
   }
-  writeJsonFile(USERS_REGISTRY_FILE, users);
+  await setServerDoc(USERS_COLLECTION, u.uid, u);
 
-  // If user is suspended, also mark their businesses as suspended
-  const businesses = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
+  const bizRows = await listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION);
   let affectedBusinesses = 0;
-  for (const b of businesses) {
+  for (const row of bizRows) {
+    const b = row.data;
     if (b.ownerId === u.uid || b.ownerEmail === u.email) {
       b.isSuspended = params.status !== 'active';
       b.suspendedReason = params.reason || `Owner account ${params.status}`;
+      b.updatedAt = new Date().toISOString();
+      await setServerDoc(BUSINESSES_COLLECTION, b.id, b);
       affectedBusinesses += 1;
-      const sub = getBusinessSubscription(b.id);
+      const sub = await getBusinessSubscription(b.id);
       sub.status = params.status !== 'active' ? 'suspended' : 'active';
-      updateSubscriptionRecord(sub);
+      await updateSubscriptionRecord(sub);
     }
   }
-  if (affectedBusinesses > 0) {
-    writeJsonFile(BUSINESSES_REGISTRY_FILE, businesses);
-  }
 
-  recordAuditLog({
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: `USER_${params.status.toUpperCase()}`,
     targetType: 'user',
     targetId: u.uid,
     targetName: u.email,
-    details: `Updated user ${u.email} status to ${params.status}. Reason: ${params.reason || 'None'}. Affected businesses: ${affectedBusinesses}`,
+    details: `Updated user ${u.email} status to ${params.status}. Reason: ${
+      params.reason || 'None'
+    }. Affected businesses: ${affectedBusinesses}`,
   });
 
   return { ok: true, user: u };
 }
 
 // ── Admin Roles & Access Management ─────────────────────────────────────────
-export function getAllAdminRoles(): AdminUserRecord[] {
-  const list = readJsonFile<AdminUserRecord[]>(ADMIN_ROLES_FILE, []);
-  // Ensure default super admins are always seeded
-  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+function adminRoleDocId(email: string): string {
+  return email.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+}
+
+export async function getAllAdminRoles(): Promise<AdminUserRecord[]> {
+  const rows = await listServerCollection<AdminUserRecord>(ADMIN_ROLES_COLLECTION);
+  const list = rows.map((r) => r.data);
+
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
   const defaultEmails = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
   if (superAdminEnv) defaultEmails.unshift(superAdminEnv);
 
   const now = new Date().toISOString();
-  let changed = false;
   for (const email of defaultEmails) {
     if (!list.some((a) => a.email.toLowerCase() === email)) {
-      list.push({
-        uid: `admin_${crypto.randomBytes(6).toString('hex')}`,
+      const seeded: AdminUserRecord = {
+        uid: `admin_${randomHex(6)}`,
         email,
         displayName: email.split('@')[0],
         role: 'super_admin',
         status: 'active',
         grantedBy: 'system_bootstrap',
         grantedAt: now,
-      });
-      changed = true;
+      };
+      list.push(seeded);
+      await setServerDoc(ADMIN_ROLES_COLLECTION, adminRoleDocId(email), seeded);
     }
-  }
-  if (changed) {
-    writeJsonFile(ADMIN_ROLES_FILE, list);
   }
   return list;
 }
 
-export function grantAdminRole(params: {
+export async function grantAdminRole(params: {
   email: string;
   role: 'super_admin' | 'platform_admin' | 'billing_admin' | 'support_admin';
   grantedByEmail: string;
   grantedByUid: string;
-}): { ok: boolean; admin?: AdminUserRecord; error?: string } {
+}): Promise<{ ok: boolean; admin?: AdminUserRecord; error?: string }> {
   const cleanEmail = params.email.trim().toLowerCase();
   if (!cleanEmail.includes('@')) {
     return { ok: false, error: 'Invalid email address.' };
   }
 
-  const admins = getAllAdminRoles();
+  const admins = await getAllAdminRoles();
   const existing = admins.find((a) => a.email.toLowerCase() === cleanEmail);
   const now = new Date().toISOString();
 
@@ -859,8 +794,8 @@ export function grantAdminRole(params: {
     existing.status = 'active';
     existing.grantedBy = params.grantedByEmail;
     existing.grantedAt = now;
-    writeJsonFile(ADMIN_ROLES_FILE, admins);
-    recordAuditLog({
+    await setServerDoc(ADMIN_ROLES_COLLECTION, adminRoleDocId(cleanEmail), existing);
+    await recordAuditLog({
       adminEmail: params.grantedByEmail,
       adminUid: params.grantedByUid,
       action: 'UPDATE_ADMIN_ROLE',
@@ -873,7 +808,7 @@ export function grantAdminRole(params: {
   }
 
   const newAdmin: AdminUserRecord = {
-    uid: `admin_${crypto.randomBytes(6).toString('hex')}`,
+    uid: `admin_${randomHex(6)}`,
     email: cleanEmail,
     displayName: cleanEmail.split('@')[0],
     role: params.role,
@@ -882,10 +817,8 @@ export function grantAdminRole(params: {
     grantedAt: now,
   };
 
-  admins.push(newAdmin);
-  writeJsonFile(ADMIN_ROLES_FILE, admins);
-
-  recordAuditLog({
+  await setServerDoc(ADMIN_ROLES_COLLECTION, adminRoleDocId(cleanEmail), newAdmin);
+  await recordAuditLog({
     adminEmail: params.grantedByEmail,
     adminUid: params.grantedByUid,
     action: 'GRANT_ADMIN_ROLE',
@@ -898,26 +831,29 @@ export function grantAdminRole(params: {
   return { ok: true, admin: newAdmin };
 }
 
-export function revokeAdminRole(params: {
+export async function revokeAdminRole(params: {
   email: string;
   adminEmail: string;
   adminUid: string;
-}): { ok: boolean; error?: string } {
+}): Promise<{ ok: boolean; error?: string }> {
   const cleanEmail = params.email.trim().toLowerCase();
-  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
-  if (cleanEmail === superAdminEnv || cleanEmail === 'ramimc679@gmail.com') {
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
+  if (
+    cleanEmail === superAdminEnv ||
+    cleanEmail === 'ramimc679@gmail.com' ||
+    cleanEmail === 'ramibusnes@gmail.com'
+  ) {
     return { ok: false, error: 'Cannot revoke primary Super Administrator.' };
   }
 
-  const admins = getAllAdminRoles();
-  const filtered = admins.filter((a) => a.email.toLowerCase() !== cleanEmail);
-  if (filtered.length === admins.length) {
+  const admins = await getAllAdminRoles();
+  const found = admins.find((a) => a.email.toLowerCase() === cleanEmail);
+  if (!found) {
     return { ok: false, error: 'Admin not found.' };
   }
 
-  writeJsonFile(ADMIN_ROLES_FILE, filtered);
-
-  recordAuditLog({
+  await deleteServerDoc(ADMIN_ROLES_COLLECTION, adminRoleDocId(cleanEmail));
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: 'REVOKE_ADMIN_ROLE',
@@ -930,21 +866,23 @@ export function revokeAdminRole(params: {
   return { ok: true };
 }
 
-export function bootstrapSuperAdmin(params: {
+export async function bootstrapSuperAdmin(params: {
   email: string;
   uid: string;
   bootstrapSecret?: string;
-}): { ok: boolean; error?: string } {
+}): Promise<{ ok: boolean; error?: string }> {
   const cleanEmail = params.email.trim().toLowerCase();
-  const configuredSuperEmail = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
-  const configuredSecret = process.env.SUPER_ADMIN_BOOTSTRAP_SECRET?.trim();
+  const configuredSuperEmail = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
+  const configuredSecret = getEnvVar('SUPER_ADMIN_BOOTSTRAP_SECRET')?.trim();
 
   const isConfiguredEmail =
     (configuredSuperEmail && cleanEmail === configuredSuperEmail) ||
     cleanEmail === 'ramimc679@gmail.com' ||
     cleanEmail === 'ramibusnes@gmail.com';
 
-  const isSecretMatch = configuredSecret && params.bootstrapSecret && params.bootstrapSecret.trim() === configuredSecret;
+  const isSecretMatch =
+    Boolean(configuredSecret && params.bootstrapSecret) &&
+    params.bootstrapSecret!.trim() === configuredSecret;
 
   if (!isConfiguredEmail && !isSecretMatch) {
     return {
@@ -953,7 +891,7 @@ export function bootstrapSuperAdmin(params: {
     };
   }
 
-  grantAdminRole({
+  await grantAdminRole({
     email: cleanEmail,
     role: 'super_admin',
     grantedByEmail: 'bootstrap_flow',
@@ -964,19 +902,27 @@ export function bootstrapSuperAdmin(params: {
 }
 
 // ── Audit Logs API ──────────────────────────────────────────────────────────
-export function recordAuditLog(log: {
+export async function recordAuditLog(log: {
   adminEmail: string;
   adminUid: string;
   action: string;
-  targetType: 'user' | 'business' | 'plan' | 'subscription' | 'payment_request' | 'ai_provider' | 'meta_config' | 'system' | 'admin';
+  targetType:
+    | 'user'
+    | 'business'
+    | 'plan'
+    | 'subscription'
+    | 'payment_request'
+    | 'ai_provider'
+    | 'meta_config'
+    | 'system'
+    | 'admin';
   targetId: string;
   targetName?: string;
   details: string;
   ipAddress?: string;
-}): AdminAuditLog {
-  const logs = readJsonFile<AdminAuditLog[]>(AUDIT_LOGS_FILE, []);
+}): Promise<AdminAuditLog> {
   const entry: AdminAuditLog = {
-    id: `audit_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    id: `audit_${Date.now()}_${randomHex(4)}`,
     adminEmail: log.adminEmail,
     adminUid: log.adminUid,
     action: log.action,
@@ -988,25 +934,30 @@ export function recordAuditLog(log: {
     timestamp: new Date().toISOString(),
   };
 
-  logs.unshift(entry);
-  // Keep last 1,000 logs
-  if (logs.length > 1000) logs.length = 1000;
-  writeJsonFile(AUDIT_LOGS_FILE, logs);
+  await setServerDoc(AUDIT_LOGS_COLLECTION, entry.id, entry).catch(() => {});
   return entry;
 }
 
-export function getAdminAuditLogs(limit = 100): AdminAuditLog[] {
-  const logs = readJsonFile<AdminAuditLog[]>(AUDIT_LOGS_FILE, []);
-  return logs.slice(0, limit);
+export async function getAdminAuditLogs(limit = 100): Promise<AdminAuditLog[]> {
+  const rows = await listServerCollection<AdminAuditLog>(AUDIT_LOGS_COLLECTION, 500);
+  return rows
+    .map((r) => r.data)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, limit);
 }
 
 // ── Dashboard Real Statistics Aggregation ───────────────────────────────────
-export function getAdminDashboardStats(): AdminDashboardStats {
-  const users = readJsonFile<UserAccountSummary[]>(USERS_REGISTRY_FILE, []);
-  const businesses = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  const subscriptions = getAllSubscriptions();
-  const paymentRequests = getAllPaymentRequests();
-  const platformAiStatus = getStorePlatformAiStatus('admin_stats');
+export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
+  const [userRows, bizRows, subscriptions, paymentRequests, platformAiStatus] = await Promise.all([
+    listServerCollection<UserAccountSummary>(USERS_COLLECTION),
+    listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION),
+    getAllSubscriptions(),
+    getAllPaymentRequests(),
+    getStorePlatformAiStatus('admin_stats'),
+  ]);
+
+  const users = userRows.map((r) => r.data);
+  const businesses = bizRows.map((r) => r.data);
 
   const now = Date.now();
   let activeSubs = 0;
@@ -1038,9 +989,9 @@ export function getAdminDashboardStats(): AdminDashboardStats {
   const suspendedBiz = businesses.filter((b) => b.isSuspended).length;
 
   return {
-    totalUsers: Math.max(users.length, 1),
-    totalBusinesses: Math.max(businesses.length, 1),
-    activeBusinesses: Math.max(activeBiz, 1),
+    totalUsers: Math.max(users.length, 0),
+    totalBusinesses: Math.max(businesses.length, 0),
+    activeBusinesses: Math.max(activeBiz, 0),
     suspendedBusinesses: suspendedBiz,
     activeSubscriptions: activeSubs,
     expiredSubscriptions: expiredSubs,
@@ -1064,24 +1015,24 @@ export interface SubscriptionEnforcementCheck {
   limits?: SubscriptionPlan['aiLimits'];
 }
 
-export function enforceBusinessSubscription(
+export async function enforceBusinessSubscription(
   businessId: string,
-  feature: 'ai_reply' | 'add_product' | 'add_team_member' | 'channel_connect'
-): SubscriptionEnforcementCheck {
-  // Check if business is suspended
-  const businesses = readJsonFile<RegisteredBusinessRecord[]>(BUSINESSES_REGISTRY_FILE, []);
-  const b = businesses.find((item) => item.id === businessId);
+  _feature: 'ai_reply' | 'add_product' | 'add_team_member' | 'channel_connect'
+): Promise<SubscriptionEnforcementCheck> {
+  const b = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, businessId);
   if (b?.isSuspended) {
     return {
       allowed: false,
       httpStatus: 403,
       reasonCode: 'BUSINESS_SUSPENDED',
-      errorMessage: `This business account has been suspended by platform administration (${b.suspendedReason || 'Policy violation'}). Data remains safe. Contact support for assistance.`,
+      errorMessage: `This business account has been suspended by platform administration (${
+        b.suspendedReason || 'Policy violation'
+      }). Data remains safe. Contact support for assistance.`,
     };
   }
 
-  const sub = getBusinessSubscription(businessId);
-  const plan = getPlanById(sub.planId) || getAllPlans()[0];
+  const sub = await getBusinessSubscription(businessId);
+  const plan = (await getPlanById(sub.planId)) || (await getAllPlans())[0];
   const now = Date.now();
   const expiry = new Date(sub.expiresAt).getTime();
 
@@ -1090,7 +1041,9 @@ export function enforceBusinessSubscription(
       allowed: false,
       httpStatus: 403,
       reasonCode: 'SUBSCRIPTION_SUSPENDED',
-      errorMessage: `Subscription is suspended (${sub.suspendedReason || 'Admin action'}). Please review your account in Billing & Subscriptions.`,
+      errorMessage: `Subscription is suspended (${
+        sub.suspendedReason || 'Admin action'
+      }). Please review your account in Billing & Subscriptions.`,
     };
   }
 
@@ -1099,7 +1052,9 @@ export function enforceBusinessSubscription(
       allowed: false,
       httpStatus: 402,
       reasonCode: 'SUBSCRIPTION_EXPIRED',
-      errorMessage: `Your subscription to "${sub.planName}" has expired on ${new Date(sub.expiresAt).toLocaleDateString()}. Automated AI replies are restricted until renewal. All store data remains preserved.`,
+      errorMessage: `Your subscription to "${sub.planName}" has expired on ${new Date(
+        sub.expiresAt
+      ).toLocaleDateString()}. Automated AI replies are restricted until renewal. All store data remains preserved.`,
       planName: sub.planName,
     };
   }

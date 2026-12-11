@@ -22,6 +22,7 @@ import {
 } from '../shared/geminiChat';
 import {
   deleteGeminiChatFromFirestore,
+  getFirebaseAuthHeaders,
   loadGeminiChatsFromFirestore,
   saveGeminiChatToFirestore,
 } from '../services/firebaseClient';
@@ -220,9 +221,10 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
     setSessions(listWithUser);
 
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/gemini/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           model: activeSession.model,
           systemInstruction: activeSession.systemInstruction,

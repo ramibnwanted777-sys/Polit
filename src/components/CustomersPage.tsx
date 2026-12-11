@@ -4,11 +4,13 @@ import type { Customer, Language, NavSectionId, OrderChannel } from '../shared/t
 import type { WorkspaceState } from '../data/demoSeed';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
+import { saveCustomerToFirestore, deleteCustomerFromFirestore } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField } from './ui/Primitives';
 
 interface CustomersPageProps {
   workspace: WorkspaceState;
   language: Language;
+  isCloudAuth?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -17,6 +19,7 @@ interface CustomersPageProps {
 export const CustomersPage: React.FC<CustomersPageProps> = ({
   workspace,
   language,
+  isCloudAuth = false,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -47,7 +50,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     );
   }, [workspace.customers, search]);
 
-  const handleAddCustomer = (e: React.FormEvent) => {
+  const handleAddCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim()) return;
     const customer: Customer = {
@@ -64,6 +67,21 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveCustomerToFirestore(workspace.business.id, customer);
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+            ? 'تعذر حفظ بيانات العميل في السحابة.'
+            : 'Failed to save customer to cloud database.',
+          'error'
+        );
+        return;
+      }
+    }
     onUpdateWorkspace((prev) => ({
       ...prev,
       customers: [customer, ...prev.customers],
@@ -72,7 +90,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     setFullName('');
     setPhone('');
     setNotes('');
-    onToast(language === 'ar' ? 'تمت إضافة العميل.' : 'Customer added.', 'success');
+    onToast(language === 'ar' ? 'تمت إضافة وحفظ العميل.' : 'Customer added and saved.', 'success');
   };
 
   const handleExportCsv = () => {
@@ -263,10 +281,22 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                 size="sm"
                 variant="danger"
                 icon={<Trash2 className="w-3.5 h-3.5" />}
-                onClick={() => {
+                onClick={async () => {
+                  const targetId = selectedCustomer.id;
+                  if (isCloudAuth && !workspace.business.isDemo) {
+                    try {
+                      await deleteCustomerFromFirestore(workspace.business.id, targetId);
+                    } catch (err) {
+                      onToast(
+                        err instanceof Error ? err.message : 'Failed to delete customer from database.',
+                        'error'
+                      );
+                      return;
+                    }
+                  }
                   onUpdateWorkspace((prev) => ({
                     ...prev,
-                    customers: prev.customers.filter((c) => c.id !== selectedCustomer.id),
+                    customers: prev.customers.filter((c) => c.id !== targetId),
                   }));
                   setSelectedCustomer(null);
                   onToast(
@@ -279,8 +309,33 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
               >
                 {language === 'ar' ? 'حذف بيانات العميل' : 'Delete Customer Data'}
               </Button>
-              <Button size="sm" variant="primary" onClick={() => setSelectedCustomer(null)}>
-                {t.common.close}
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  const updatedCustomer: Customer = {
+                    ...selectedCustomer,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  if (isCloudAuth && !workspace.business.isDemo) {
+                    try {
+                      await saveCustomerToFirestore(workspace.business.id, updatedCustomer);
+                      onToast(
+                        language === 'ar' ? 'تم حفظ ملاحظات العميل.' : 'Customer notes saved.',
+                        'success'
+                      );
+                    } catch (err) {
+                      onToast(
+                        err instanceof Error ? err.message : 'Failed to save customer notes.',
+                        'error'
+                      );
+                      return;
+                    }
+                  }
+                  setSelectedCustomer(null);
+                }}
+              >
+                {language === 'ar' ? 'حفظ وإغلاق' : 'Save & Close'}
               </Button>
             </div>
           </div>

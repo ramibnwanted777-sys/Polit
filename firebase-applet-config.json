@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0647965242",
-  "appId": "1:339703001930:web:a04c8af1d2b5d5b19cc7b3",
-  "apiKey": "AIzaSyAHOa26CwlKkU1PH0CTtrZi-dvA5jWnj7c",
-  "authDomain": "gen-lang-client-0647965242.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-polit-13caffbd-c51f-4c1c-9f38-46248b3c8e81",
-  "storageBucket": "gen-lang-client-0647965242.firebasestorage.app",
-  "messagingSenderId": "339703001930",
+  "projectId": "order-pilot-ai-972df",
+  "appId": "",
+  "apiKey": "",
+  "authDomain": "order-pilot-ai-972df.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "order-pilot-ai-972df.firebasestorage.app",
+  "messagingSenderId": "",
   "measurementId": "",
-  "oAuthClientId": "339703001930-69sqruvdc43kmg5poepjngrmeb7oo9iu.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

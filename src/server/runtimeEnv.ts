@@ -1,0 +1,72 @@
+export interface AssetsFetcher {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+  props: Record<string, unknown>;
+}
+
+export interface WorkerEnv {
+  ASSETS?: AssetsFetcher;
+  APP_URL?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_DATABASE_ID?: string;
+  FIREBASE_SERVICE_ACCOUNT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+  API_KEY_ENCRYPTION_SECRET?: string;
+  GEMINI_API_KEY?: string;
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_WEBHOOK_VERIFY_TOKEN?: string;
+  META_GRAPH_API_VERSION?: string;
+  ADMIN_EMAILS?: string;
+  SUPER_ADMIN_EMAIL?: string;
+  SUPER_ADMIN_BOOTSTRAP_SECRET?: string;
+  PLATFORM_AI_DAILY_LIMIT_PER_BUSINESS?: string;
+  PORT?: string;
+}
+
+const DEFAULT_FIREBASE_PROJECT_ID = 'order-pilot-ai-972df';
+const DEFAULT_FIREBASE_DATABASE_ID = '(default)';
+
+const globalEnvHolder = globalThis as typeof globalThis & {
+  __orderPilotWorkerEnv?: Record<string, string | undefined>;
+};
+
+export function setWorkerEnv(env?: WorkerEnv | Record<string, unknown>): void {
+  if (!env || typeof env !== 'object') return;
+  const next: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') {
+      next[k] = v;
+    }
+  }
+  globalEnvHolder.__orderPilotWorkerEnv = next;
+}
+
+export function getEnvVar(key: string): string | undefined {
+  const fromWorker = globalEnvHolder.__orderPilotWorkerEnv?.[key];
+  if (typeof fromWorker === 'string' && fromWorker.length > 0) {
+    return fromWorker;
+  }
+  const nodeProcess = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  const fromProcess = nodeProcess?.env?.[key];
+  if (typeof fromProcess === 'string' && fromProcess.length > 0) {
+    return fromProcess;
+  }
+  return undefined;
+}
+
+export function getFirebaseProjectId(): string {
+  const raw = (getEnvVar('FIREBASE_PROJECT_ID') || '').trim();
+  if (!raw || raw.includes('gen-lang-client-0647965242') || raw.includes('ai-studio-polit-')) {
+    return DEFAULT_FIREBASE_PROJECT_ID;
+  }
+  return raw;
+}
+
+export function getFirebaseDatabaseId(): string {
+  return (getEnvVar('FIREBASE_DATABASE_ID') || '').trim() || DEFAULT_FIREBASE_DATABASE_ID;
+}

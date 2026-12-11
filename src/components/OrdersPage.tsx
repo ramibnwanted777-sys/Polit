@@ -17,11 +17,13 @@ import {
 } from '../shared/orderLogic';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
+import { saveOrderToFirestore } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
 
 interface OrdersPageProps {
   workspace: WorkspaceState;
   language: Language;
+  isCloudAuth?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -30,6 +32,7 @@ interface OrdersPageProps {
 export const OrdersPage: React.FC<OrdersPageProps> = ({
   workspace,
   language,
+  isCloudAuth = false,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -111,7 +114,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     );
   }, [workspace.orders, statusFilter]);
 
-  const handleTransition = (order: Order, nextStatus: OrderStatus, tracking?: string) => {
+  const handleTransition = async (order: Order, nextStatus: OrderStatus, tracking?: string) => {
     const check = canTransitionOrderStatus(order.status, nextStatus, true);
     if (!check.allowed) {
       onToast(check.reason || 'Transition not allowed.', 'error');
@@ -129,18 +132,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       return;
     }
 
+    const nextOrder: Order = {
+      ...updatedOrder,
+      status: nextStatus,
+      deliveryTrackingRef: tracking || updatedOrder.deliveryTrackingRef,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveOrderToFirestore(workspace.business.id, nextOrder);
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+            ? 'تعذر حفظ تحديث الطلب في قاعدة البيانات.'
+            : 'Failed to save order update to database.',
+          'error'
+        );
+        return;
+      }
+    }
+
     onUpdateWorkspace((prev) => ({
       ...prev,
-      orders: prev.orders.map((o) =>
-        o.id === updatedOrder.id
-          ? {
-              ...updatedOrder,
-              status: nextStatus,
-              deliveryTrackingRef: tracking || updatedOrder.deliveryTrackingRef,
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      ),
+      orders: prev.orders.map((o) => (o.id === nextOrder.id ? nextOrder : o)),
       academyProgress:
         nextStatus === 'approved' || nextStatus === 'delivered'
           ? { ...prev.academyProgress, orderWorkflowTested: true }
@@ -150,8 +167,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           id: `log_${Date.now()}`,
           businessId: prev.business.id,
           actorName: language === 'ar' ? 'المالك (مراجعة يدوية)' : 'Store Owner',
-          action: `${updatedOrder.orderCode} -> ${nextStatus}`,
-          target: `${updatedOrder.total} ${prev.business.currency}`,
+          action: `${nextOrder.orderCode} -> ${nextStatus}`,
+          target: `${nextOrder.total} ${prev.business.currency}`,
           createdAt: new Date().toISOString(),
         },
         ...prev.auditLogs,
@@ -164,13 +181,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setTrackingInput('');
     onToast(
       language === 'ar'
-        ? `تم تحديث حالة الطلب ${updatedOrder.orderCode} إلى ${t.statuses[nextStatus]}.`
-        : `Order ${updatedOrder.orderCode} updated to ${t.statuses[nextStatus]}.`,
+        ? `تم تحديث وحفظ حالة الطلب ${nextOrder.orderCode} إلى ${t.statuses[nextStatus]}.`
+        : `Order ${nextOrder.orderCode} updated to ${t.statuses[nextStatus]}.`,
       'success'
     );
   };
 
-  const handleCreateOrder = (e: React.FormEvent) => {
+  const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     const area = workspace.business.deliveryAreas.find((a) => a.id === selectedAreaId);
     const fee = area?.fee ?? 0;
@@ -201,6 +218,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveOrderToFirestore(workspace.business.id, newOrder);
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+            ? 'تعذر حفظ الطلب الجديد في قاعدة البيانات.'
+            : 'Failed to save new order to database.',
+          'error'
+        );
+        return;
+      }
+    }
+
     onUpdateWorkspace((prev) => ({
       ...prev,
       orders: [newOrder, ...prev.orders],
@@ -210,7 +243,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setCustPhone('');
     setCustAddress('');
     onToast(
-      language === 'ar' ? `تم إنشاء الطلب ${code} للمراجعة.` : `Order ${code} created.`,
+      language === 'ar' ? `تم إنشاء وحفظ الطلب ${code} للمراجعة.` : `Order ${code} created and saved.`,
       'success'
     );
   };
@@ -584,8 +617,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </Button>
                     <Button
                       variant="outline"
-                      onClick={() => {
-                        const saved = computeEditedOrder(reviewOrder);
+                      onClick={async () => {
+                        const saved: Order = {
+                          ...computeEditedOrder(reviewOrder),
+                          updatedAt: new Date().toISOString(),
+                        };
+                        if (isCloudAuth && !workspace.business.isDemo) {
+                          try {
+                            await saveOrderToFirestore(workspace.business.id, saved);
+                          } catch (err) {
+                            onToast(
+                              err instanceof Error ? err.message : 'Failed to save draft edits.',
+                              'error'
+                            );
+                            return;
+                          }
+                        }
                         onUpdateWorkspace((prev) => ({
                           ...prev,
                           orders: prev.orders.map((o) => (o.id === saved.id ? saved : o)),

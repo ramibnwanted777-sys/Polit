@@ -32,16 +32,21 @@ import { AiProvidersPage } from './AiProvidersPage';
 import {
   auth,
   createPaymentRequestInFirestore,
+  deleteTeamMemberFromFirestore,
   getDefaultSubscriptionPlans,
+  getFirebaseAuthHeaders,
   loadBusinessPaymentRequestsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
   loadSubscriptionPlansFromFirestore,
+  markNotificationReadInFirestore,
+  saveTeamMemberToFirestore,
 } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface NotificationsPageProps {
   workspace: WorkspaceState;
   language: Language;
+  isCloudAuth?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -50,6 +55,7 @@ interface NotificationsPageProps {
 export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   workspace,
   language,
+  isCloudAuth = false,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -100,12 +106,23 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             size="sm"
             variant="secondary"
             icon={<CheckCheck className="w-4 h-4" />}
-            onClick={() =>
+            onClick={async () => {
+              const unreadIds = workspace.notifications.filter((n) => !n.read).map((n) => n.id);
+              if (isCloudAuth && !workspace.business.isDemo && unreadIds.length > 0) {
+                try {
+                  await Promise.all(
+                    unreadIds.map((nid) => markNotificationReadInFirestore(workspace.business.id, nid))
+                  );
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'Failed to update notifications.', 'error');
+                  return;
+                }
+              }
               onUpdateWorkspace((prev) => ({
                 ...prev,
                 notifications: prev.notifications.map((n) => ({ ...n, read: true })),
-              }))
-            }
+              }));
+            }}
           >
             {language === 'ar' ? 'تحديد الكل كمقروء' : 'Mark All Read'}
           </Button>
@@ -158,14 +175,22 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() =>
+                    onClick={async () => {
+                      if (isCloudAuth && !workspace.business.isDemo) {
+                        try {
+                          await markNotificationReadInFirestore(workspace.business.id, n.id);
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : 'Failed to update notification.', 'error');
+                          return;
+                        }
+                      }
                       onUpdateWorkspace((prev) => ({
                         ...prev,
                         notifications: prev.notifications.map((item) =>
                           item.id === n.id ? { ...item, read: true } : item
                         ),
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     {language === 'ar' ? 'مقروء' : 'Read'}
                   </Button>
@@ -196,6 +221,7 @@ interface SettingsPageProps {
   workspace: WorkspaceState;
   language: Language;
   theme: ThemeMode;
+  isCloudAuth?: boolean;
   onChangeLanguage: (lang: Language) => void;
   onToggleTheme: () => void;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
@@ -209,6 +235,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   workspace,
   language,
   theme,
+  isCloudAuth = false,
   onChangeLanguage,
   onToggleTheme,
   onUpdateWorkspace,
@@ -271,10 +298,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       }
 
       try {
+        const authHeaders = await getFirebaseAuthHeaders();
         const [plansRes, subRes, reqsRes] = await Promise.all([
           fetch('/api/plans'),
-          fetch(`/api/subscriptions/${workspace.business.id}`),
-          fetch(`/api/payment-requests/${workspace.business.id}`),
+          fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`, {
+            headers: authHeaders,
+          }),
+          fetch(`/api/payment-requests/${encodeURIComponent(workspace.business.id)}`, {
+            headers: authHeaders,
+          }),
         ]);
         if (plansRes.ok) {
           const data = await plansRes.json();
@@ -377,10 +409,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           customerNotes: paymentNotes.trim(),
         });
 
-        // Fire-and-forget sync to local server vault
+        const authHeaders = await getFirebaseAuthHeaders();
+        // Fire-and-forget sync to backend payment ledger
         void fetch('/api/payment-requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
@@ -397,9 +430,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         setPaymentRequests((prev) => [created, ...prev]);
       } else {
+        const authHeaders = await getFirebaseAuthHeaders();
         const res = await fetch('/api/payment-requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
@@ -418,7 +452,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onToast(data.error || 'Failed to submit payment request.', 'error');
           return;
         }
-        const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`);
+        const reqsRes = await fetch(`/api/payment-requests/${encodeURIComponent(workspace.business.id)}`, {
+          headers: authHeaders,
+        });
         if (reqsRes.ok) {
           const d = await reqsRes.json();
           setPaymentRequests(d.requests || []);
@@ -463,24 +499,37 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     onToast(language === 'ar' ? 'تم تصدير جميع بيانات المتجر.' : 'Workspace exported.', 'success');
   };
 
-  const handleInviteMember = (e: React.FormEvent) => {
+  const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteName.trim() || !inviteEmail.trim()) return;
+    const member = {
+      id: `mem_${Date.now()}`,
+      businessId: workspace.business.id,
+      userId: `invited_${Date.now()}`,
+      displayName: inviteName.trim(),
+      email: inviteEmail.trim(),
+      role: inviteRole,
+      status: 'invited' as const,
+      createdAt: new Date().toISOString(),
+    };
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveTeamMemberToFirestore(workspace.business.id, member);
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+            ? 'تعذر حفظ دعوة العضو في قاعدة البيانات.'
+            : 'Failed to save team member to database.',
+          'error'
+        );
+        return;
+      }
+    }
     onUpdateWorkspace((prev) => ({
       ...prev,
-      teamMembers: [
-        ...prev.teamMembers,
-        {
-          id: `mem_${Date.now()}`,
-          businessId: prev.business.id,
-          userId: `invited_${Date.now()}`,
-          displayName: inviteName.trim(),
-          email: inviteEmail.trim(),
-          role: inviteRole,
-          status: 'invited',
-          createdAt: new Date().toISOString(),
-        },
-      ],
+      teamMembers: [...prev.teamMembers, member],
       auditLogs: [
         {
           id: `log_${Date.now()}`,
@@ -495,7 +544,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }));
     setInviteName('');
     setInviteEmail('');
-    onToast(language === 'ar' ? 'تمت إضافة العضو للفريق.' : 'Team member invited.', 'success');
+    onToast(language === 'ar' ? 'تمت إضافة وحفظ العضو للفريق.' : 'Team member invited and saved.', 'success');
   };
 
   const plans = [
@@ -780,14 +829,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <select
                       disabled={m.role === 'owner'}
                       value={m.role}
-                      onChange={(e) =>
+                      onChange={async (e) => {
+                        const nextRole = e.target.value as TeamRole;
+                        const updatedMember = { ...m, role: nextRole };
+                        if (isCloudAuth && !workspace.business.isDemo) {
+                          try {
+                            await saveTeamMemberToFirestore(workspace.business.id, updatedMember);
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Failed to update role.', 'error');
+                            return;
+                          }
+                        }
                         onUpdateWorkspace((prev) => ({
                           ...prev,
                           teamMembers: prev.teamMembers.map((item) =>
-                            item.id === m.id ? { ...item, role: e.target.value as TeamRole } : item
+                            item.id === m.id ? updatedMember : item
                           ),
-                        }))
-                      }
+                        }));
+                      }}
                       className="h-9 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-2 text-xs"
                     >
                       <option value="owner">Owner</option>
@@ -799,12 +858,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {m.role !== 'owner' && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={async () => {
+                          if (isCloudAuth && !workspace.business.isDemo) {
+                            try {
+                              await deleteTeamMemberFromFirestore(workspace.business.id, m.id);
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : 'Failed to remove team member.', 'error');
+                              return;
+                            }
+                          }
                           onUpdateWorkspace((prev) => ({
                             ...prev,
                             teamMembers: prev.teamMembers.filter((item) => item.id !== m.id),
-                          }))
-                        }
+                          }));
+                        }}
                         className="p-2 text-[#667085] hover:text-[#E5484D] cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
