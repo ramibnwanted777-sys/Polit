@@ -122,6 +122,16 @@ import {
   saveMetaPlatformConfig,
   testMetaPlatformConnection,
 } from './src/server/metaConfigManager';
+import {
+  listMessengerStoreSummaries,
+  runMessengerDiagnostics,
+} from './src/server/metaDiagnostics';
+import {
+  generateLayeredSvgDraftWithGemini,
+  invokeGeminiChatTurn,
+} from './src/server/geminiChatbot';
+import type { ChatTurnPayload } from './src/shared/geminiChat';
+import type { GeminiChatModelId } from './src/shared/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -974,6 +984,7 @@ app.get('/api/admin/meta/config', requireSuperAdmin, (_req, res) => {
   return res.json({
     ok: true,
     config: getSanitizedMetaConfig(),
+    messengerStores: listMessengerStoreSummaries(),
   });
 });
 
@@ -1006,7 +1017,24 @@ app.post('/api/admin/meta/test', requireSuperAdmin, async (req, res) => {
     adminEmail: admin?.email || 'super_admin',
     adminUid: admin?.uid || 'super_admin',
   });
-  return res.status(result.ok ? 200 : 400).json(result);
+  return res.status(200).json(result);
+});
+
+app.post('/api/admin/meta/messenger-diagnostics', requireSuperAdmin, async (req, res) => {
+  const { businessId } = (req.body || {}) as { businessId?: string };
+  const stores = listMessengerStoreSummaries();
+  const targetBusinessId =
+    (typeof businessId === 'string' && businessId.trim()) ||
+    stores[0]?.businessId ||
+    undefined;
+  const report = await runMessengerDiagnostics({
+    businessId: targetBusinessId,
+  });
+  return res.status(200).json({
+    ok: true,
+    stores,
+    report,
+  });
 });
 
 // ── Server-Side Free AI Router & Employee Inference ─────────────────────────
@@ -1151,6 +1179,47 @@ app.post('/api/ai/reply', async (req, res) => {
       platformReply.error ||
       'Platform AI service is temporarily paused. Incoming messages are preserved and manual replies remain available.',
   });
+});
+
+// ── Multi-Turn Gemini Chatbot & Layered SVG Vector Drafter ──────────────────
+app.post('/api/gemini/chat', async (req, res) => {
+  const { model, systemInstruction, history, message } = (req.body || {}) as {
+    model?: GeminiChatModelId;
+    systemInstruction?: string;
+    history?: ChatTurnPayload[];
+    message?: string;
+  };
+
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ ok: false, error: 'message is required.' });
+  }
+
+  const outcome = await invokeGeminiChatTurn({
+    model: model || 'gemini-4-hydrogen',
+    systemInstruction,
+    history,
+    message,
+  });
+
+  return res.status(outcome.status).json(outcome);
+});
+
+app.post('/api/studio/svg-draft', async (req, res) => {
+  const { prompt, aspectRatio } = (req.body || {}) as {
+    prompt?: string;
+    aspectRatio?: string;
+  };
+
+  if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+    return res.status(400).json({ ok: false, error: 'prompt is required.' });
+  }
+
+  const outcome = await generateLayeredSvgDraftWithGemini({
+    prompt,
+    aspectRatio,
+  });
+
+  return res.status(outcome.status).json(outcome);
 });
 
 // ── Meta OAuth (Facebook Messenger Page Connection) ─────────────────────────
@@ -1636,6 +1705,25 @@ app.post(
     return res.json({
       ...testResult,
       integration: getSanitizedChannelStatus(verified.businessId, channel),
+    });
+  }
+);
+
+app.post(
+  '/api/integrations/messenger/diagnostics',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const { businessId } = (req.body || {}) as { businessId?: string };
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+
+    const report = await runMessengerDiagnostics({
+      businessId: verified.businessId,
+    });
+    return res.status(200).json({
+      ok: true,
+      report,
+      integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
     });
   }
 );

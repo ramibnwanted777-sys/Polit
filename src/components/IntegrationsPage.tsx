@@ -11,7 +11,13 @@ import {
   Shield,
   Unlink,
 } from 'lucide-react';
-import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
+import type {
+  ChannelIntegration,
+  ChannelType,
+  Language,
+  MessengerDiagnosticsReport,
+  NavSectionId,
+} from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
@@ -64,6 +70,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [selectedPageId, setSelectedPageId] = useState('');
   const [selectingPage, setSelectingPage] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [messengerDiagReport, setMessengerDiagReport] =
+    useState<MessengerDiagnosticsReport | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -402,6 +410,49 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     setBusy(channel);
     try {
       const headers = await authHeaders();
+      if (channel === 'messenger') {
+        const res = await fetch('/api/integrations/messenger/diagnostics', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify({ businessId: workspace.business.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          report?: MessengerDiagnosticsReport;
+          integration?: Partial<ChannelIntegration>;
+          error?: string;
+        };
+        if (data.report) {
+          setMessengerDiagReport(data.report);
+          updateIntegration('messenger', {
+            status: data.report.messengerConnected ? 'connected' : 'error',
+            accountName: data.report.pageName || data.integration?.accountName,
+            tokenStatus: data.integration?.tokenStatus,
+            webhookVerified: data.report.checks.webhookVerification.status === 'passed',
+            lastCheckedAt: data.report.testedAt,
+            lastError: data.report.messengerConnected
+              ? undefined
+              : data.report.recommendedFix || data.report.errorCategory,
+          });
+          onToast(
+            data.report.messengerConnected
+              ? language === 'ar'
+                ? 'اتصال صفحة فيسبوك ومسنجر سليم ومفعّل.'
+                : 'Facebook Messenger checks passed and connection is verified.'
+              : data.report.recommendedFix ||
+                  data.report.errorCategory ||
+                  'Messenger diagnostics found an issue.',
+            data.report.messengerConnected ? 'success' : 'error'
+          );
+        } else {
+          onToast(data.error || 'Failed to run Messenger diagnostics.', 'error');
+        }
+        return;
+      }
+
       const res = await fetch(`/api/integrations/${channel}/test`, {
         method: 'POST',
         headers: {
@@ -750,6 +801,68 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           );
         })}
       </div>
+
+      {messengerDiagReport && (
+        <Card padding="lg" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              {language === 'ar'
+                ? 'نتائج فحص Facebook Messenger (A–F)'
+                : 'Facebook Messenger Diagnostics (A–F)'}
+            </div>
+            <StatusLabel
+              label={messengerDiagReport.overallStatus}
+              tone={
+                messengerDiagReport.messengerConnected
+                  ? 'success'
+                  : messengerDiagReport.overallStatus === 'Configuration Missing'
+                  ? 'warning'
+                  : 'danger'
+              }
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {(
+              [
+                messengerDiagReport.checks.metaAppAuth,
+                messengerDiagReport.checks.pageConnection,
+                messengerDiagReport.checks.pageAccessToken,
+                messengerDiagReport.checks.messengerPermissions,
+                messengerDiagReport.checks.webhookVerification,
+                messengerDiagReport.checks.sendingCapability,
+              ] as const
+            ).map((chk) => (
+              <div
+                key={chk.key}
+                className="p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <span>
+                    {chk.code}. {chk.title}
+                  </span>
+                  <StatusLabel
+                    label={
+                      chk.status === 'passed'
+                        ? 'Verified'
+                        : chk.status === 'missing'
+                        ? 'Missing'
+                        : 'Failed'
+                    }
+                    tone={
+                      chk.status === 'passed'
+                        ? 'success'
+                        : chk.status === 'missing'
+                        ? 'warning'
+                        : 'danger'
+                    }
+                  />
+                </div>
+                <div className="text-[#667085] dark:text-[#A8B3C7]">{chk.detail}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <Card padding="lg" className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
         <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">

@@ -34,6 +34,10 @@ import type {
   Conversation,
   Currency,
   Customer,
+  EditableLayerDesign,
+  GeminiChatMessage,
+  GeminiChatModelId,
+  GeminiChatSession,
   Language,
   Message,
   PaymentRequest,
@@ -1917,6 +1921,163 @@ export async function syncMessengerStateToFirestore(
     } catch {
       // Continue syncing remaining conversations
     }
+  }
+}
+
+// ── Gemini Chatbot Sessions & Editable SVG Designs Firestore Persistence ────
+export async function loadGeminiChatsFromFirestore(userId: string): Promise<GeminiChatSession[]> {
+  if (!auth.currentUser || auth.currentUser.uid !== userId) return [];
+  const path = `users/${userId}/geminiChats`;
+  try {
+    const q = query(
+      collection(db, 'users', userId, 'geminiChats'),
+      where('userId', '==', userId),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        let messages: GeminiChatMessage[] = [];
+        try {
+          const parsed = JSON.parse(String(data.messagesJson || '[]'));
+          if (Array.isArray(parsed)) messages = parsed as GeminiChatMessage[];
+        } catch {
+          messages = [];
+        }
+        const rawModel = String(data.model || 'gemini-4-hydrogen');
+        const model: GeminiChatModelId =
+          rawModel === 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+        return {
+          id: String(data.id || d.id),
+          userId,
+          title: String(data.title || 'محادثة Gemini'),
+          model,
+          roleId: String(data.roleId || 'store_strategist'),
+          systemInstruction: String(data.systemInstruction || ''),
+          messages,
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveGeminiChatToFirestore(session: GeminiChatSession): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== session.userId) return;
+  const chatId = sanitizeId(session.id, 'chat');
+  const path = `users/${session.userId}/geminiChats/${chatId}`;
+  try {
+    const ref = doc(db, 'users', session.userId, 'geminiChats', chatId);
+    const snap = await getDoc(ref);
+    const serializedMessages = JSON.stringify((session.messages || []).slice(-60)).slice(0, 80000);
+    const payload = {
+      title: clampString(session.title || 'محادثة Gemini', 140) || 'محادثة Gemini',
+      model: session.model === 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen',
+      roleId: clampString(session.roleId || 'store_strategist', 64),
+      systemInstruction: clampString(session.systemInstruction || '', 4000),
+      messagesJson: serializedMessages,
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: chatId,
+        userId: session.userId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteGeminiChatFromFirestore(userId: string, chatId: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== userId) return;
+  const cleanId = sanitizeId(chatId, 'chat');
+  const path = `users/${userId}/geminiChats/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'geminiChats', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadEditableDesignsFromFirestore(
+  userId: string
+): Promise<EditableLayerDesign[]> {
+  if (!auth.currentUser || auth.currentUser.uid !== userId) return [];
+  const path = `users/${userId}/editableDesigns`;
+  try {
+    const q = query(
+      collection(db, 'users', userId, 'editableDesigns'),
+      where('userId', '==', userId),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: String(data.id || d.id),
+          userId,
+          title: String(data.title || 'SVG Design'),
+          svgContent: String(data.svgContent || ''),
+          aspectRatio: String(data.aspectRatio || '16:9'),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveEditableDesignToFirestore(design: EditableLayerDesign): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== design.userId) return;
+  const designId = sanitizeId(design.id, 'design');
+  const path = `users/${design.userId}/editableDesigns/${designId}`;
+  try {
+    const ref = doc(db, 'users', design.userId, 'editableDesigns', designId);
+    const snap = await getDoc(ref);
+    const payload = {
+      title: clampString(design.title || 'SVG Design', 140) || 'SVG Design',
+      svgContent: clampString(design.svgContent, 120000),
+      aspectRatio: clampString(design.aspectRatio || '16:9', 20),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: designId,
+        userId: design.userId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteEditableDesignFromFirestore(
+  userId: string,
+  designId: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== userId) return;
+  const cleanId = sanitizeId(designId, 'design');
+  const path = `users/${userId}/editableDesigns/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'editableDesigns', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

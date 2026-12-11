@@ -45,6 +45,7 @@ export interface SanitizedChannelStatus {
   tokenStatus?: ChannelTokenStatus;
   aiAutoReplyEnabled: boolean;
   webhookVerified: boolean;
+  webhookSubscribedFields?: string[];
   lastCheckedAt?: string;
   lastError?: string;
   connectedAt?: string;
@@ -270,6 +271,7 @@ export function updateChannelHealth(
     tokenStatus?: ChannelTokenStatus;
     lastError?: string;
     webhookVerified?: boolean;
+    webhookSubscribedFields?: string[];
     accountName?: string;
   }
 ): void {
@@ -278,6 +280,7 @@ export function updateChannelHealth(
   if (patch.tokenStatus) conn.tokenStatus = patch.tokenStatus;
   conn.lastError = patch.lastError;
   if (typeof patch.webhookVerified === 'boolean') conn.webhookVerified = patch.webhookVerified;
+  if (patch.webhookSubscribedFields) conn.webhookSubscribedFields = patch.webhookSubscribedFields;
   if (patch.accountName) conn.accountName = patch.accountName;
   conn.lastCheckedAt = new Date().toISOString();
   conn.updatedAt = conn.lastCheckedAt;
@@ -307,7 +310,7 @@ export function getSanitizedChannelStatus(
     conn.tokenStatus === 'error';
 
   return {
-    connected: conn.tokenStatus !== 'expired',
+    connected: conn.tokenStatus === 'valid',
     businessId: conn.businessId,
     channel: conn.channel,
     status: hasError ? 'error' : 'connected',
@@ -316,11 +319,22 @@ export function getSanitizedChannelStatus(
     tokenStatus: conn.tokenStatus,
     aiAutoReplyEnabled: conn.aiAutoReplyEnabled,
     webhookVerified: conn.webhookVerified,
+    webhookSubscribedFields: conn.webhookSubscribedFields,
     lastCheckedAt: conn.lastCheckedAt,
     lastError: conn.lastError,
     connectedAt: conn.connectedAt,
     updatedAt: conn.updatedAt,
   };
+}
+
+export function listSanitizedChannelStatuses(channel: ChannelType): SanitizedChannelStatus[] {
+  const items: SanitizedChannelStatus[] = [];
+  for (const conn of channelConnections.values()) {
+    if (conn.channel === channel) {
+      items.push(getSanitizedChannelStatus(conn.businessId, channel));
+    }
+  }
+  return items;
 }
 
 export function getChannelCredentials(
@@ -472,9 +486,17 @@ export async function testOfficialChannelConnection(
         ? `https://graph.facebook.com/${graphVersion}/${cleanId}?fields=id,name`
         : `https://graph.facebook.com/${graphVersion}/${cleanId}?fields=name,username`;
 
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${creds.accessToken.trim()}` },
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let res: globalThis.Response;
+    try {
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${creds.accessToken.trim()}` },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     const data = (await res.json().catch(() => ({}))) as {
       name?: string;
       username?: string;
@@ -514,7 +536,12 @@ export async function testOfficialChannelConnection(
       accountName,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unable to reach Meta Graph API.';
+    const message =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Timed out waiting for Meta Graph API.'
+        : err instanceof Error
+        ? err.message
+        : 'Unable to reach Meta Graph API.';
     updateChannelHealth(businessId, channel, {
       tokenStatus: 'error',
       lastError: message,

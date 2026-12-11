@@ -22,6 +22,7 @@ import {
   setMetaConfigVaultPathForTest,
   testMetaPlatformConnection,
 } from './metaConfigManager';
+import { runMessengerDiagnostics } from './metaDiagnostics';
 import {
   consumeOAuthState,
   createOAuthState,
@@ -544,6 +545,282 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       globalThis.fetch = originalFetch;
       setMetaConfigVaultPathForTest(null);
       disconnectChannelCredentials(`${testBizId}_v22`, 'messenger');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  await t.test('8. Detailed Meta Diagnostics & Separate Messenger A-F Checks Suite', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orderpilot-meta-diag-'));
+    const tmpConfigPath = path.join(tmpDir, 'meta-platform-config.json');
+    const prevEnv = {
+      META_APP_ID: process.env['META_APP_ID'],
+      META_APP_SECRET: process.env['META_APP_SECRET'],
+      META_WEBHOOK_VERIFY_TOKEN: process.env['META_WEBHOOK_VERIFY_TOKEN'],
+      META_GRAPH_API_VERSION: process.env['META_GRAPH_API_VERSION'],
+      APP_URL: process.env['APP_URL'],
+    };
+
+    delete process.env['META_APP_ID'];
+    delete process.env['META_APP_SECRET'];
+    delete process.env['META_WEBHOOK_VERIFY_TOKEN'];
+    delete process.env['META_GRAPH_API_VERSION'];
+    process.env['APP_URL'] = 'https://ais-dev-example.run.app';
+    setMetaConfigVaultPathForTest(tmpConfigPath);
+
+    const originalFetch = globalThis.fetch;
+    const diagBizId = `${testBizId}_diag`;
+    const diagPageId = '889900112233';
+    const diagPageToken = 'EAAB_DIAG_PAGE_SECRET_TOKEN_XYZ_999';
+    const diagAppSecret = 'meta_diag_app_secret_987654321';
+
+    try {
+      // 8a. Missing App ID
+      process.env['META_APP_SECRET'] = diagAppSecret;
+      const missingAppIdRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(missingAppIdRes.ok, false);
+      assert.equal(missingAppIdRes.diagnostics.overallStatus, 'Configuration Missing');
+      assert.equal(missingAppIdRes.diagnostics.appIdCheck.status, 'missing');
+      assert.equal(missingAppIdRes.diagnostics.appSecretCheck.status, 'passed');
+
+      // 8b. Missing App Secret
+      delete process.env['META_APP_SECRET'];
+      process.env['META_APP_ID'] = '123456789012';
+      const missingSecretRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(missingSecretRes.ok, false);
+      assert.equal(missingSecretRes.diagnostics.overallStatus, 'Configuration Missing');
+      assert.equal(missingSecretRes.diagnostics.appIdCheck.status, 'passed');
+      assert.equal(missingSecretRes.diagnostics.appSecretCheck.status, 'missing');
+
+      // 8c. Unsupported Graph API Version (local preflight check)
+      process.env['META_APP_SECRET'] = diagAppSecret;
+      process.env['META_GRAPH_API_VERSION'] = 'v12.0';
+      const unsupportedLocal = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(unsupportedLocal.ok, false);
+      assert.equal(unsupportedLocal.diagnostics.overallStatus, 'Meta Service Error');
+      assert.equal(unsupportedLocal.diagnostics.errorCategory, 'Unsupported Graph API Version');
+      assert.equal(unsupportedLocal.diagnostics.graphApiCheck.status, 'failed');
+
+      // Restore supported Graph API version
+      process.env['META_GRAPH_API_VERSION'] = 'v21.0';
+      process.env['META_WEBHOOK_VERIFY_TOKEN'] = 'verify_secret_tok_777';
+
+      // 8d. Valid Meta App authentication
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'app_tok_valid_123' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/123456789012?fields=id,name')) {
+          return new Response(
+            JSON.stringify({ id: '123456789012', name: 'OrderPilot Verified App' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return originalFetch(input);
+      }) as typeof fetch;
+
+      const validRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(validRes.ok, true);
+      assert.equal(validRes.diagnostics.overallStatus, 'Connected');
+      assert.equal(validRes.diagnostics.appIdCheck.status, 'passed');
+      assert.equal(validRes.diagnostics.appSecretCheck.status, 'passed');
+      assert.equal(validRes.diagnostics.graphApiCheck.status, 'passed');
+      assert.equal(validRes.diagnostics.authCheck.status, 'passed');
+      assert.ok(validRes.diagnostics.lastSuccessfulTestAt);
+      const savedLastSuccess = validRes.diagnostics.lastSuccessfulTestAt;
+
+      // 8e. Invalid credentials (Meta code 101 + subcode) preserves lastSuccessfulTestAt
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'Error validating client_secret.',
+              type: 'OAuthException',
+              code: 101,
+              error_subcode: 99,
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const invalidCredRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(invalidCredRes.ok, false);
+      assert.equal(invalidCredRes.diagnostics.overallStatus, 'Invalid Credentials');
+      assert.equal(invalidCredRes.diagnostics.metaErrorCode, 101);
+      assert.equal(invalidCredRes.diagnostics.metaErrorSubcode, 99);
+      assert.equal(invalidCredRes.diagnostics.lastSuccessfulTestAt, savedLastSuccess);
+      assert.ok(invalidCredRes.diagnostics.recommendedFix);
+
+      // 8f. Meta API 5xx Service Error
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: 'An unexpected error has occurred.', type: 'OAuthException', code: 2 },
+          }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const serviceErrRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+      });
+      assert.equal(serviceErrRes.ok, false);
+      assert.equal(serviceErrRes.diagnostics.overallStatus, 'Meta Service Error');
+      assert.equal(serviceErrRes.diagnostics.metaErrorCode, 2);
+
+      // 8g. Network Timeout via AbortController
+      globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        })) as typeof fetch;
+
+      const timeoutRes = await testMetaPlatformConnection({
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'super_admin_uid',
+        timeoutMs: 25,
+      });
+      assert.equal(timeoutRes.ok, false);
+      assert.equal(timeoutRes.diagnostics.overallStatus, 'Network Error');
+      assert.equal(timeoutRes.diagnostics.graphApiCheck.status, 'failed');
+
+      // 8h. Messenger A-F Diagnostics: Missing Messenger Permissions must NEVER mark Connected
+      let grantedScopes = ['pages_show_list'];
+      let subscribedFields = ['messages', 'messaging_postbacks'];
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'app_tok_valid_123' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/123456789012?fields=id,name')) {
+          return new Response(
+            JSON.stringify({ id: '123456789012', name: 'OrderPilot Verified App' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes(`/${diagPageId}?fields=id,name,tasks`)) {
+          return new Response(
+            JSON.stringify({
+              id: diagPageId,
+              name: 'Boutique Algeria Page',
+              tasks: ['MANAGE', 'MESSAGING'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/debug_token')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                is_valid: true,
+                type: 'PAGE',
+                app_id: '123456789012',
+                expires_at: 0,
+                scopes: grantedScopes,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes(`/${diagPageId}/subscribed_apps`)) {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: '123456789012', name: 'OrderPilot', subscribed_fields: subscribedFields }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return originalFetch(input);
+      }) as typeof fetch;
+
+      saveChannelCredentials(diagBizId, 'messenger', {
+        ownerUid: testUidA,
+        pageOrPhoneId: diagPageId,
+        accountName: 'Boutique Algeria Page',
+        accessToken: diagPageToken,
+      });
+
+      const missingPermsReport = await runMessengerDiagnostics({ businessId: diagBizId });
+      assert.equal(missingPermsReport.messengerConnected, false);
+      assert.equal(missingPermsReport.overallStatus, 'Permission Required');
+      assert.equal(missingPermsReport.checks.metaAppAuth.status, 'passed');
+      assert.equal(missingPermsReport.checks.pageConnection.status, 'passed');
+      assert.equal(missingPermsReport.checks.pageAccessToken.status, 'passed');
+      assert.equal(missingPermsReport.checks.messengerPermissions.status, 'failed');
+      assert.deepEqual(missingPermsReport.checks.messengerPermissions.missingPermissions, [
+        'pages_messaging',
+        'pages_manage_metadata',
+      ]);
+      assert.equal(missingPermsReport.checks.sendingCapability.status, 'failed');
+      assert.equal(
+        JSON.stringify(missingPermsReport).includes(diagPageToken),
+        false,
+        'Messenger diagnostics must never expose Page access token'
+      );
+      assert.equal(
+        JSON.stringify(missingPermsReport).includes(diagAppSecret),
+        false,
+        'Messenger diagnostics must never expose App Secret'
+      );
+
+      // Verify sanitized status reflects permission_error (connected: false)
+      assert.equal(getSanitizedChannelStatus(diagBizId, 'messenger').connected, false);
+      assert.equal(getSanitizedChannelStatus(diagBizId, 'messenger').tokenStatus, 'permission_error');
+
+      // 8i. Missing webhook subscription must not mark Messenger Connected
+      grantedScopes = ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'];
+      subscribedFields = [];
+      const missingWebhookReport = await runMessengerDiagnostics({ businessId: diagBizId });
+      assert.equal(missingWebhookReport.messengerConnected, false);
+      assert.equal(missingWebhookReport.checks.messengerPermissions.status, 'passed');
+      assert.equal(missingWebhookReport.checks.webhookVerification.status, 'failed');
+      assert.equal(missingWebhookReport.checks.sendingCapability.status, 'failed');
+
+      // 8j. Full verified A-F passes cleanly
+      subscribedFields = ['messages', 'messaging_postbacks'];
+      const fullVerifiedReport = await runMessengerDiagnostics({ businessId: diagBizId });
+      assert.equal(fullVerifiedReport.messengerConnected, true);
+      assert.equal(fullVerifiedReport.overallStatus, 'Connected');
+      assert.equal(fullVerifiedReport.checks.metaAppAuth.status, 'passed');
+      assert.equal(fullVerifiedReport.checks.pageConnection.status, 'passed');
+      assert.equal(fullVerifiedReport.checks.pageAccessToken.status, 'passed');
+      assert.equal(fullVerifiedReport.checks.messengerPermissions.status, 'passed');
+      assert.equal(fullVerifiedReport.checks.webhookVerification.status, 'passed');
+      assert.equal(fullVerifiedReport.checks.sendingCapability.status, 'passed');
+      assert.equal(getSanitizedChannelStatus(diagBizId, 'messenger').connected, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+      setMetaConfigVaultPathForTest(null);
+      disconnectChannelCredentials(diagBizId, 'messenger');
       fs.rmSync(tmpDir, { recursive: true, force: true });
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];

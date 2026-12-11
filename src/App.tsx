@@ -11,11 +11,13 @@ import {
   Globe,
   HelpCircle,
   Inbox,
+  Layers,
   LayoutDashboard,
   LifeBuoy,
   Link2,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Package,
   PanelLeftClose,
@@ -80,6 +82,8 @@ import { SuperAdminPage } from './components/SuperAdminPage';
 import { SetupAssistantPage } from './components/SetupAssistantPage';
 import { AcademyPage } from './components/AcademyPage';
 import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
+import { GeminiChatbotPage } from './components/GeminiChatbotPage';
+import { EditableLayersPage } from './components/EditableLayersPage';
 import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { Button } from './components/ui/Primitives';
@@ -783,6 +787,8 @@ export function AppContent() {
     'orders',
     'products',
     'ai_employee',
+    'gemini_chat',
+    'editable_layers',
     'integrations',
     'settings',
   ];
@@ -811,6 +817,8 @@ export function AppContent() {
       { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
       { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
       { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
+      { id: 'gemini_chat', label: t.nav.gemini_chat, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+      { id: 'editable_layers', label: t.nav.editable_layers, icon: <Layers className="w-[18px] h-[18px]" /> },
       { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
       { id: 'automations', label: t.nav.automations, icon: <Workflow className="w-[18px] h-[18px]" /> },
       { id: 'analytics', label: t.nav.analytics, icon: <BarChart3 className="w-[18px] h-[18px]" /> },
@@ -1452,6 +1460,24 @@ export function AppContent() {
                   language={language}
                   onUpdateWorkspace={updateWorkspace}
                   onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'gemini_chat' && (
+                <GeminiChatbotPage
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  userId={firebaseUser?.uid}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'editable_layers' && (
+                <EditableLayersPage
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  userId={firebaseUser?.uid}
                   onStartTour={setActiveTour}
                   onToast={showToast}
                 />
