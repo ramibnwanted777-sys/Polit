@@ -10,8 +10,6 @@ export interface TranslationBundle {
     overview: string;
     inbox: string;
     ai_employee: string;
-    gemini_chat: string;
-    editable_layers: string;
     orders: string;
     products: string;
     customers: string;
@@ -98,8 +96,6 @@ const AR: TranslationBundle = {
     overview: 'نظرة عامة',
     inbox: 'صندوق الرسائل الموحّد',
     ai_employee: 'الموظف الذكي',
-    gemini_chat: 'مساعد Gemini الذكي',
-    editable_layers: 'استوديو الطبقات (SVG)',
     orders: 'الطلبات',
     products: 'المنتجات والمخزون',
     customers: 'العملاء (CRM)',
@@ -210,8 +206,6 @@ const FR: TranslationBundle = {
     overview: 'Vue d’ensemble',
     inbox: 'Boîte unifiée',
     ai_employee: 'Employé IA',
-    gemini_chat: 'Chatbot Gemini',
-    editable_layers: 'Calques SVG Éditables',
     orders: 'Commandes',
     products: 'Produits & Stock',
     customers: 'Clients (CRM)',
@@ -322,8 +316,6 @@ const EN: TranslationBundle = {
     overview: 'Overview',
     inbox: 'Unified Inbox',
     ai_employee: 'AI Employee',
-    gemini_chat: 'Gemini Chatbot',
-    editable_layers: 'Editable SVG Layers',
     orders: 'Orders',
     products: 'Products',
     customers: 'Customers',

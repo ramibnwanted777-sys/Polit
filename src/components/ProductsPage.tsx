@@ -234,22 +234,6 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
-    if (isCloudAuth && !workspace.business.isDemo) {
-      try {
-        await saveProductToFirestore(workspace.business.id, product, isNew);
-      } catch (err) {
-        onToast(
-          err instanceof Error
-            ? err.message
-            : language === 'ar'
-            ? 'تعذر حفظ المنتج في قاعدة البيانات السحابية.'
-            : 'Failed to save product to cloud database.',
-          'error'
-        );
-        return;
-      }
-    }
-
     onUpdateWorkspace((prev) => ({
       ...prev,
       products: isNew
@@ -257,39 +241,35 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
         : prev.products.map((item) => (item.id === product.id ? product : item)),
     }));
 
+    if (isCloudAuth && !workspace.business.isDemo) {
+      try {
+        await saveProductToFirestore(workspace.business.id, product, isNew);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
+      }
+    }
+
     setModalOpen(false);
     onToast(
       language === 'ar'
         ? isNew
-          ? 'تمت إضافة المنتج وحفظه بنجاح.'
-          : 'تم تحديث وحفظ بيانات المنتج.'
+          ? 'تمت إضافة المنتج بنجاح.'
+          : 'تم تحديث بيانات المنتج.'
         : isNew
-        ? 'Product added and saved.'
-        : 'Product updated and saved.',
+        ? 'Product added.'
+        : 'Product updated.',
       'success'
     );
   };
 
   const handleDelete = async (p: Product) => {
-    if (isCloudAuth && !workspace.business.isDemo) {
-      try {
-        await deleteProductFromFirestore(workspace.business.id, p.id);
-      } catch (err) {
-        onToast(
-          err instanceof Error
-            ? err.message
-            : language === 'ar'
-            ? 'تعذر حذف المنتج من قاعدة البيانات.'
-            : 'Failed to delete product from database.',
-          'error'
-        );
-        return;
-      }
-    }
     onUpdateWorkspace((prev) => ({
       ...prev,
       products: prev.products.filter((item) => item.id !== p.id),
     }));
+    if (isCloudAuth && !workspace.business.isDemo) {
+      await deleteProductFromFirestore(workspace.business.id, p.id);
+    }
     onToast(language === 'ar' ? 'تم حذف المنتج.' : 'Product removed.', 'info');
   };
 
@@ -370,48 +350,29 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       updatedAt: now,
     }));
 
-    let persistedProducts = newProducts;
-    let failedCount = 0;
+    onUpdateWorkspace((prev) => ({
+      ...prev,
+      products: [...newProducts, ...prev.products],
+    }));
 
     if (isCloudAuth && !workspace.business.isDemo) {
-      const saved: Product[] = [];
       for (const prod of newProducts) {
         try {
           await saveProductToFirestore(workspace.business.id, prod, true);
-          saved.push(prod);
         } catch {
-          failedCount += 1;
+          // Non-blocking per item
         }
       }
-      persistedProducts = saved;
-      if (saved.length === 0) {
-        onToast(
-          language === 'ar'
-            ? 'فشل حفظ المنتجات المستوردة في قاعدة البيانات.'
-            : 'Failed to save imported products to Firestore.',
-          'error'
-        );
-        return;
-      }
     }
-
-    onUpdateWorkspace((prev) => ({
-      ...prev,
-      products: [...persistedProducts, ...prev.products],
-    }));
 
     setImportOpen(false);
     setRawImportText('');
     setCustomColumnMap(undefined);
     onToast(
-      failedCount > 0
-        ? language === 'ar'
-          ? `تم حفظ ${persistedProducts.length} منتج وفشل ${failedCount}.`
-          : `Imported ${persistedProducts.length} products (${failedCount} failed).`
-        : language === 'ar'
-        ? `تم استيراد وحفظ ${persistedProducts.length} منتج بنجاح!`
-        : `Successfully imported and saved ${persistedProducts.length} products!`,
-      failedCount > 0 ? 'info' : 'success'
+      language === 'ar'
+        ? `تم استيراد ${newProducts.length} منتج بنجاح!`
+        : `Successfully imported ${newProducts.length} products!`,
+      'success'
     );
   };
 

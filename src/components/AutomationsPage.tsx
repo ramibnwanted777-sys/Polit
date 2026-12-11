@@ -3,13 +3,11 @@ import { HelpCircle, Plus, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import type { AutomationRule, ChannelType, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
-import { saveAutomationToFirestore, deleteAutomationFromFirestore } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, ToggleSwitch } from './ui/Primitives';
 
 interface AutomationsPageProps {
   workspace: WorkspaceState;
   language: Language;
-  isCloudAuth?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -18,7 +16,6 @@ interface AutomationsPageProps {
 export const AutomationsPage: React.FC<AutomationsPageProps> = ({
   workspace,
   language,
-  isCloudAuth = false,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -32,7 +29,7 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
   const [action, setAction] = useState<AutomationRule['action']>('create_order_draft');
   const [requiresHumanApproval, setRequiresHumanApproval] = useState(true);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     const rule: AutomationRule = {
@@ -49,21 +46,6 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    if (isCloudAuth && !workspace.business.isDemo) {
-      try {
-        await saveAutomationToFirestore(workspace.business.id, rule);
-      } catch (err) {
-        onToast(
-          err instanceof Error
-            ? err.message
-            : language === 'ar'
-            ? 'تعذر حفظ قاعدة الأتمتة في قاعدة البيانات.'
-            : 'Failed to save automation rule.',
-          'error'
-        );
-        return;
-      }
-    }
     onUpdateWorkspace((prev) => ({
       ...prev,
       automations: [rule, ...prev.automations],
@@ -71,7 +53,7 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
     setModalOpen(false);
     setName('');
     setConditionDetail('');
-    onToast(language === 'ar' ? 'تم إنشاء وحفظ قاعدة الأتمتة.' : 'Automation rule created and saved.', 'success');
+    onToast(language === 'ar' ? 'تم إنشاء قاعدة الأتمتة.' : 'Automation rule created.', 'success');
   };
 
   return (
@@ -146,52 +128,25 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
                 </span>
                 <ToggleSwitch
                   checked={rule.enabled}
-                  onChange={async (enabled) => {
-                    const updatedRule: AutomationRule = {
-                      ...rule,
-                      enabled,
-                      updatedAt: new Date().toISOString(),
-                    };
-                    if (isCloudAuth && !workspace.business.isDemo) {
-                      try {
-                        await saveAutomationToFirestore(workspace.business.id, updatedRule);
-                      } catch (err) {
-                        onToast(
-                          err instanceof Error ? err.message : 'Failed to update automation rule.',
-                          'error'
-                        );
-                        return;
-                      }
-                    }
+                  onChange={(enabled) =>
                     onUpdateWorkspace((prev) => ({
                       ...prev,
                       automations: prev.automations.map((r) =>
-                        r.id === rule.id ? updatedRule : r
+                        r.id === rule.id ? { ...r, enabled } : r
                       ),
-                    }));
-                  }}
+                    }))
+                  }
                   label={rule.enabled ? (language === 'ar' ? 'نشط' : 'Active') : (language === 'ar' ? 'متوقف' : 'Paused')}
                 />
                 <button
                   type="button"
                   aria-label={`Delete ${rule.name}`}
-                  onClick={async () => {
-                    if (isCloudAuth && !workspace.business.isDemo) {
-                      try {
-                        await deleteAutomationFromFirestore(workspace.business.id, rule.id);
-                      } catch (err) {
-                        onToast(
-                          err instanceof Error ? err.message : 'Failed to delete automation rule.',
-                          'error'
-                        );
-                        return;
-                      }
-                    }
+                  onClick={() =>
                     onUpdateWorkspace((prev) => ({
                       ...prev,
                       automations: prev.automations.filter((r) => r.id !== rule.id),
-                    }));
-                  }}
+                    }))
+                  }
                   className="p-2 text-[#667085] hover:text-[#E5484D] cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />

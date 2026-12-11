@@ -68,36 +68,6 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
-  gemini_chat: [
-    {
-      targetSection: 'gemini_chat',
-      title: {
-        ar: 'محادثة Gemini متعددة الأدوار',
-        fr: 'Chatbot Gemini multi-tours',
-        en: 'Multi-turn Gemini Chatbot',
-      },
-      body: {
-        ar: 'تحدّث مع Gemini مع حفظ السياق، واختر الدور والنظام المطلوب، وتبديل النماذج حسب السرعة أو العمق.',
-        fr: 'Discutez avec historique conservé, instructions système et choix du modèle.',
-        en: 'Chat with preserved history, custom system instructions, and model selection.',
-      },
-    },
-  ],
-  editable_layers: [
-    {
-      targetSection: 'editable_layers',
-      title: {
-        ar: 'محرر الطبقات القابلة للتعديل (SVG)',
-        fr: 'Studio Calques SVG',
-        en: 'Editable SVG Layers Studio',
-      },
-      body: {
-        ar: 'بدّل إظهار الطبقات، أعد ترتيبها، عدّل النصوص والألوان مباشرة، ثم صدّر التصميم بصيغة SVG.',
-        fr: 'Affichez/masquez les calques, réordonnez-les, éditez textes et couleurs, puis exportez en SVG.',
-        en: 'Toggle and reorder SVG layers, edit text live, restyle colors, and export clean .svg files.',
-      },
-    },
-  ],
   orders: [
     {
       targetSection: 'orders',

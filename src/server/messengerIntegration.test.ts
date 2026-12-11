@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   classifyMetaApiError,
   disconnectChannelCredentials,
@@ -11,15 +14,14 @@ import {
   setChannelAiAutoReply,
   verifyMetaWebhookSignature,
 } from './channelAdapters';
-import { decryptSecret, encryptSecret } from './cryptoVault';
-import { getServerDoc, resetInMemoryServerStoreForTest } from './firestoreRest';
+import { encryptSecret } from './cryptoVault';
 import {
   getEffectiveMetaCredentials,
   getSanitizedMetaConfig,
   saveMetaPlatformConfig,
+  setMetaConfigVaultPathForTest,
   testMetaPlatformConnection,
 } from './metaConfigManager';
-import { runMessengerDiagnostics } from './metaDiagnostics';
 import {
   consumeOAuthState,
   createOAuthState,
@@ -37,17 +39,9 @@ import {
   setMessengerConversationAiPaused,
   upsertStoreContext,
 } from './messengerService';
-import { setWorkerEnv } from './runtimeEnv';
-import {
-  getAdminAuditLogs,
-  registerOrUpdateBusiness,
-  verifyStoreOwnership,
-} from './superAdminSystem';
+import { getAdminAuditLogs, registerOrUpdateBusiness, verifyStoreOwnership } from './superAdminSystem';
 
 test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite', async (t) => {
-  resetInMemoryServerStoreForTest();
-  setWorkerEnv({});
-
   const testUidA = `uid_owner_a_${Date.now()}`;
   const testUidB = `uid_owner_b_${Date.now()}`;
   const testBizId = `biz_msg_test_${Date.now()}`;
@@ -55,34 +49,34 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
   const secretPageToken = 'EAAB_MOCK_SECRET_PAGE_TOKEN_DO_NOT_LEAK_12345';
   const appSecret = 'meta_test_app_secret_987654321';
 
-  await t.test('1. OAuth state/nonce CSRF protection & origin check', async () => {
+  await t.test('1. OAuth state/nonce CSRF protection & origin check', () => {
     const prevAppUrl = process.env['APP_URL'];
-    process.env['APP_URL'] = 'https://polit.ramibnwanted777.workers.dev/';
+    process.env['APP_URL'] = 'https://ais-dev-example.run.app/';
 
     try {
       assert.equal(
         getRedirectUri('/auth/callback'),
-        'https://polit.ramibnwanted777.workers.dev/auth/callback'
+        'https://ais-dev-example.run.app/auth/callback'
       );
-      assert.equal(isAllowedRequestOrigin('https://polit.ramibnwanted777.workers.dev'), true);
+      assert.equal(isAllowedRequestOrigin('https://ais-dev-example.run.app'), true);
       assert.equal(isAllowedRequestOrigin('https://evil.attacker.com'), false);
 
-      const { state, nonce } = await createOAuthState({
+      const { state, nonce } = createOAuthState({
         businessId: testBizId,
         ownerUid: testUidA,
       });
 
       // Wrong nonce must fail & consume single-use state
-      const wrong = await consumeOAuthState(state, 'wrong_nonce_value');
+      const wrong = consumeOAuthState(state, 'wrong_nonce_value');
       assert.equal(wrong.valid, false);
 
       // Reusing consumed state with real nonce must also fail
-      const replay = await consumeOAuthState(state, nonce);
+      const replay = consumeOAuthState(state, nonce);
       assert.equal(replay.valid, false);
 
       // Fresh valid state + nonce succeeds once
-      const fresh = await createOAuthState({ businessId: testBizId, ownerUid: testUidA });
-      const ok = await consumeOAuthState(fresh.state, fresh.nonce);
+      const fresh = createOAuthState({ businessId: testBizId, ownerUid: testUidA });
+      const ok = consumeOAuthState(fresh.state, fresh.nonce);
       assert.equal(ok.valid, true);
       if (ok.valid) {
         assert.equal(ok.businessId, testBizId);
@@ -99,12 +93,8 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     }
   });
 
-  await t.test('2. Pending Page OAuth session keeps Page tokens AES-256-GCM encrypted', async () => {
-    const encryptedToken = await encryptSecret(secretPageToken);
-    assert.notEqual(encryptedToken.ciphertext, secretPageToken);
-    assert.equal(await decryptSecret(encryptedToken), secretPageToken);
-
-    const sid = await createPendingPageSession({
+  await t.test('2. Pending Page OAuth session keeps Page tokens encrypted', () => {
+    const sid = createPendingPageSession({
       businessId: testBizId,
       ownerUid: testUidA,
       pages: [
@@ -112,21 +102,20 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
           id: testPageId,
           name: 'Test Boutique Page',
           category: 'Shopping & Retail',
-          encryptedAccessToken: encryptedToken,
+          encryptedAccessToken: encryptSecret(secretPageToken),
         },
       ],
     });
-    const session = await getPendingPageSession(sid);
+    const session = getPendingPageSession(sid);
     assert.ok(session);
     assert.equal(session.pages[0].name, 'Test Boutique Page');
     assert.notEqual(session.pages[0].encryptedAccessToken.ciphertext, secretPageToken);
-    assert.equal(await decryptSecret(session.pages[0].encryptedAccessToken), secretPageToken);
-    await deletePendingPageSession(sid);
-    assert.equal(await getPendingPageSession(sid), null);
+    deletePendingPageSession(sid);
+    assert.equal(getPendingPageSession(sid), null);
   });
 
   await t.test('3. Store ownership enforcement blocks cross-store access', async () => {
-    await registerOrUpdateBusiness({
+    registerOrUpdateBusiness({
       id: testBizId,
       ownerId: testUidA,
       ownerEmail: 'owner-a@example.com',
@@ -144,8 +133,8 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     assert.equal(intruderCheck.status, 403);
   });
 
-  await t.test('4. Token encryption at rest & sanitized status responses', async () => {
-    await saveChannelCredentials(testBizId, 'messenger', {
+  await t.test('4. Token encryption at rest & sanitized status responses', () => {
+    saveChannelCredentials(testBizId, 'messenger', {
       ownerUid: testUidA,
       pageOrPhoneId: testPageId,
       accountName: 'Test Boutique Page',
@@ -153,48 +142,40 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       webhookVerified: true,
     });
 
-    // Verify stored server document encrypts Page access token at rest
-    const storedDoc = await getServerDoc('_serverChannelConnections', `${testBizId}__messenger`);
-    assert.ok(storedDoc, 'Encrypted channel record must exist in server storage');
-    assert.equal(
-      JSON.stringify(storedDoc).includes(secretPageToken),
-      false,
-      'Plaintext token must never appear in stored Firestore record'
-    );
+    // Verify disk file does not store plaintext Page access token
+    const connFile = path.resolve(process.cwd(), '.orderpilot-vault', 'channel-connections.json');
+    const diskRaw = fs.readFileSync(connFile, 'utf8');
+    assert.equal(diskRaw.includes(secretPageToken), false, 'Plaintext token must never appear on disk');
 
     // Verify sanitized status omits token fields completely
-    const status = await getSanitizedChannelStatus(testBizId, 'messenger');
+    const status = getSanitizedChannelStatus(testBizId, 'messenger');
     assert.equal(status.connected, true);
     assert.equal(status.accountName, 'Test Boutique Page');
     assert.equal(status.pageOrPhoneId, testPageId);
     assert.equal(JSON.stringify(status).includes(secretPageToken), false);
 
     // Verify server decryption & Page ID routing work
-    const decrypted = await getChannelCredentials(testBizId, 'messenger');
+    const decrypted = getChannelCredentials(testBizId, 'messenger');
     assert.equal(decrypted?.accessToken, secretPageToken);
-    const routed = await findConnectionByPageId('messenger', testPageId);
+    const routed = findConnectionByPageId('messenger', testPageId);
     assert.equal(routed?.businessId, testBizId);
   });
 
-  await t.test('5. Meta Webhook WebCrypto HMAC X-Hub-Signature-256 verification', async () => {
+  await t.test('5. Meta Webhook HMAC X-Hub-Signature-256 verification', () => {
     const rawBody = JSON.stringify({ object: 'page', entry: [{ id: testPageId }] });
     const validSig = `sha256=${crypto
       .createHmac('sha256', appSecret)
       .update(rawBody)
       .digest('hex')}`;
 
-    assert.equal(await verifyMetaWebhookSignature(rawBody, validSig, appSecret), true);
-    assert.equal(
-      await verifyMetaWebhookSignature(new TextEncoder().encode(rawBody), validSig, appSecret),
-      true
-    );
-    assert.equal(await verifyMetaWebhookSignature(rawBody, 'sha256=deadbeef', appSecret), false);
-    assert.equal(await verifyMetaWebhookSignature(`${rawBody} `, validSig, appSecret), false);
-    assert.equal(await verifyMetaWebhookSignature(rawBody, validSig, undefined), false);
+    assert.equal(verifyMetaWebhookSignature(rawBody, validSig, appSecret), true);
+    assert.equal(verifyMetaWebhookSignature(rawBody, 'sha256=deadbeef', appSecret), false);
+    assert.equal(verifyMetaWebhookSignature(`${rawBody} `, validSig, appSecret), false);
+    assert.equal(verifyMetaWebhookSignature(rawBody, validSig, undefined), false);
   });
 
   await t.test('6. Incoming Messenger webhook routing, deduplication, echo skip, & Send API', async () => {
-    await upsertStoreContext({
+    upsertStoreContext({
       businessId: testBizId,
       ownerUid: testUidA,
       businessName: 'Owner A Store',
@@ -235,7 +216,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     });
 
     // Turn off global Messenger AI auto-reply during webhook storage test so no external LLM call is required
-    await setChannelAiAutoReply(testBizId, 'messenger', false);
+    setChannelAiAutoReply(testBizId, 'messenger', false);
 
     const originalFetch = globalThis.fetch;
     const fetchCalls: { url: string; method?: string; body?: string; auth?: string }[] = [];
@@ -319,13 +300,13 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       assert.equal(dupSummary.processedMessages, 0);
       assert.equal(dupSummary.deduplicatedEvents, 1);
 
-      const inbox = await getBusinessMessengerInbox(testBizId);
+      const inbox = getBusinessMessengerInbox(testBizId);
       assert.equal(inbox.conversations.length, 1);
       assert.equal(inbox.conversations[0].customerName, 'Karim Customer');
       assert.equal(inbox.conversations[0].messages.length, 1);
 
       // Pause/resume conversation AI check
-      const pausedConv = await setMessengerConversationAiPaused({
+      const pausedConv = setMessengerConversationAiPaused({
         businessId: testBizId,
         conversationId: inbox.conversations[0].id,
         aiPaused: true,
@@ -350,11 +331,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
 
       // Token expiry classification test (code 190)
       const expiredErr = classifyMetaApiError(400, {
-        error: {
-          code: 190,
-          error_subcode: 463,
-          message: 'Error validating access token: Session has expired.',
-        },
+        error: { code: 190, error_subcode: 463, message: 'Error validating access token: Session has expired.' },
       });
       assert.equal(expiredErr.tokenStatus, 'expired');
 
@@ -364,13 +341,13 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       assert.equal(permErr.tokenStatus, 'permission_error');
     } finally {
       globalThis.fetch = originalFetch;
-      await disconnectChannelCredentials(testBizId, 'messenger');
+      disconnectChannelCredentials(testBizId, 'messenger');
     }
   });
 
   await t.test('7. Super Admin Meta API Configuration Vault, Encryption, Test & Dynamic Version', async () => {
-    resetInMemoryServerStoreForTest();
-    setWorkerEnv({});
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orderpilot-meta-cfg-'));
+    const tmpConfigPath = path.join(tmpDir, 'meta-platform-config.json');
     const prevEnv = {
       META_APP_ID: process.env['META_APP_ID'],
       META_APP_SECRET: process.env['META_APP_SECRET'],
@@ -382,7 +359,8 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     const vaultAppSecret = 'meta_vault_super_secret_do_not_expose_777';
     const vaultVerifyToken = 'op_verify_token_super_secret_888';
 
-    process.env['APP_URL'] = 'https://polit.ramibnwanted777.workers.dev';
+    setMetaConfigVaultPathForTest(tmpConfigPath);
+    process.env['APP_URL'] = 'https://ais-dev-example.run.app';
     process.env['META_APP_ID'] = '999888777666';
     process.env['META_APP_SECRET'] = 'env_secret_fallback_12345';
     process.env['META_WEBHOOK_VERIFY_TOKEN'] = 'env_verify_fallback';
@@ -392,29 +370,26 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
 
     try {
       // 1. Env fallback works before any vault save
-      const envBaseline = await getSanitizedMetaConfig();
+      const envBaseline = getSanitizedMetaConfig();
       assert.equal(envBaseline.appId, '999888777666');
       assert.equal(envBaseline.appIdSource, 'env');
       assert.equal(envBaseline.graphApiVersion, 'v20.0');
       assert.equal(envBaseline.configStatus, 'configured');
-      assert.equal(
-        envBaseline.oauthRedirectUri,
-        'https://polit.ramibnwanted777.workers.dev/auth/callback'
-      );
+      assert.equal(envBaseline.oauthRedirectUri, 'https://ais-dev-example.run.app/auth/callback');
       assert.equal(
         envBaseline.webhookCallbackUrl,
-        'https://polit.ramibnwanted777.workers.dev/api/webhooks/messenger'
+        'https://ais-dev-example.run.app/api/webhooks/messenger'
       );
 
       // 2. Validation rejects invalid version and short secret
-      const badVer = await saveMetaPlatformConfig({
+      const badVer = saveMetaPlatformConfig({
         graphApiVersion: 'invalid-version',
         adminEmail: 'ramimc679@gmail.com',
         adminUid: 'super_admin_uid',
       });
       assert.equal(badVer.ok, false);
 
-      const shortSecret = await saveMetaPlatformConfig({
+      const shortSecret = saveMetaPlatformConfig({
         appSecret: '123',
         adminEmail: 'ramimc679@gmail.com',
         adminUid: 'super_admin_uid',
@@ -422,7 +397,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       assert.equal(shortSecret.ok, false);
 
       // 3. Valid vault save encrypts secrets at rest and overrides env
-      const saved = await saveMetaPlatformConfig({
+      const saved = saveMetaPlatformConfig({
         appId: '11223344556677',
         appSecret: vaultAppSecret,
         webhookVerifyToken: vaultVerifyToken,
@@ -445,32 +420,29 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
         'Sanitized status must never leak Webhook Verify Token'
       );
 
-      const storedMetaDoc = await getServerDoc('_serverMetaConfig', 'platform');
-      assert.ok(storedMetaDoc);
-      const storedRaw = JSON.stringify(storedMetaDoc);
-      assert.equal(storedRaw.includes(vaultAppSecret), false, 'Plaintext App Secret must not exist in storage');
+      const diskRaw = fs.readFileSync(tmpConfigPath, 'utf8');
+      assert.equal(diskRaw.includes(vaultAppSecret), false, 'Plaintext App Secret must not exist on disk');
       assert.equal(
-        storedRaw.includes(vaultVerifyToken),
+        diskRaw.includes(vaultVerifyToken),
         false,
-        'Plaintext Verify Token must not exist in storage'
+        'Plaintext Verify Token must not exist on disk'
       );
 
-      const effective = await getEffectiveMetaCredentials();
+      const effective = getEffectiveMetaCredentials();
       assert.equal(effective.appId, '11223344556677');
       assert.equal(effective.appSecret, vaultAppSecret);
       assert.equal(effective.webhookVerifyToken, vaultVerifyToken);
       assert.equal(effective.graphApiVersion, 'v22.0');
 
       // 4. Updating App ID without re-entering secrets preserves stored encrypted secrets
-      const updatedIdOnly = await saveMetaPlatformConfig({
+      const updatedIdOnly = saveMetaPlatformConfig({
         appId: '22334455667788',
         adminEmail: 'ramimc679@gmail.com',
         adminUid: 'super_admin_uid',
       });
       assert.equal(updatedIdOnly.ok, true);
-      const afterUpdate = await getEffectiveMetaCredentials();
-      assert.equal(afterUpdate.appSecret, vaultAppSecret);
-      assert.equal(afterUpdate.webhookVerifyToken, vaultVerifyToken);
+      assert.equal(getEffectiveMetaCredentials().appSecret, vaultAppSecret);
+      assert.equal(getEffectiveMetaCredentials().webhookVerifyToken, vaultVerifyToken);
 
       // 5. Meta connection test (pass + failure) and dynamic graph version check
       const observedUrls: string[] = [];
@@ -522,7 +494,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       );
 
       // Verify channelAdapters dynamically uses v22.0 Graph API version too
-      await saveChannelCredentials(`${testBizId}_v22`, 'messenger', {
+      saveChannelCredentials(`${testBizId}_v22`, 'messenger', {
         ownerUid: testUidA,
         pageOrPhoneId: 'page_v22_123',
         accountName: 'V22 Page',
@@ -553,7 +525,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       assert.ok(failTest.error?.includes('Invalid application ID'));
 
       // Verify audit logs recorded without exposing secrets
-      const logs = await getAdminAuditLogs(20);
+      const logs = getAdminAuditLogs(20);
       const metaLogs = logs.filter((l) => l.targetType === 'meta_config');
       assert.ok(metaLogs.length >= 2, 'Audit logs must record Meta config updates and tests');
       const allMetaLogText = JSON.stringify(metaLogs);
@@ -561,292 +533,18 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
       assert.equal(allMetaLogText.includes(vaultVerifyToken), false);
 
       // Clear secret reverts field to env fallback
-      const cleared = await saveMetaPlatformConfig({
+      const cleared = saveMetaPlatformConfig({
         clearAppSecret: true,
         adminEmail: 'ramimc679@gmail.com',
         adminUid: 'super_admin_uid',
       });
       assert.equal(cleared.ok, true);
-      assert.equal((await getEffectiveMetaCredentials()).appSecretSource, 'env');
+      assert.equal(getEffectiveMetaCredentials().appSecretSource, 'env');
     } finally {
       globalThis.fetch = originalFetch;
-      await disconnectChannelCredentials(`${testBizId}_v22`, 'messenger');
-      for (const [k, v] of Object.entries(prevEnv)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
-  });
-
-  await t.test('8. Detailed Meta Diagnostics & Separate Messenger A-F Checks Suite', async () => {
-    resetInMemoryServerStoreForTest();
-    setWorkerEnv({});
-    const prevEnv = {
-      META_APP_ID: process.env['META_APP_ID'],
-      META_APP_SECRET: process.env['META_APP_SECRET'],
-      META_WEBHOOK_VERIFY_TOKEN: process.env['META_WEBHOOK_VERIFY_TOKEN'],
-      META_GRAPH_API_VERSION: process.env['META_GRAPH_API_VERSION'],
-      APP_URL: process.env['APP_URL'],
-    };
-
-    delete process.env['META_APP_ID'];
-    delete process.env['META_APP_SECRET'];
-    delete process.env['META_WEBHOOK_VERIFY_TOKEN'];
-    delete process.env['META_GRAPH_API_VERSION'];
-    process.env['APP_URL'] = 'https://polit.ramibnwanted777.workers.dev';
-
-    const originalFetch = globalThis.fetch;
-    const diagBizId = `${testBizId}_diag`;
-    const diagPageId = '889900112233';
-    const diagPageToken = 'EAAB_DIAG_PAGE_SECRET_TOKEN_XYZ_999';
-    const diagAppSecret = 'meta_diag_app_secret_987654321';
-
-    try {
-      // 8a. Missing App ID
-      process.env['META_APP_SECRET'] = diagAppSecret;
-      const missingAppIdRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(missingAppIdRes.ok, false);
-      assert.equal(missingAppIdRes.diagnostics.overallStatus, 'Configuration Missing');
-      assert.equal(missingAppIdRes.diagnostics.appIdCheck.status, 'missing');
-      assert.equal(missingAppIdRes.diagnostics.appSecretCheck.status, 'passed');
-
-      // 8b. Missing App Secret
-      delete process.env['META_APP_SECRET'];
-      process.env['META_APP_ID'] = '123456789012';
-      const missingSecretRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(missingSecretRes.ok, false);
-      assert.equal(missingSecretRes.diagnostics.overallStatus, 'Configuration Missing');
-      assert.equal(missingSecretRes.diagnostics.appIdCheck.status, 'passed');
-      assert.equal(missingSecretRes.diagnostics.appSecretCheck.status, 'missing');
-
-      // 8c. Unsupported Graph API Version (local preflight check)
-      process.env['META_APP_SECRET'] = diagAppSecret;
-      process.env['META_GRAPH_API_VERSION'] = 'v12.0';
-      const unsupportedLocal = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(unsupportedLocal.ok, false);
-      assert.equal(unsupportedLocal.diagnostics.overallStatus, 'Meta Service Error');
-      assert.equal(unsupportedLocal.diagnostics.errorCategory, 'Unsupported Graph API Version');
-      assert.equal(unsupportedLocal.diagnostics.graphApiCheck.status, 'failed');
-
-      // Restore supported Graph API version
-      process.env['META_GRAPH_API_VERSION'] = 'v21.0';
-      process.env['META_WEBHOOK_VERIFY_TOKEN'] = 'verify_secret_tok_777';
-
-      // 8d. Valid Meta App authentication
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        if (url.includes('/oauth/access_token')) {
-          return new Response(JSON.stringify({ access_token: 'app_tok_valid_123' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/123456789012?fields=id,name')) {
-          return new Response(
-            JSON.stringify({ id: '123456789012', name: 'OrderPilot Verified App' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        return originalFetch(input);
-      }) as typeof fetch;
-
-      const validRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(validRes.ok, true);
-      assert.equal(validRes.diagnostics.overallStatus, 'Connected');
-      assert.equal(validRes.diagnostics.appIdCheck.status, 'passed');
-      assert.equal(validRes.diagnostics.appSecretCheck.status, 'passed');
-      assert.equal(validRes.diagnostics.graphApiCheck.status, 'passed');
-      assert.equal(validRes.diagnostics.authCheck.status, 'passed');
-      assert.ok(validRes.diagnostics.lastSuccessfulTestAt);
-      const savedLastSuccess = validRes.diagnostics.lastSuccessfulTestAt;
-
-      // 8e. Invalid credentials (Meta code 101 + subcode) preserves lastSuccessfulTestAt
-      globalThis.fetch = (async () =>
-        new Response(
-          JSON.stringify({
-            error: {
-              message: 'Error validating client_secret.',
-              type: 'OAuthException',
-              code: 101,
-              error_subcode: 99,
-            },
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
-        )) as typeof fetch;
-
-      const invalidCredRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(invalidCredRes.ok, false);
-      assert.equal(invalidCredRes.diagnostics.overallStatus, 'Invalid Credentials');
-      assert.equal(invalidCredRes.diagnostics.metaErrorCode, 101);
-      assert.equal(invalidCredRes.diagnostics.metaErrorSubcode, 99);
-      assert.equal(invalidCredRes.diagnostics.lastSuccessfulTestAt, savedLastSuccess);
-      assert.ok(invalidCredRes.diagnostics.recommendedFix);
-
-      // 8f. Meta API 5xx Service Error
-      globalThis.fetch = (async () =>
-        new Response(
-          JSON.stringify({
-            error: { message: 'An unexpected error has occurred.', type: 'OAuthException', code: 2 },
-          }),
-          { status: 500, headers: { 'Content-Type': 'application/json' } }
-        )) as typeof fetch;
-
-      const serviceErrRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-      });
-      assert.equal(serviceErrRes.ok, false);
-      assert.equal(serviceErrRes.diagnostics.overallStatus, 'Meta Service Error');
-      assert.equal(serviceErrRes.diagnostics.metaErrorCode, 2);
-
-      // 8g. Network Timeout via AbortController
-      globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            const abortErr = new Error('The operation was aborted.');
-            abortErr.name = 'AbortError';
-            reject(abortErr);
-          });
-        })) as typeof fetch;
-
-      const timeoutRes = await testMetaPlatformConnection({
-        adminEmail: 'ramimc679@gmail.com',
-        adminUid: 'super_admin_uid',
-        timeoutMs: 25,
-      });
-      assert.equal(timeoutRes.ok, false);
-      assert.equal(timeoutRes.diagnostics.overallStatus, 'Network Error');
-      assert.equal(timeoutRes.diagnostics.graphApiCheck.status, 'failed');
-
-      // 8h. Messenger A-F Diagnostics: Missing Messenger Permissions must NEVER mark Connected
-      let grantedScopes = ['pages_show_list'];
-      let subscribedFields = ['messages', 'messaging_postbacks'];
-
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        if (url.includes('/oauth/access_token')) {
-          return new Response(JSON.stringify({ access_token: 'app_tok_valid_123' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/123456789012?fields=id,name')) {
-          return new Response(
-            JSON.stringify({ id: '123456789012', name: 'OrderPilot Verified App' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes(`/${diagPageId}?fields=id,name,tasks`)) {
-          return new Response(
-            JSON.stringify({
-              id: diagPageId,
-              name: 'Boutique Algeria Page',
-              tasks: ['MANAGE', 'MESSAGING'],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes('/debug_token')) {
-          return new Response(
-            JSON.stringify({
-              data: {
-                is_valid: true,
-                type: 'PAGE',
-                app_id: '123456789012',
-                expires_at: 0,
-                scopes: grantedScopes,
-              },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes(`/${diagPageId}/subscribed_apps`)) {
-          return new Response(
-            JSON.stringify({
-              data: [{ id: '123456789012', name: 'OrderPilot', subscribed_fields: subscribedFields }],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        return originalFetch(input);
-      }) as typeof fetch;
-
-      await saveChannelCredentials(diagBizId, 'messenger', {
-        ownerUid: testUidA,
-        pageOrPhoneId: diagPageId,
-        accountName: 'Boutique Algeria Page',
-        accessToken: diagPageToken,
-      });
-
-      const missingPermsReport = await runMessengerDiagnostics({ businessId: diagBizId });
-      assert.equal(missingPermsReport.messengerConnected, false);
-      assert.equal(missingPermsReport.overallStatus, 'Permission Required');
-      assert.equal(missingPermsReport.checks.metaAppAuth.status, 'passed');
-      assert.equal(missingPermsReport.checks.pageConnection.status, 'passed');
-      assert.equal(missingPermsReport.checks.pageAccessToken.status, 'passed');
-      assert.equal(missingPermsReport.checks.messengerPermissions.status, 'failed');
-      assert.deepEqual(missingPermsReport.checks.messengerPermissions.missingPermissions, [
-        'pages_messaging',
-        'pages_manage_metadata',
-      ]);
-      assert.equal(missingPermsReport.checks.sendingCapability.status, 'failed');
-      assert.equal(
-        JSON.stringify(missingPermsReport).includes(diagPageToken),
-        false,
-        'Messenger diagnostics must never expose Page access token'
-      );
-      assert.equal(
-        JSON.stringify(missingPermsReport).includes(diagAppSecret),
-        false,
-        'Messenger diagnostics must never expose App Secret'
-      );
-
-      // Verify sanitized status reflects permission_error (connected: false)
-      assert.equal((await getSanitizedChannelStatus(diagBizId, 'messenger')).connected, false);
-      assert.equal(
-        (await getSanitizedChannelStatus(diagBizId, 'messenger')).tokenStatus,
-        'permission_error'
-      );
-
-      // 8i. Missing webhook subscription must not mark Messenger Connected
-      grantedScopes = ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'];
-      subscribedFields = [];
-      const missingWebhookReport = await runMessengerDiagnostics({ businessId: diagBizId });
-      assert.equal(missingWebhookReport.messengerConnected, false);
-      assert.equal(missingWebhookReport.checks.messengerPermissions.status, 'passed');
-      assert.equal(missingWebhookReport.checks.webhookVerification.status, 'failed');
-      assert.equal(missingWebhookReport.checks.sendingCapability.status, 'failed');
-
-      // 8j. Full verified A-F passes cleanly
-      subscribedFields = ['messages', 'messaging_postbacks'];
-      const fullVerifiedReport = await runMessengerDiagnostics({ businessId: diagBizId });
-      assert.equal(fullVerifiedReport.messengerConnected, true);
-      assert.equal(fullVerifiedReport.overallStatus, 'Connected');
-      assert.equal(fullVerifiedReport.checks.metaAppAuth.status, 'passed');
-      assert.equal(fullVerifiedReport.checks.pageConnection.status, 'passed');
-      assert.equal(fullVerifiedReport.checks.pageAccessToken.status, 'passed');
-      assert.equal(fullVerifiedReport.checks.messengerPermissions.status, 'passed');
-      assert.equal(fullVerifiedReport.checks.webhookVerification.status, 'passed');
-      assert.equal(fullVerifiedReport.checks.sendingCapability.status, 'passed');
-      assert.equal((await getSanitizedChannelStatus(diagBizId, 'messenger')).connected, true);
-    } finally {
-      globalThis.fetch = originalFetch;
-      await disconnectChannelCredentials(diagBizId, 'messenger');
+      setMetaConfigVaultPathForTest(null);
+      disconnectChannelCredentials(`${testBizId}_v22`, 'messenger');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

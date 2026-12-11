@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AiSettings,
   BusinessKnowledge,
@@ -8,8 +11,6 @@ import type {
   Message,
   Product,
 } from '../shared/types';
-import { randomHex, sha256Hex } from './cryptoVault';
-import { getServerDoc, resetInMemoryServerStoreForTest, setServerDoc } from './firestoreRest';
 import {
   fetchFacebookSenderProfile,
   findConnectionByPageId,
@@ -20,8 +21,9 @@ import {
 import { buildGroundedSystemInstruction, runPlatformAiChat } from './platformAiManager';
 import { enforceBusinessSubscription } from './superAdminSystem';
 
-const STORE_CONTEXTS_COLLECTION = '_serverStoreContexts';
-const MESSENGER_INBOXES_COLLECTION = '_serverMessengerInboxes';
+const VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
+const STORE_CONTEXT_FILE = path.resolve(VAULT_DIR, 'store-context.json');
+const MESSENGER_INBOX_FILE = path.resolve(VAULT_DIR, 'messenger-inbox.json');
 
 export interface SyncedStoreContext {
   businessId: string;
@@ -42,47 +44,97 @@ export interface BusinessMessengerInbox {
   updatedAt: string;
 }
 
-export function resetMessengerServiceForTest(): void {
-  resetInMemoryServerStoreForTest();
+const storeContexts = new Map<string, SyncedStoreContext>();
+const messengerInboxes = new Map<string, BusinessMessengerInbox>();
+
+function loadStoreContexts(): void {
+  try {
+    if (!fs.existsSync(STORE_CONTEXT_FILE)) return;
+    const raw = fs.readFileSync(STORE_CONTEXT_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as SyncedStoreContext[];
+    if (!Array.isArray(parsed)) return;
+    storeContexts.clear();
+    for (const ctx of parsed) {
+      if (ctx?.businessId) storeContexts.set(ctx.businessId, ctx);
+    }
+  } catch {
+    // Graceful fallback
+  }
 }
 
-export async function upsertStoreContext(ctx: SyncedStoreContext): Promise<void> {
-  await setServerDoc(STORE_CONTEXTS_COLLECTION, ctx.businessId, {
+function persistStoreContexts(): void {
+  try {
+    fs.mkdirSync(VAULT_DIR, { recursive: true });
+    fs.writeFileSync(
+      STORE_CONTEXT_FILE,
+      JSON.stringify(Array.from(storeContexts.values()), null, 2),
+      { mode: 0o600 }
+    );
+  } catch {
+    // Ignore read-only filesystem edge cases
+  }
+}
+
+function loadMessengerInboxes(): void {
+  try {
+    if (!fs.existsSync(MESSENGER_INBOX_FILE)) return;
+    const raw = fs.readFileSync(MESSENGER_INBOX_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as BusinessMessengerInbox[];
+    if (!Array.isArray(parsed)) return;
+    messengerInboxes.clear();
+    for (const inbox of parsed) {
+      if (inbox?.businessId) messengerInboxes.set(inbox.businessId, inbox);
+    }
+  } catch {
+    // Graceful fallback
+  }
+}
+
+function persistMessengerInboxes(): void {
+  try {
+    fs.mkdirSync(VAULT_DIR, { recursive: true });
+    fs.writeFileSync(
+      MESSENGER_INBOX_FILE,
+      JSON.stringify(Array.from(messengerInboxes.values()), null, 2),
+      { mode: 0o600 }
+    );
+  } catch {
+    // Ignore read-only filesystem edge cases
+  }
+}
+
+loadStoreContexts();
+loadMessengerInboxes();
+
+export function resetMessengerServiceForTest(): void {
+  storeContexts.clear();
+  messengerInboxes.clear();
+}
+
+export function upsertStoreContext(ctx: SyncedStoreContext): void {
+  storeContexts.set(ctx.businessId, {
     ...ctx,
     updatedAt: new Date().toISOString(),
   });
+  persistStoreContexts();
 }
 
-export async function getStoreContext(businessId: string): Promise<SyncedStoreContext | undefined> {
-  const doc = await getServerDoc<SyncedStoreContext>(STORE_CONTEXTS_COLLECTION, businessId);
-  return doc || undefined;
+export function getStoreContext(businessId: string): SyncedStoreContext | undefined {
+  return storeContexts.get(businessId);
 }
 
-export async function getBusinessMessengerInbox(
-  businessId: string
-): Promise<BusinessMessengerInbox> {
-  const existing = await getServerDoc<BusinessMessengerInbox>(
-    MESSENGER_INBOXES_COLLECTION,
-    businessId
-  );
-  if (existing) {
-    return {
+export function getBusinessMessengerInbox(businessId: string): BusinessMessengerInbox {
+  let inbox = messengerInboxes.get(businessId);
+  if (!inbox) {
+    inbox = {
       businessId,
-      customers: Array.isArray(existing.customers) ? existing.customers : [],
-      conversations: Array.isArray(existing.conversations) ? existing.conversations : [],
-      updatedAt: existing.updatedAt || new Date().toISOString(),
+      customers: [],
+      conversations: [],
+      updatedAt: new Date().toISOString(),
     };
+    messengerInboxes.set(businessId, inbox);
   }
-  return {
-    businessId,
-    customers: [],
-    conversations: [],
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-async function persistMessengerInbox(inbox: BusinessMessengerInbox): Promise<void> {
-  await setServerDoc(MESSENGER_INBOXES_COLLECTION, inbox.businessId, inbox);
+  return inbox;
 }
 
 function upsertMessengerCustomer(
@@ -155,13 +207,13 @@ function getOrCreateMessengerConversation(
   return conv;
 }
 
-export async function setMessengerConversationAiPaused(params: {
+export function setMessengerConversationAiPaused(params: {
   businessId: string;
   conversationId: string;
   aiPaused: boolean;
   status?: 'open' | 'pending_human' | 'resolved';
-}): Promise<Conversation | null> {
-  const inbox = await getBusinessMessengerInbox(params.businessId);
+}): Conversation | null {
+  const inbox = getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return null;
   conv.aiPaused = params.aiPaused;
@@ -170,21 +222,21 @@ export async function setMessengerConversationAiPaused(params: {
   }
   conv.updatedAt = new Date().toISOString();
   inbox.updatedAt = conv.updatedAt;
-  await persistMessengerInbox(inbox);
+  persistMessengerInboxes();
   return conv;
 }
 
-export async function markMessengerConversationRead(params: {
+export function markMessengerConversationRead(params: {
   businessId: string;
   conversationId: string;
-}): Promise<Conversation | null> {
-  const inbox = await getBusinessMessengerInbox(params.businessId);
+}): Conversation | null {
+  const inbox = getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return null;
   conv.unreadCount = 0;
   conv.updatedAt = new Date().toISOString();
   inbox.updatedAt = conv.updatedAt;
-  await persistMessengerInbox(inbox);
+  persistMessengerInboxes();
   return conv;
 }
 
@@ -209,7 +261,7 @@ export async function recordAndSendMessengerReply(params: {
     text: params.text,
   });
 
-  const inbox = await getBusinessMessengerInbox(params.businessId);
+  const inbox = getBusinessMessengerInbox(params.businessId);
   let conv =
     (params.conversationId
       ? inbox.conversations.find((c) => c.id === params.conversationId)
@@ -223,7 +275,7 @@ export async function recordAndSendMessengerReply(params: {
 
   const now = new Date().toISOString();
   const msg: Message = {
-    id: `msg_${Date.now()}_${randomHex(3)}`,
+    id: `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     businessId: params.businessId,
     conversationId: conv.id,
     senderType: params.senderType,
@@ -243,10 +295,11 @@ export async function recordAndSendMessengerReply(params: {
   conv.updatedAt = now;
   inbox.updatedAt = now;
 
+  // Move updated conversation to top
   inbox.conversations.sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   );
-  await persistMessengerInbox(inbox);
+  persistMessengerInboxes();
 
   return {
     ok: sendRes.ok,
@@ -332,7 +385,7 @@ export async function processMetaMessengerWebhookPayload(
     const pageId = String(entry?.id || '').trim();
     if (!pageId) continue;
 
-    const connection = await findConnectionByPageId('messenger', pageId);
+    const connection = findConnectionByPageId('messenger', pageId);
     if (!connection) {
       summary.unmappedPages.push(pageId);
       continue;
@@ -364,17 +417,19 @@ export async function processMetaMessengerWebhookPayload(
       if (!rawText) continue;
 
       const mid = evt.message?.mid || evt.postback?.mid;
-      const fallbackHash = (
-        await sha256Hex(`${pageId}:${senderPsid}:${evt.timestamp || ''}:${rawText}`)
-      ).slice(0, 16);
+      const fallbackHash = crypto
+        .createHash('sha1')
+        .update(`${pageId}:${senderPsid}:${evt.timestamp || ''}:${rawText}`)
+        .digest('hex')
+        .slice(0, 16);
       const eventKey = mid ? `messenger:mid:${mid}` : `messenger:evt:${fallbackHash}`;
 
-      if (!(await registerWebhookEventId(eventKey))) {
+      if (!registerWebhookEventId(eventKey)) {
         summary.deduplicatedEvents += 1;
         continue;
       }
 
-      const inbox = await getBusinessMessengerInbox(businessId);
+      const inbox = getBusinessMessengerInbox(businessId);
       const existingConv = inbox.conversations.find(
         (c) => c.externalParticipantId === senderPsid
       );
@@ -392,7 +447,7 @@ export async function processMetaMessengerWebhookPayload(
         : new Date().toISOString();
 
       const customerMsg: Message = {
-        id: `msg_${Date.now()}_${randomHex(3)}`,
+        id: `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         businessId,
         conversationId: conv.id,
         senderType: 'customer',
@@ -411,11 +466,12 @@ export async function processMetaMessengerWebhookPayload(
       inbox.conversations.sort(
         (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
       );
-      await persistMessengerInbox(inbox);
+      persistMessengerInboxes();
       summary.processedMessages += 1;
 
-      const latestConn = await getChannelConnectionRecord(businessId, 'messenger');
-      const storeCtx = await getStoreContext(businessId);
+      // Determine if OrderPilot AI auto-reply should run for this incoming customer message
+      const latestConn = getChannelConnectionRecord(businessId, 'messenger');
+      const storeCtx = getStoreContext(businessId);
       const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
       const aiSettingsEnabled =
         !storeCtx?.aiSettings ||
@@ -426,10 +482,10 @@ export async function processMetaMessengerWebhookPayload(
         continue;
       }
 
-      const subscriptionCheck = await enforceBusinessSubscription(businessId, 'ai_reply');
+      const subscriptionCheck = enforceBusinessSubscription(businessId, 'ai_reply');
       if (!subscriptionCheck.allowed) {
         conv.lastError = subscriptionCheck.errorMessage;
-        await persistMessengerInbox(inbox);
+        persistMessengerInboxes();
         summary.aiRepliesSkipped += 1;
         continue;
       }
@@ -452,7 +508,7 @@ export async function processMetaMessengerWebhookPayload(
 
       if (!aiResult.ok || !aiResult.text) {
         conv.lastError = aiResult.error || 'AI service unavailable for auto-reply.';
-        await persistMessengerInbox(inbox);
+        persistMessengerInboxes();
         summary.aiRepliesSkipped += 1;
         if (aiResult.error) summary.errors.push(aiResult.error);
         continue;

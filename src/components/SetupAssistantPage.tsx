@@ -11,7 +11,6 @@ import {
 import type { ChannelIntegration, ChannelType, Language, NavSectionId, PlatformAiStatusSummary } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
-import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
 
 interface SetupAssistantPageProps {
@@ -44,10 +43,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
   const refreshAiStatus = async () => {
     setCheckingAi(true);
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
-        headers: authHeaders,
-      });
+      const res = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`);
       if (res.ok) {
         const data = (await res.json()) as PlatformAiStatusSummary;
         setAiStatus(data);
@@ -66,10 +62,9 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
     setConfirmChannelOpen(false);
     setChannelBusy(selectedChannel);
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/integrations/${selectedChannel}/connect`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           businessId: workspace.business.id,
           accessToken: accessToken.trim(),
@@ -130,10 +125,9 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
   const handleTestChannel = async (intg: ChannelIntegration) => {
     setChannelBusy(intg.channel);
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/integrations/${intg.channel}/test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ businessId: workspace.business.id }),
       });
       const data = await res.json();
@@ -433,28 +427,18 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {workspace.integrations.map((intg) => {
-            const isMessenger = intg.channel === 'messenger';
-            const isComingSoon = !isMessenger;
             const guide = channelGuides[intg.channel];
             return (
               <div
                 key={intg.channel}
-                className={`p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex flex-col justify-between space-y-3 ${
-                  isComingSoon ? 'opacity-85' : ''
-                }`}
+                className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex flex-col justify-between space-y-3"
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-sm font-bold">{t.channels[intg.channel]}</div>
                     <StatusLabel
                       label={
-                        isComingSoon
-                          ? language === 'ar'
-                            ? 'قريباً'
-                            : language === 'fr'
-                            ? 'Bientôt'
-                            : 'Coming Soon'
-                          : intg.status === 'connected'
+                        intg.status === 'connected'
                           ? t.statuses.connected
                           : intg.status === 'demo'
                           ? t.common.demoTag
@@ -463,9 +447,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                           : t.statuses.not_configured
                       }
                       tone={
-                        isComingSoon
-                          ? 'info'
-                          : intg.status === 'connected'
+                        intg.status === 'connected'
                           ? 'success'
                           : intg.status === 'demo'
                           ? 'warning'
@@ -480,51 +462,35 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                     {guide.does[language]}
                   </div>
                   <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                    {isComingSoon ? (
-                      language === 'ar'
-                        ? 'هذه القناة قيد التجهيز — الإصدار الأول يدعم Facebook Messenger مباشرة.'
-                        : 'Coming soon — V1 supports Facebook Messenger live first.'
-                    ) : (
-                      <>
-                        <strong className="text-[#172033] dark:text-[#F8FAFC]">{labels.whatYouNeed}</strong>{' '}
-                        {guide.needs[language]}
-                      </>
-                    )}
+                    <strong className="text-[#172033] dark:text-[#F8FAFC]">{labels.whatYouNeed}</strong>{' '}
+                    {guide.needs[language]}
                   </div>
-                  {!isComingSoon && intg.lastError && (
+                  {intg.lastError && (
                     <div className="text-[11px] text-[#E5484D]">{intg.lastError}</div>
                   )}
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
-                  {isMessenger ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        icon={<Link2 className="w-3.5 h-3.5" />}
-                        onClick={() => {
-                          setSelectedChannel(intg.channel);
-                          setPageOrPhoneId(intg.pageOrPhoneId || '');
-                          setAccessToken('');
-                        }}
-                      >
-                        {labels.connectBtn}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        loading={channelBusy === intg.channel}
-                        onClick={() => handleTestChannel(intg)}
-                      >
-                        {labels.testBtn}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button size="sm" variant="outline" disabled icon={<Link2 className="w-3.5 h-3.5" />}>
-                      {language === 'ar' ? 'قريباً · Coming Soon' : 'Coming Soon'}
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Link2 className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setSelectedChannel(intg.channel);
+                      setPageOrPhoneId(intg.pageOrPhoneId || '');
+                      setAccessToken('');
+                    }}
+                  >
+                    {labels.connectBtn}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={channelBusy === intg.channel}
+                    onClick={() => handleTestChannel(intg)}
+                  >
+                    {labels.testBtn}
+                  </Button>
                 </div>
               </div>
             );

@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import {
   classifyProviderHttpError,
   extractRateLimitMetadata,
@@ -6,7 +7,6 @@ import {
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
 import { getBusinessProviderKey } from './cryptoVault';
-import { getEnvVar } from './runtimeEnv';
 
 export interface ProviderChatResult {
   ok: boolean;
@@ -30,16 +30,23 @@ export interface ProviderDiscoveryResult {
   errorMessage?: string;
 }
 
-function getGeminiApiKey(overrideKey?: string): string | null {
-  const key = (overrideKey?.trim() || getEnvVar('GEMINI_API_KEY') || '').trim();
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 10) {
+function getGeminiClient(): GoogleGenAI | null {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key || key === 'MY_GEMINI_API_KEY' || key.trim().length < 10) {
     return null;
   }
-  return key;
+  return new GoogleGenAI({
+    apiKey: key.trim(),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 export function isGeminiConfiguredOnServer(): boolean {
-  return getGeminiApiKey() !== null;
+  return getGeminiClient() !== null;
 }
 
 async function fetchWithTimeout(
@@ -78,7 +85,7 @@ export async function discoverFreeModels(
   }
 
   if (providerId === 'openrouter') {
-    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'openrouter'));
+    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, 'openrouter');
     try {
       const headers: Record<string, string> = {};
       if (key) headers.Authorization = `Bearer ${key}`;
@@ -129,7 +136,7 @@ export async function discoverFreeModels(
   }
 
   if (providerId === 'groq') {
-    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'groq'));
+    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, 'groq');
     if (!key) {
       return {
         ok: false,
@@ -174,6 +181,7 @@ export async function discoverFreeModels(
     }
   }
 
+  // Ollama local integration
   if (providerId === 'ollama') {
     const endpoint = validateSafeOllamaUrl(ollamaEndpoint);
     if (!endpoint) {
@@ -233,11 +241,27 @@ function validateSafeOllamaUrl(raw?: string): string | null {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    // Block cloud metadata SSRF
     if (parsed.hostname === '169.254.169.254') return null;
     return parsed.origin;
   } catch {
     return null;
   }
+}
+
+function createGeminiClient(overrideKey?: string): GoogleGenAI | null {
+  const key = overrideKey?.trim() || process.env.GEMINI_API_KEY;
+  if (!key || key === 'MY_GEMINI_API_KEY' || key.trim().length < 10) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey: key.trim(),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 export async function invokeProviderChat(params: {
@@ -265,8 +289,8 @@ export async function invokeProviderChat(params: {
   }
 
   if (providerId === 'gemini') {
-    const apiKey = getGeminiApiKey(overrideApiKey);
-    if (!apiKey) {
+    const ai = createGeminiClient(overrideApiKey);
+    if (!ai) {
       return {
         ok: false,
         providerId,
@@ -279,48 +303,14 @@ export async function invokeProviderChat(params: {
       };
     }
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent`;
-      const res = await fetchWithTimeout(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
+      const response = await ai.models.generateContent({
+        model,
+        contents: userPrompt,
+        config: {
+          systemInstruction,
         },
-        body: JSON.stringify({
-          ...(systemInstruction
-            ? { systemInstruction: { parts: [{ text: systemInstruction }] } }
-            : {}),
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        }),
       });
-
-      const body = (await res.json().catch(() => ({}))) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
-        usageMetadata?: { totalTokenCount?: number };
-        error?: { message?: string };
-      };
-
-      if (!res.ok) {
-        const msg = body.error?.message || `Gemini returned HTTP ${res.status}`;
-        return {
-          ok: false,
-          providerId,
-          model,
-          remainingQuota: 'Not provided by provider',
-          rateLimitInfo: 'Not provided by provider',
-          resetTimeInfo: 'Reset time unknown',
-          errorClass: classifyProviderHttpError(res.status),
-          errorMessage: msg,
-        };
-      }
-
-      const text = body.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('')
-        .trim();
-
+      const text = response.text?.trim();
       if (!text) {
         return {
           ok: false,
@@ -338,7 +328,7 @@ export async function invokeProviderChat(params: {
         text,
         providerId,
         model,
-        totalTokens: body.usageMetadata?.totalTokenCount,
+        totalTokens: response.usageMetadata?.totalTokenCount,
         remainingQuota: 'Not provided by provider',
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
@@ -360,7 +350,7 @@ export async function invokeProviderChat(params: {
   }
 
   if (providerId === 'openrouter' || providerId === 'groq') {
-    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
+    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, providerId);
     if (!key) {
       return {
         ok: false,

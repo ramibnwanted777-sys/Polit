@@ -22,7 +22,6 @@ import {
   generateDailyAssistantItems,
 } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
-import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, Modal, StatusLabel } from './ui/Primitives';
 
 interface OverviewPageProps {
@@ -54,19 +53,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      try {
-        const authHeaders = await getFirebaseAuthHeaders();
-        const r = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
-          headers: authHeaders,
-        });
-        if (!r.ok) return;
-        const data = await r.json();
+    fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
         if (!cancelled && data) setPlatformStatus(data as PlatformAiStatusSummary);
-      } catch {
-        // Ignore non-blocking status read
-      }
-    })();
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -163,7 +155,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       quickSetupWizard: 'معالج الدقيقة الواحدة',
       addProductsAction: 'إضافة / استيراد منتجات',
       testAiAction: 'تهيئة واختبار الذكاء',
-      connectChannelsAction: 'ربط صفحة فيسبوك (مسنجر)',
+      connectChannelsAction: 'ربط واتساب وإنستغرام',
       reviewOrdersAction: 'مراجعة الطلبات',
     },
     fr: {
@@ -197,7 +189,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       quickSetupWizard: 'Assistant 1 minute',
       addProductsAction: 'Ajouter / Importer produits',
       testAiAction: 'Configurer & Tester l’IA',
-      connectChannelsAction: 'Connecter Messenger',
+      connectChannelsAction: 'Connecter WhatsApp / IG',
       reviewOrdersAction: 'Valider commandes',
     },
     en: {
@@ -231,7 +223,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       quickSetupWizard: '1-Minute Setup Wizard',
       addProductsAction: 'Add / Import Products',
       testAiAction: 'Configure & Test AI',
-      connectChannelsAction: 'Connect Messenger',
+      connectChannelsAction: 'Connect Channels',
       reviewOrdersAction: 'Review Orders',
     },
   }[language];

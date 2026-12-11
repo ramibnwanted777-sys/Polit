@@ -53,11 +53,7 @@ import type {
   BusinessSubscriptionRecord,
   Currency,
   Language,
-  MetaCheckState,
-  MetaConnectionDiagnosticStatus,
-  MetaMessengerConnectedStoreSummary,
   MetaPlatformConfigStatus,
-  MessengerDiagnosticsReport,
   NavSectionId,
   PaymentRequest,
   SubscriptionPlan,
@@ -181,20 +177,21 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [metaTesting, setMetaTesting] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaSuccess, setMetaSuccess] = useState<string | null>(null);
-  const [messengerStores, setMessengerStores] = useState<MetaMessengerConnectedStoreSummary[]>([]);
-  const [selectedMessengerBizId, setSelectedMessengerBizId] = useState('');
-  const [messengerDiag, setMessengerDiag] = useState<MessengerDiagnosticsReport | null>(null);
-  const [messengerDiagBusy, setMessengerDiagBusy] = useState(false);
+
+  const getIdTokenRef = React.useRef(getIdToken);
+  useEffect(() => {
+    getIdTokenRef.current = getIdToken;
+  }, [getIdToken]);
 
   const authFetch = useCallback(
     async (url: string, init?: RequestInit) => {
-      const token = await getIdToken();
+      const token = await getIdTokenRef.current();
       const headers = new Headers(init?.headers || {});
       headers.set('Content-Type', 'application/json');
       if (token) headers.set('Authorization', `Bearer ${token}`);
       return fetch(url, { ...init, headers });
     },
-    [getIdToken]
+    []
   );
 
   const loadMetaAdminConfig = useCallback(async () => {
@@ -203,25 +200,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         config?: MetaPlatformConfigStatus;
-        messengerStores?: MetaMessengerConnectedStoreSummary[];
         error?: string;
+        errorAr?: string;
       };
       if (res.ok && data.ok && data.config) {
         setMetaConfig(data.config);
         setMetaAppIdInput(data.config.appId || '');
         setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
-        if (Array.isArray(data.messengerStores)) {
-          setMessengerStores(data.messengerStores);
-          setSelectedMessengerBizId((prev) => prev || data.messengerStores?.[0]?.businessId || '');
-        }
         setMetaError(null);
       } else if (data.error) {
-        setMetaError(data.error);
+        const localized =
+          language === 'ar'
+            ? data.errorAr ||
+              (data.error.includes('Rate limit exceeded')
+                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
+                : data.error)
+            : data.error;
+        setMetaError(localized);
       }
     } catch {
       // Non-blocking if backend unavailable during initial mount
     }
-  }, [authFetch]);
+  }, [authFetch, language]);
 
   const refreshDashboard = useCallback(async () => {
     setLoading(true);
@@ -641,7 +641,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         error?: string;
       };
       if (!res.ok || !data.ok || !data.config) {
-        const msg = data.error || 'Failed to save Meta API settings.';
+        const rawErr = data.error || 'Failed to save Meta API settings.';
+        const msg =
+          language === 'ar'
+            ? (data as any).errorAr ||
+              (rawErr.includes('Rate limit exceeded')
+                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
+                : rawErr)
+            : rawErr;
         setMetaError(msg);
         onToast(msg, 'error');
         return;
@@ -756,7 +763,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         setMetaConfig(data.config);
       }
       if (!res.ok || !data.ok) {
-        const errMsg = data.error || 'Meta Graph API connection test failed.';
+        const rawErr = data.error || 'Meta Graph API connection test failed.';
+        const errMsg =
+          language === 'ar'
+            ? (data as any).errorAr ||
+              (rawErr.includes('Rate limit exceeded')
+                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
+                : rawErr)
+            : rawErr;
         setMetaError(errMsg);
         onToast(errMsg, 'error');
         return;
@@ -774,46 +788,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       onToast(msg, 'error');
     } finally {
       setMetaTesting(false);
-    }
-  };
-
-  const handleRunMessengerDiagnostics = async (explicitBusinessId?: string) => {
-    setMessengerDiagBusy(true);
-    try {
-      const res = await authFetch('/api/admin/meta/messenger-diagnostics', {
-        method: 'POST',
-        body: JSON.stringify({
-          businessId: explicitBusinessId ?? (selectedMessengerBizId || undefined),
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        stores?: MetaMessengerConnectedStoreSummary[];
-        report?: MessengerDiagnosticsReport;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.report) {
-        onToast(data.error || 'Failed to run Messenger diagnostics.', 'error');
-        return;
-      }
-      if (Array.isArray(data.stores)) {
-        setMessengerStores(data.stores);
-      }
-      setMessengerDiag(data.report);
-      onToast(
-        data.report.messengerConnected
-          ? language === 'ar'
-            ? 'جميع فحوصات Facebook Messenger (A–F) مكتملة ومتصلة.'
-            : 'All Facebook Messenger checks (A–F) passed.'
-          : language === 'ar'
-          ? `فحص Messenger اكتمل: ${data.report.overallStatus}`
-          : `Messenger diagnostics completed: ${data.report.overallStatus}`,
-        data.report.messengerConnected ? 'success' : 'info'
-      );
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to run Messenger diagnostics.', 'error');
-    } finally {
-      setMessengerDiagBusy(false);
     }
   };
 
@@ -1713,214 +1687,121 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       {/* ── TAB 7B: META & FACEBOOK API SETTINGS (SUPER ADMIN ONLY) ────────────── */}
       {activeTab === 'meta_settings' && adminProfile?.isSuperAdmin && (
         <div className="space-y-5">
-          {/* Status & Detailed Meta API Diagnostics Header */}
-          {(() => {
-            const diag = metaConfig?.diagnostics;
-            const statusTone = (
-              st?: MetaConnectionDiagnosticStatus
-            ): 'success' | 'warning' | 'danger' | 'neutral' => {
-              if (st === 'Connected') return 'success';
-              if (st === 'Configuration Missing' || st === 'Not Tested') return 'warning';
-              if (
-                st === 'Invalid Credentials' ||
-                st === 'Permission Required' ||
-                st === 'Network Error' ||
-                st === 'Meta Service Error'
-              ) {
-                return 'danger';
-              }
-              return 'neutral';
-            };
-            const checkTone = (
-              st?: MetaCheckState
-            ): 'success' | 'warning' | 'danger' | 'neutral' => {
-              if (st === 'passed') return 'success';
-              if (st === 'failed') return 'danger';
-              if (st === 'missing' || st === 'warning') return 'warning';
-              return 'neutral';
-            };
+          {/* Status & Last Connection Test Header */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Facebook className="w-5 h-5 text-[#1877F2]" />
+                  <h2 className="text-base md:text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    Meta & Facebook API Settings
+                  </h2>
+                  <StatusLabel
+                    label={
+                      metaConfig?.configStatus === 'configured'
+                        ? language === 'ar'
+                          ? 'مكتمل ومهيأ'
+                          : 'Configured'
+                        : metaConfig?.configStatus === 'error'
+                        ? language === 'ar'
+                          ? 'خطأ في الاختبار'
+                          : 'Test Failed'
+                        : metaConfig?.configStatus === 'partial'
+                        ? language === 'ar'
+                          ? 'إعداد جزئي'
+                          : 'Partial Config'
+                        : language === 'ar'
+                        ? 'غير مهيأ'
+                        : 'Not Configured'
+                    }
+                    tone={
+                      metaConfig?.configStatus === 'configured'
+                        ? 'success'
+                        : metaConfig?.configStatus === 'error'
+                        ? 'danger'
+                        : metaConfig?.configStatus === 'partial'
+                        ? 'warning'
+                        : 'neutral'
+                    }
+                  />
+                </div>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar'
+                    ? 'إعداد مركزي مشفر لربط تطبيق Meta الرسمي عبر المنصة. لا يتم كشف Meta App Secret أو Webhook Verify Token لأصحاب المتاجر العاديين أبداً.'
+                    : 'Central platform Meta Developers configuration encrypted at rest with AES-256-GCM. Secrets are strictly restricted to Super Admin and never exposed to store owners.'}
+                </p>
+              </div>
 
-            return (
-              <Card padding="lg" className="space-y-4">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Facebook className="w-5 h-5 text-[#1877F2]" />
-                      <h2 className="text-base md:text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
-                        Meta & Facebook API Settings
-                      </h2>
-                      <StatusLabel
-                        label={diag?.overallStatus || 'Configuration Missing'}
-                        tone={statusTone(diag?.overallStatus)}
-                      />
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={() => void loadMetaAdminConfig()}
+                >
+                  {language === 'ar' ? 'تحديث الحالة' : 'Refresh Status'}
+                </Button>
+              </div>
+            </div>
+
+            {metaConfig?.lastTestAt && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  metaConfig.lastTestOk
+                    ? 'border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-[#15803D] dark:text-[#4ADE80]'
+                    : 'border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-[#B91C1C] dark:text-[#FCA5A5]'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {metaConfig.lastTestOk ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <div className="font-bold">
+                      {language === 'ar' ? 'آخر اختبار اتصال بـ Meta API:' : 'Last Connection Test:'}{' '}
+                      {metaConfig.lastTestAppName || (metaConfig.lastTestOk ? 'Passed' : 'Failed')}
                     </div>
-                    <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                      {language === 'ar'
-                        ? 'إعداد مركزي مشفر لربط تطبيق Meta الرسمي عبر المنصة. لا يتم كشف Meta App Secret أو Webhook Verify Token لأصحاب المتاجر العاديين أبداً.'
-                        : 'Central platform Meta Developers configuration encrypted at rest with AES-256-GCM. Secrets are strictly restricted to Super Admin and never exposed to store owners.'}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<RefreshCw className="w-3.5 h-3.5" />}
-                      onClick={() => void loadMetaAdminConfig()}
-                    >
-                      {language === 'ar' ? 'تحديث الحالة' : 'Refresh Status'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={metaTesting}
-                      disabled={metaSaving}
-                      icon={<Activity className="w-3.5 h-3.5" />}
-                      onClick={() => void handleTestMetaConnection()}
-                    >
-                      {language === 'ar' ? 'اختبار اتصال Meta API' : 'Test Meta API Connection'}
-                    </Button>
+                    <div className="opacity-90 mt-0.5">{metaConfig.lastTestMessage}</div>
                   </div>
                 </div>
+                <div className="text-[11px] font-mono-num opacity-80 shrink-0">
+                  {new Date(metaConfig.lastTestAt).toLocaleString()}
+                </div>
+              </div>
+            )}
 
-                {/* Structured 4-Check Meta App Diagnostics Grid */}
-                {diag && (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      {[
-                        {
-                          key: 'appId',
-                          title: language === 'ar' ? 'حالة التحقق من App ID' : 'App ID Validation',
-                          item: diag.appIdCheck,
-                        },
-                        {
-                          key: 'appSecret',
-                          title:
-                            language === 'ar'
-                              ? 'حالة التحقق من App Secret'
-                              : 'App Secret Validation',
-                          item: diag.appSecretCheck,
-                        },
-                        {
-                          key: 'graphApi',
-                          title:
-                            language === 'ar'
-                              ? 'توفر Graph API'
-                              : 'Graph API Availability',
-                          item: diag.graphApiCheck,
-                        },
-                        {
-                          key: 'auth',
-                          title:
-                            language === 'ar'
-                              ? 'حالة مصادقة التطبيق'
-                              : 'Authentication Status',
-                          item: diag.authCheck,
-                        },
-                      ].map((row) => (
-                        <div
-                          key={row.key}
-                          className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-[#172033] dark:text-[#F8FAFC]">
-                              {row.title}
-                            </span>
-                            <StatusLabel label={row.item.label} tone={checkTone(row.item.status)} />
-                          </div>
-                          <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
-                            {row.item.detail}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
+            {metaError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-xs text-[#E5484D] flex items-start justify-between gap-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{metaError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMetaError(null)}
+                  className="text-[#E5484D] hover:opacity-75 p-0.5 cursor-pointer shrink-0"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-                    {/* Timestamps, Error Category, Meta Error Code/Subcode, Recommended Fix */}
-                    <div className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] text-xs space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#667085] dark:text-[#A8B3C7]">
-                          <span>
-                            <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                              {language === 'ar'
-                                ? 'آخر اختبار ناجح:'
-                                : 'Last Successful Connection Test:'}
-                            </strong>{' '}
-                            <span className="font-mono-num">
-                              {diag.lastSuccessfulTestAt || metaConfig?.lastSuccessAt
-                                ? new Date(
-                                    (diag.lastSuccessfulTestAt || metaConfig?.lastSuccessAt)!
-                                  ).toLocaleString()
-                                : language === 'ar'
-                                ? 'لم ينجح بعد'
-                                : 'Never'}
-                            </span>
-                          </span>
-                          {diag.testedAt && (
-                            <span>
-                              <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                                {language === 'ar' ? 'آخر فحص:' : 'Last Check:'}
-                              </strong>{' '}
-                              <span className="font-mono-num">
-                                {new Date(diag.testedAt).toLocaleString()}
-                              </span>
-                            </span>
-                          )}
-                          {diag.appName && (
-                            <span>
-                              <strong className="text-[#172033] dark:text-[#F8FAFC]">App:</strong>{' '}
-                              {diag.appName}
-                            </span>
-                          )}
-                        </div>
-
-                        {diag.errorCategory && diag.overallStatus !== 'Connected' && (
-                          <span className="text-[11px] font-mono-num px-2 py-0.5 rounded bg-[#FEF2F2] dark:bg-[#2A1215] text-[#B91C1C] dark:text-[#FCA5A5]">
-                            {diag.errorCategory}
-                            {diag.metaErrorCode !== undefined ? ` · Code ${diag.metaErrorCode}` : ''}
-                            {diag.metaErrorSubcode !== undefined
-                              ? ` · Subcode ${diag.metaErrorSubcode}`
-                              : ''}
-                          </span>
-                        )}
-                      </div>
-
-                      {diag.recommendedFix && diag.overallStatus !== 'Connected' && (
-                        <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex items-start gap-2 text-[11px] text-[#B45309] dark:text-[#FCD34D]">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          <div>
-                            <strong>
-                              {language === 'ar' ? 'الإصلاح المقترح:' : 'Recommended Fix:'}
-                            </strong>{' '}
-                            {diag.recommendedFix}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {metaError && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-xs text-[#E5484D] flex items-start gap-2"
-                  >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{metaError}</span>
-                  </div>
-                )}
-
-                {metaSuccess && (
-                  <div
-                    role="status"
-                    className="p-3 rounded-xl border border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-xs text-[#16A36A] flex items-start gap-2"
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{metaSuccess}</span>
-                  </div>
-                )}
-              </Card>
-            );
-          })()}
+            {metaSuccess && (
+              <div
+                role="status"
+                className="p-3 rounded-xl border border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-xs text-[#16A36A] flex items-start gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{metaSuccess}</span>
+              </div>
+            )}
+          </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Configuration Form */}
@@ -2293,157 +2174,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </a>
             </Card>
           </div>
-
-          {/* Separate Facebook Messenger Diagnostics (Checks A–F) */}
-          <Card padding="lg" className="space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#1877F2]" />
-                  <h3 className="text-sm md:text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
-                    {language === 'ar'
-                      ? 'تشخيص Facebook Messenger المنفصل (A–F)'
-                      : 'Facebook Messenger End-to-End Diagnostics (Checks A–F)'}
-                  </h3>
-                  {messengerDiag && (
-                    <StatusLabel
-                      label={messengerDiag.overallStatus}
-                      tone={
-                        messengerDiag.messengerConnected
-                          ? 'success'
-                          : messengerDiag.overallStatus === 'Configuration Missing'
-                          ? 'warning'
-                          : 'danger'
-                      }
-                    />
-                  )}
-                </div>
-                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                  {language === 'ar'
-                    ? 'يفصل فحص مصادقة تطبيق Meta (A) عن اتصال صفحة فيسبوك (B)، صلاحية رمز الصفحة (C)، أذونات Messenger المطلوبة (D)، اشتراك Webhook (E)، وجاهزية الإرسال (F).'
-                    : 'Verifies Meta App Auth separately from Page connection, Page token validity, required Messenger permissions, Webhook subscription, and sending readiness.'}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {messengerStores.length > 0 && (
-                  <select
-                    value={selectedMessengerBizId}
-                    onChange={(e) => setSelectedMessengerBizId(e.target.value)}
-                    className="h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-xs text-[#172033] dark:text-[#F8FAFC]"
-                  >
-                    {messengerStores.map((st) => (
-                      <option key={st.businessId} value={st.businessId}>
-                        {st.businessName} — {st.pageName || st.pageId}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  loading={messengerDiagBusy}
-                  icon={<Activity className="w-3.5 h-3.5" />}
-                  onClick={() => void handleRunMessengerDiagnostics()}
-                >
-                  {language === 'ar'
-                    ? 'تشغيل فحص Messenger (A–F)'
-                    : 'Run Messenger Diagnostics'}
-                </Button>
-              </div>
-            </div>
-
-            {messengerStores.length === 0 && !messengerDiag && (
-              <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085] dark:text-[#A8B3C7]">
-                {language === 'ar'
-                  ? 'لا توجد صفحة فيسبوك مربوطة بأي متجر حتى الآن. يمكنك تشغيل الفحص الآن للتحقق من جاهزية المنصة (A و E) واكتشاف المتطلبات الناقصة.'
-                  : 'No store has connected a Facebook Page yet. Run Messenger Diagnostics to verify platform checks (A & E) and inspect exact missing setup requirements.'}
-              </div>
-            )}
-
-            {messengerDiag && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {(
-                    [
-                      messengerDiag.checks.metaAppAuth,
-                      messengerDiag.checks.pageConnection,
-                      messengerDiag.checks.pageAccessToken,
-                      messengerDiag.checks.messengerPermissions,
-                      messengerDiag.checks.webhookVerification,
-                      messengerDiag.checks.sendingCapability,
-                    ] as const
-                  ).map((chk) => (
-                    <div
-                      key={chk.key}
-                      className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                          <span className="font-mono-num text-[#FF7A36] me-1">{chk.code}.</span>
-                          {chk.title}
-                        </div>
-                        <StatusLabel
-                          label={
-                            chk.status === 'passed'
-                              ? 'Verified'
-                              : chk.status === 'missing'
-                              ? 'Missing'
-                              : chk.status === 'warning'
-                              ? 'Pending'
-                              : 'Failed'
-                          }
-                          tone={
-                            chk.status === 'passed'
-                              ? 'success'
-                              : chk.status === 'missing' || chk.status === 'warning'
-                              ? 'warning'
-                              : 'danger'
-                          }
-                        />
-                      </div>
-                      <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
-                        {chk.detail}
-                      </p>
-                      {chk.missingPermissions && chk.missingPermissions.length > 0 && (
-                        <div className="text-[11px] text-[#B91C1C] dark:text-[#FCA5A5] font-mono-num">
-                          Missing: {chk.missingPermissions.join(', ')}
-                        </div>
-                      )}
-                      {chk.recommendedFix && chk.status !== 'passed' && (
-                        <div className="text-[11px] text-[#B45309] dark:text-[#FCD34D] pt-1 border-t border-[#E5E7EB] dark:border-[#263247]">
-                          {chk.recommendedFix}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {!messengerDiag.messengerConnected && messengerDiag.recommendedFix && (
-                  <div className="p-3 rounded-xl border border-[#F5A623]/40 bg-[#FFFBEB] dark:bg-[#2A200D] text-xs text-[#B45309] dark:text-[#FCD34D] flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div>
-                      <strong>
-                        {language === 'ar'
-                          ? 'الخطوة المطلوبة لتفعيل Messenger:'
-                          : 'Next Required Action:'}
-                      </strong>{' '}
-                      {messengerDiag.recommendedFix}
-                      {messengerDiag.metaErrorCode !== undefined && (
-                        <span className="ms-2 font-mono-num">
-                          (Meta Code {messengerDiag.metaErrorCode}
-                          {messengerDiag.metaErrorSubcode !== undefined
-                            ? ` / Subcode ${messengerDiag.metaErrorSubcode}`
-                            : ''}
-                          )
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
         </div>
       )}
 
@@ -2613,10 +2343,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       Role: <strong>{admin.role}</strong> · Granted: {new Date(admin.grantedAt).toLocaleDateString()}
                     </div>
                   </div>
-                  {admin.email !== adminProfile?.email &&
-                    admin.email !== 'ramimc679@gmail.com' &&
-                    admin.email !== 'ramibusnes@gmail.com' &&
-                    admin.email !== 'ramibnwanted777@gmail.com' && (
+                  {admin.email !== adminProfile?.email && admin.email !== 'ramimc679@gmail.com' && (
                     <Button
                       size="sm"
                       variant="ghost"

@@ -11,13 +11,7 @@ import {
   Shield,
   Unlink,
 } from 'lucide-react';
-import type {
-  ChannelIntegration,
-  ChannelType,
-  Language,
-  MessengerDiagnosticsReport,
-  NavSectionId,
-} from '../shared/types';
+import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
@@ -70,8 +64,6 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [selectedPageId, setSelectedPageId] = useState('');
   const [selectingPage, setSelectingPage] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
-  const [messengerDiagReport, setMessengerDiagReport] =
-    useState<MessengerDiagnosticsReport | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -410,49 +402,6 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     setBusy(channel);
     try {
       const headers = await authHeaders();
-      if (channel === 'messenger') {
-        const res = await fetch('/api/integrations/messenger/diagnostics', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...headers,
-          },
-          body: JSON.stringify({ businessId: workspace.business.id }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          report?: MessengerDiagnosticsReport;
-          integration?: Partial<ChannelIntegration>;
-          error?: string;
-        };
-        if (data.report) {
-          setMessengerDiagReport(data.report);
-          updateIntegration('messenger', {
-            status: data.report.messengerConnected ? 'connected' : 'error',
-            accountName: data.report.pageName || data.integration?.accountName,
-            tokenStatus: data.integration?.tokenStatus,
-            webhookVerified: data.report.checks.webhookVerification.status === 'passed',
-            lastCheckedAt: data.report.testedAt,
-            lastError: data.report.messengerConnected
-              ? undefined
-              : data.report.recommendedFix || data.report.errorCategory,
-          });
-          onToast(
-            data.report.messengerConnected
-              ? language === 'ar'
-                ? 'اتصال صفحة فيسبوك ومسنجر سليم ومفعّل.'
-                : 'Facebook Messenger checks passed and connection is verified.'
-              : data.report.recommendedFix ||
-                  data.report.errorCategory ||
-                  'Messenger diagnostics found an issue.',
-            data.report.messengerConnected ? 'success' : 'error'
-          );
-        } else {
-          onToast(data.error || 'Failed to run Messenger diagnostics.', 'error');
-        }
-        return;
-      }
-
       const res = await fetch(`/api/integrations/${channel}/test`, {
         method: 'POST',
         headers: {
@@ -556,39 +505,22 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {workspace.integrations.map((intg) => {
           const isMessenger = intg.channel === 'messenger';
-          const isComingSoon = !isMessenger;
-          const isConnected = isMessenger && intg.status === 'connected';
-          const tokenExpired = isMessenger && intg.tokenStatus === 'expired';
+          const isConnected = intg.status === 'connected';
+          const tokenExpired = intg.tokenStatus === 'expired';
 
           return (
-            <Card
-              key={intg.channel}
-              padding="lg"
-              className={`space-y-4 flex flex-col justify-between ${
-                isComingSoon ? 'opacity-85' : ''
-              }`}
-            >
+            <Card key={intg.channel} padding="lg" className="space-y-4 flex flex-col justify-between">
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                      {isMessenger
-                        ? 'Meta OAuth · Messenger API (V1 Live)'
-                        : language === 'ar'
-                        ? 'قريباً في الإصدار القادم'
-                        : 'Meta Official API · Coming Soon'}
+                      {isMessenger ? 'Meta OAuth · Messenger API' : 'Meta Official API'}
                     </div>
                     <h2 className="text-base font-bold mt-0.5">{t.channels[intg.channel]}</h2>
                   </div>
                   <StatusLabel
                     label={
-                      isComingSoon
-                        ? language === 'ar'
-                          ? 'قريباً'
-                          : language === 'fr'
-                          ? 'Bientôt'
-                          : 'Coming Soon'
-                        : tokenExpired
+                      tokenExpired
                         ? language === 'ar'
                           ? 'الرمز منتهي'
                           : 'Token Expired'
@@ -601,9 +533,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         : t.statuses.not_configured
                     }
                     tone={
-                      isComingSoon
-                        ? 'info'
-                        : isConnected && !tokenExpired
+                      isConnected && !tokenExpired
                         ? 'success'
                         : intg.status === 'demo'
                         ? 'warning'
@@ -614,38 +544,30 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   />
                 </div>
 
-                {isComingSoon ? (
-                  <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] p-3 text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
-                    {intg.channel === 'instagram'
-                      ? language === 'ar'
-                        ? 'تكامل Instagram DM قيد التجهيز وسيُتاح قريباً بعد إكمال قناة Facebook Messenger في الإصدار الأول.'
-                        : language === 'fr'
-                        ? 'L’intégration officielle Instagram DM arrive bientôt après la V1 Messenger.'
-                        : 'Official Instagram DM integration is coming soon while V1 launches live on Facebook Messenger.'
-                      : language === 'ar'
-                      ? 'تكامل WhatsApp Cloud API قيد التجهيز وسيُتاح قريباً بعد إطلاق قناة Facebook Messenger في الإصدار الأول.'
-                      : language === 'fr'
-                      ? 'L’intégration officielle WhatsApp Cloud API arrive bientôt après la V1 Messenger.'
-                      : 'Official WhatsApp Cloud API integration is coming soon while V1 launches live on Facebook Messenger.'}
+                <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
+                  <div>
+                    <strong>
+                      {isMessenger
+                        ? language === 'ar'
+                          ? 'الصفحة المربوطة:'
+                          : 'Connected Page:'
+                        : language === 'ar'
+                        ? 'الحساب:'
+                        : 'Account:'}
+                    </strong>{' '}
+                    <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
+                      {intg.accountName || '—'}
+                    </span>
                   </div>
-                ) : (
-                  <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
+
+                  {isMessenger && intg.pageOrPhoneId && (
                     <div>
-                      <strong>
-                        {language === 'ar' ? 'الصفحة المربوطة:' : 'Connected Page:'}
-                      </strong>{' '}
-                      <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
-                        {intg.accountName || '—'}
-                      </span>
+                      <strong>Page ID:</strong>{' '}
+                      <code className="font-mono-num text-[11px]">{intg.pageOrPhoneId}</code>
                     </div>
+                  )}
 
-                    {intg.pageOrPhoneId && (
-                      <div>
-                        <strong>Page ID:</strong>{' '}
-                        <code className="font-mono-num text-[11px]">{intg.pageOrPhoneId}</code>
-                      </div>
-                    )}
-
+                  {isMessenger && (
                     <div>
                       <strong>{language === 'ar' ? 'Webhook الصفحة:' : 'Page Webhook:'}</strong>{' '}
                       {intg.webhookVerified
@@ -656,26 +578,28 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         ? 'بانتظار الربط / الصلاحيات'
                         : 'Not subscribed'}
                     </div>
+                  )}
 
-                    <div>
-                      <strong>Webhook URL:</strong>{' '}
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <code className="font-mono-num text-[11px] break-all">
-                          {webhookBase}/api/webhooks/{intg.channel}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void copyValue(`${webhookBase}/api/webhooks/${intg.channel}`)
-                          }
-                          aria-label="Copy Webhook URL"
-                          className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                      </div>
+                  <div>
+                    <strong>Webhook URL:</strong>{' '}
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <code className="font-mono-num text-[11px] break-all">
+                        {webhookBase}/api/webhooks/{intg.channel}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyValue(`${webhookBase}/api/webhooks/${intg.channel}`)
+                        }
+                        aria-label="Copy Webhook URL"
+                        className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
                     </div>
+                  </div>
 
+                  {isMessenger && (
                     <div>
                       <strong>OAuth Redirect URI:</strong>{' '}
                       <div className="flex items-center gap-1 mt-0.5">
@@ -692,14 +616,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         </button>
                       </div>
                     </div>
+                  )}
 
-                    {intg.lastError && (
-                      <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
-                        {intg.lastError}
-                      </div>
-                    )}
-                  </div>
-                )}
+                  {intg.lastError && (
+                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
+                      {intg.lastError}
+                    </div>
+                  )}
+                </div>
 
                 {isMessenger && (isConnected || intg.status === 'error') && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-3">
@@ -784,86 +708,48 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     )}
                   </>
                 ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled
-                    icon={<Link2 className="w-3.5 h-3.5" />}
-                  >
-                    {language === 'ar'
-                      ? 'قريباً · Coming Soon'
-                      : language === 'fr'
-                      ? 'Bientôt disponible'
-                      : 'Coming Soon'}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Link2 className="w-3.5 h-3.5" />}
+                      onClick={() => setConnectChannel(intg.channel)}
+                    >
+                      {isConnected
+                        ? language === 'ar'
+                          ? 'إعادة الربط'
+                          : 'Reconnect'
+                        : language === 'ar'
+                        ? 'إعداد الربط الرسمي'
+                        : 'Connect Official API'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={busy === intg.channel}
+                      icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                      onClick={() => void handleTest(intg.channel)}
+                    >
+                      {t.common.testConnection}
+                    </Button>
+                    {intg.status !== 'disconnected' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={busy === `disconnect_${intg.channel}`}
+                        icon={<Unlink className="w-3.5 h-3.5" />}
+                        onClick={() => void handleDisconnect(intg.channel)}
+                      >
+                        {language === 'ar' ? 'فصل' : 'Disconnect'}
+                      </Button>
+                    )}
+                  </>
                 )}
               </div>
             </Card>
           );
         })}
       </div>
-
-      {messengerDiagReport && (
-        <Card padding="lg" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-              {language === 'ar'
-                ? 'نتائج فحص Facebook Messenger (A–F)'
-                : 'Facebook Messenger Diagnostics (A–F)'}
-            </div>
-            <StatusLabel
-              label={messengerDiagReport.overallStatus}
-              tone={
-                messengerDiagReport.messengerConnected
-                  ? 'success'
-                  : messengerDiagReport.overallStatus === 'Configuration Missing'
-                  ? 'warning'
-                  : 'danger'
-              }
-            />
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {(
-              [
-                messengerDiagReport.checks.metaAppAuth,
-                messengerDiagReport.checks.pageConnection,
-                messengerDiagReport.checks.pageAccessToken,
-                messengerDiagReport.checks.messengerPermissions,
-                messengerDiagReport.checks.webhookVerification,
-                messengerDiagReport.checks.sendingCapability,
-              ] as const
-            ).map((chk) => (
-              <div
-                key={chk.key}
-                className="p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1 text-[11px]"
-              >
-                <div className="flex items-center justify-between gap-2 font-bold text-[#172033] dark:text-[#F8FAFC]">
-                  <span>
-                    {chk.code}. {chk.title}
-                  </span>
-                  <StatusLabel
-                    label={
-                      chk.status === 'passed'
-                        ? 'Verified'
-                        : chk.status === 'missing'
-                        ? 'Missing'
-                        : 'Failed'
-                    }
-                    tone={
-                      chk.status === 'passed'
-                        ? 'success'
-                        : chk.status === 'missing'
-                        ? 'warning'
-                        : 'danger'
-                    }
-                  />
-                </div>
-                <div className="text-[#667085] dark:text-[#A8B3C7]">{chk.detail}</div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
 
       <Card padding="lg" className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
         <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">

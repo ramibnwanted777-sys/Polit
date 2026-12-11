@@ -464,38 +464,6 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "adminUid", "adminEmail", "action", "targetType", "targetId", "details", "createdAt"]
-    },
-    "GeminiChatSession": {
-      "title": "GeminiChatSession",
-      "description": "Multi-turn Gemini chatbot conversation scoped strictly to userId",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "model": { "type": "string", "enum": ["gemini-4-hydrogen", "gemini-3.5-flash-lite"] },
-        "roleId": { "type": "string", "maxLength": 64 },
-        "systemInstruction": { "type": "string", "maxLength": 4000 },
-        "messagesJson": { "type": "string", "maxLength": 80000 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "title", "model", "roleId", "messagesJson", "createdAt", "updatedAt"]
-    },
-    "EditableLayerDesign": {
-      "title": "EditableLayerDesign",
-      "description": "User saved editable SVG layer project scoped strictly to userId",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "svgContent": { "type": "string", "minLength": 10, "maxLength": 120000 },
-        "aspectRatio": { "type": "string", "maxLength": 20 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "title", "svgContent", "aspectRatio", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -506,14 +474,6 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII for the user"
-    },
-    "/users/{userId}/geminiChats/{chatId}": {
-      "schema": { "$ref": "#/entities/GeminiChatSession" },
-      "description": "Multi-turn Gemini chatbot threads owned by userId"
-    },
-    "/users/{userId}/editableDesigns/{designId}": {
-      "schema": { "$ref": "#/entities/EditableLayerDesign" },
-      "description": "Saved editable SVG layer projects owned by userId"
     },
     "/businesses/{businessId}": {
       "schema": { "$ref": "#/entities/Business" },

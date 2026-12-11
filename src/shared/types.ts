@@ -48,8 +48,6 @@ export type NavSectionId =
   | 'overview'
   | 'inbox'
   | 'ai_employee'
-  | 'gemini_chat'
-  | 'editable_layers'
   | 'orders'
   | 'products'
   | 'customers'
@@ -602,93 +600,6 @@ export interface AdminAuditLog {
 
 export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
 
-export type MetaConnectionDiagnosticStatus =
-  | 'Connected'
-  | 'Configuration Missing'
-  | 'Invalid Credentials'
-  | 'Permission Required'
-  | 'Network Error'
-  | 'Meta Service Error'
-  | 'Not Tested';
-
-export type MetaCheckState = 'passed' | 'failed' | 'missing' | 'warning' | 'untested';
-
-export interface MetaDiagnosticCheckItem {
-  status: MetaCheckState;
-  label: string;
-  detail: string;
-}
-
-export interface MetaConnectionDiagnostics {
-  overallStatus: MetaConnectionDiagnosticStatus;
-  testedAt?: string;
-  lastSuccessfulTestAt?: string;
-  appIdCheck: MetaDiagnosticCheckItem;
-  appSecretCheck: MetaDiagnosticCheckItem;
-  graphApiCheck: MetaDiagnosticCheckItem;
-  authCheck: MetaDiagnosticCheckItem;
-  errorCategory?: string;
-  metaErrorCode?: number;
-  metaErrorSubcode?: number;
-  recommendedFix?: string;
-  appName?: string;
-}
-
-export type MessengerDiagnosticCheckKey =
-  | 'metaAppAuth'
-  | 'pageConnection'
-  | 'pageAccessToken'
-  | 'messengerPermissions'
-  | 'webhookVerification'
-  | 'sendingCapability';
-
-export interface MessengerDiagnosticCheck {
-  key: MessengerDiagnosticCheckKey;
-  code: 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
-  title: string;
-  status: MetaCheckState;
-  detail: string;
-  recommendedFix?: string;
-  missingPermissions?: string[];
-  grantedPermissions?: string[];
-}
-
-export interface MessengerDiagnosticsReport {
-  overallStatus: MetaConnectionDiagnosticStatus;
-  messengerConnected: boolean;
-  businessId?: string;
-  businessName?: string;
-  pageId?: string;
-  pageName?: string;
-  testedAt: string;
-  errorCategory?: string;
-  metaErrorCode?: number;
-  metaErrorSubcode?: number;
-  recommendedFix?: string;
-  checks: {
-    metaAppAuth: MessengerDiagnosticCheck;
-    pageConnection: MessengerDiagnosticCheck;
-    pageAccessToken: MessengerDiagnosticCheck;
-    messengerPermissions: MessengerDiagnosticCheck;
-    webhookVerification: MessengerDiagnosticCheck;
-    sendingCapability: MessengerDiagnosticCheck;
-  };
-}
-
-export interface MetaMessengerConnectedStoreSummary {
-  businessId: string;
-  businessName: string;
-  ownerEmail?: string;
-  connected: boolean;
-  status: 'connected' | 'disconnected' | 'error';
-  pageId: string;
-  pageName: string;
-  tokenStatus?: 'valid' | 'expired' | 'permission_error' | 'error';
-  webhookVerified: boolean;
-  lastCheckedAt?: string;
-  lastError?: string;
-}
-
 export interface MetaPlatformConfigStatus {
   appId: string;
   appIdSource: MetaConfigFieldSource;
@@ -700,7 +611,6 @@ export interface MetaPlatformConfigStatus {
   webhookVerifyTokenSource: MetaConfigFieldSource;
   graphApiVersion: string;
   graphApiVersionSource: MetaConfigFieldSource;
-  supportedGraphApiVersions: string[];
   oauthRedirectUri: string;
   webhookCallbackUrl: string;
   configStatus: 'configured' | 'partial' | 'unconfigured' | 'error';
@@ -708,9 +618,6 @@ export interface MetaPlatformConfigStatus {
   lastTestOk?: boolean;
   lastTestMessage?: string;
   lastTestAppName?: string;
-  lastSuccessAt?: string;
-  lastSuccessAppName?: string;
-  diagnostics: MetaConnectionDiagnostics;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -743,36 +650,4 @@ export interface SubscriptionState {
     amount: string;
     status: 'trial_no_charge' | 'pending_gateway' | 'paid';
   }[];
-}
-
-export type GeminiChatModelId = 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
-
-export interface GeminiChatMessage {
-  id: string;
-  role: 'user' | 'model';
-  text: string;
-  model?: GeminiChatModelId;
-  createdAt: string;
-}
-
-export interface GeminiChatSession {
-  id: string;
-  userId: string;
-  title: string;
-  model: GeminiChatModelId;
-  roleId: string;
-  systemInstruction: string;
-  messages: GeminiChatMessage[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface EditableLayerDesign {
-  id: string;
-  userId: string;
-  title: string;
-  svgContent: string;
-  aspectRatio: string;
-  createdAt: string;
-  updatedAt: string;
 }
