@@ -29,6 +29,7 @@ import {
   serverTimestamp,
   Timestamp,
   type Firestore,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   getFirebaseRuntimeDiagnostics,
@@ -99,6 +100,7 @@ export const auth: Auth = app ? getAuth(app) : (null as unknown as Auth);
 const SUPER_ADMIN_DEFAULT_EMAILS = new Set([
   'ramimc679@gmail.com',
   'ramibusnes@gmail.com',
+  'ramibnwanted777@gmail.com',
 ]);
 
 export enum OperationType {
@@ -1345,13 +1347,14 @@ export async function loadSuperAdminDashboardFromFirestore(
   auditLogs: AdminAuditLog[];
 }> {
   try {
+    const fallbackSnap = { docs: [] as QueryDocumentSnapshot[], empty: true };
     const [usersSnap, bizSnap, subsSnap, plansSnap, paySnap, logsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(100))),
-      getDocs(query(collection(db, 'businesses'), limit(100))),
-      getDocs(query(collection(db, 'businessSubscriptions'), limit(100))),
-      getDocs(query(collection(db, 'subscriptionPlans'), limit(50))),
-      getDocs(query(collection(db, 'paymentRequests'), limit(100))),
-      getDocs(query(collection(db, 'platformAuditLogs'), limit(100))),
+      getDocs(query(collection(db, 'users'), limit(100))).catch(() => fallbackSnap),
+      getDocs(query(collection(db, 'businesses'), limit(100))).catch(() => fallbackSnap),
+      getDocs(query(collection(db, 'businessSubscriptions'), limit(100))).catch(() => fallbackSnap),
+      getDocs(query(collection(db, 'subscriptionPlans'), limit(50))).catch(() => fallbackSnap),
+      getDocs(query(collection(db, 'paymentRequests'), limit(100))).catch(() => fallbackSnap),
+      getDocs(query(collection(db, 'platformAuditLogs'), limit(100))).catch(() => fallbackSnap),
     ]);
 
     // Fetch isolated user emails from users/{uid}/private/info
@@ -1519,7 +1522,31 @@ export async function loadSuperAdminDashboardFromFirestore(
       auditLogs,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'superAdminDashboard');
+    console.warn('Super admin dashboard fallback activated:', error);
+    const defaults = getDefaultSubscriptionPlans();
+    return {
+      stats: {
+        totalUsers: 0,
+        totalBusinesses: 0,
+        activeBusinesses: 0,
+        suspendedBusinesses: 0,
+        activeSubscriptions: 0,
+        expiredSubscriptions: 0,
+        trialingSubscriptions: 0,
+        pendingPaymentRequests: 0,
+        totalRevenue: 0,
+        currency: 'DZD',
+        platformAiAvailable,
+        totalAiRequests24h: 0,
+        totalAiTokens24h: 0,
+      },
+      users: [],
+      businesses: [],
+      plans: defaults,
+      subscriptions: [],
+      paymentRequests: [],
+      auditLogs: [],
+    };
   }
 }
 

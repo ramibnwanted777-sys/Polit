@@ -1,7 +1,11 @@
 import { getEnvVar, getFirebaseProjectId } from './runtimeEnv';
 import { getAllAdminRoles } from './superAdminSystem';
 
-const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
+const DEFAULT_ADMIN_EMAILS = [
+  'ramimc679@gmail.com',
+  'ramibusnes@gmail.com',
+  'ramibnwanted777@gmail.com',
+];
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 
@@ -284,7 +288,8 @@ export async function verifyAdminBearerToken(
     roleRecord?.role === 'super_admin' ||
     email === superAdminEnv ||
     email === 'ramimc679@gmail.com' ||
-    email === 'ramibusnes@gmail.com';
+    email === 'ramibusnes@gmail.com' ||
+    email === 'ramibnwanted777@gmail.com';
 
   const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
 

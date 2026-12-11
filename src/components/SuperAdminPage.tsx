@@ -2613,7 +2613,10 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       Role: <strong>{admin.role}</strong> · Granted: {new Date(admin.grantedAt).toLocaleDateString()}
                     </div>
                   </div>
-                  {admin.email !== adminProfile?.email && admin.email !== 'ramimc679@gmail.com' && (
+                  {admin.email !== adminProfile?.email &&
+                    admin.email !== 'ramimc679@gmail.com' &&
+                    admin.email !== 'ramibusnes@gmail.com' &&
+                    admin.email !== 'ramibnwanted777@gmail.com' && (
                     <Button
                       size="sm"
                       variant="ghost"

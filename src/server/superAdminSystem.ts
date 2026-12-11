@@ -752,7 +752,11 @@ export async function getAllAdminRoles(): Promise<AdminUserRecord[]> {
   const list = rows.map((r) => r.data);
 
   const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
-  const defaultEmails = ['ramimc679@gmail.com', 'ramibusnes@gmail.com'];
+  const defaultEmails = [
+    'ramimc679@gmail.com',
+    'ramibusnes@gmail.com',
+    'ramibnwanted777@gmail.com',
+  ];
   if (superAdminEnv) defaultEmails.unshift(superAdminEnv);
 
   const now = new Date().toISOString();
@@ -841,7 +845,8 @@ export async function revokeAdminRole(params: {
   if (
     cleanEmail === superAdminEnv ||
     cleanEmail === 'ramimc679@gmail.com' ||
-    cleanEmail === 'ramibusnes@gmail.com'
+    cleanEmail === 'ramibusnes@gmail.com' ||
+    cleanEmail === 'ramibnwanted777@gmail.com'
   ) {
     return { ok: false, error: 'Cannot revoke primary Super Administrator.' };
   }
@@ -878,7 +883,8 @@ export async function bootstrapSuperAdmin(params: {
   const isConfiguredEmail =
     (configuredSuperEmail && cleanEmail === configuredSuperEmail) ||
     cleanEmail === 'ramimc679@gmail.com' ||
-    cleanEmail === 'ramibusnes@gmail.com';
+    cleanEmail === 'ramibusnes@gmail.com' ||
+    cleanEmail === 'ramibnwanted777@gmail.com';
 
   const isSecretMatch =
     Boolean(configuredSecret && params.bootstrapSecret) &&
