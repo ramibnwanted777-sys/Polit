@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Language } from '../shared/types';
 import type { MetaDiagnosticsReport, DiagnosticCheckResult } from '../server/metaDiagnostics';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Modal, StatusLabel } from './ui/Primitives';
 
 interface MetaDiagnosticsModalProps {
@@ -36,8 +37,9 @@ export const MetaDiagnosticsModal: React.FC<MetaDiagnosticsModalProps> = ({
     setLoading(true);
     setError(null);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const q = businessId ? `?businessId=${encodeURIComponent(businessId)}` : '';
-      const res = await fetch(`/api/meta/diagnostics${q}`);
+      const res = await fetch(`/api/meta/diagnostics${q}`, { headers: authHeaders });
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
       }

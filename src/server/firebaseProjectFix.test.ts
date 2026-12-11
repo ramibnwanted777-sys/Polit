@@ -204,7 +204,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
     assert.equal('apiKey' in diag, false, 'Diagnostics must never expose apiKey');
   });
 
-  await t.test('6. Cryptographic RS256 Firebase JWT verification validates project/issuer/expiry/signature', () => {
+  await t.test('6. Cryptographic RS256 Firebase JWT verification validates project/issuer/expiry/signature', async () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
       modulusLength: 2048,
     });
@@ -226,7 +226,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       privateKey,
       'test-kid-1'
     );
-    const okRes = verifyFirebaseJwtWithCerts(
+    const okRes = await verifyFirebaseJwtWithCerts(
       validToken,
       certsByKid,
       EXPECTED_FIREBASE_PROJECT_ID,
@@ -256,7 +256,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       privateKey,
       'test-kid-1'
     );
-    const wrongProjectRes = verifyFirebaseJwtWithCerts(
+    const wrongProjectRes = await verifyFirebaseJwtWithCerts(
       wrongProjectToken,
       certsByKid,
       EXPECTED_FIREBASE_PROJECT_ID,
@@ -280,7 +280,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       privateKey,
       'test-kid-1'
     );
-    const expiredRes = verifyFirebaseJwtWithCerts(
+    const expiredRes = await verifyFirebaseJwtWithCerts(
       expiredToken,
       certsByKid,
       EXPECTED_FIREBASE_PROJECT_ID,
@@ -294,7 +294,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
     // d) Tampered signature must be rejected
     const parts = validToken.split('.');
     const tamperedToken = `${parts[0]}.${parts[1]}.tampered_sig_${parts[2].slice(13)}`;
-    const tamperedRes = verifyFirebaseJwtWithCerts(
+    const tamperedRes = await verifyFirebaseJwtWithCerts(
       tamperedToken,
       certsByKid,
       EXPECTED_FIREBASE_PROJECT_ID,
@@ -315,7 +315,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       privateKey,
       'rotated-kid-99'
     );
-    const unknownKidRes = verifyFirebaseJwtWithCerts(
+    const unknownKidRes = await verifyFirebaseJwtWithCerts(
       unknownKidToken,
       certsByKid,
       EXPECTED_FIREBASE_PROJECT_ID,

@@ -1,9 +1,6 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import type { Request, Response, NextFunction } from 'express';
 import { getAllAdminRoles } from './superAdminSystem';
 import { isSupabaseAdminConfigured, verifySupabaseBearerToken } from './supabaseAdmin';
+import { getEnvVar } from './runtimeEnv';
 
 export const EXPECTED_FIREBASE_PROJECT_ID = 'order-pilot-ai-972df';
 const GOOGLE_SECURETOKEN_CERTS_URL =
@@ -23,33 +20,23 @@ export interface BackendFirebaseConfigSummary {
 }
 
 export function getBackendFirebaseConfig(options?: {
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string | undefined>;
   configFileContent?: { projectId?: string; apiKey?: string; firestoreDatabaseId?: string } | null;
 }): BackendFirebaseConfigSummary {
-  const env = options?.env ?? process.env;
-  let parsedFile: { projectId?: string; apiKey?: string; firestoreDatabaseId?: string } | null =
+  const readEnv = (key: string): string => {
+    if (options?.env) {
+      return (options.env[key] || '').trim();
+    }
+    return (getEnvVar(key) || '').trim();
+  };
+
+  const parsedFile =
     options?.configFileContent !== undefined ? options.configFileContent : null;
 
-  if (options?.configFileContent === undefined) {
-    try {
-      const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-      if (fs.existsSync(configPath)) {
-        const raw = fs.readFileSync(configPath, 'utf8');
-        parsedFile = JSON.parse(raw) as {
-          projectId?: string;
-          apiKey?: string;
-          firestoreDatabaseId?: string;
-        };
-      }
-    } catch {
-      parsedFile = null;
-    }
-  }
-
   const fileProjectId = (parsedFile?.projectId || '').trim();
-  const envProjectId = (env.FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID || '').trim();
-  const envApiKey = (env.FIREBASE_API_KEY || env.VITE_FIREBASE_API_KEY || '').trim();
-  const envDatabaseId = (env.FIREBASE_DATABASE_ID || env.VITE_FIREBASE_DATABASE_ID || '').trim();
+  const envProjectId = readEnv('FIREBASE_PROJECT_ID') || readEnv('VITE_FIREBASE_PROJECT_ID');
+  const envApiKey = readEnv('FIREBASE_API_KEY') || readEnv('VITE_FIREBASE_API_KEY');
+  const envDatabaseId = readEnv('FIREBASE_DATABASE_ID') || readEnv('VITE_FIREBASE_DATABASE_ID');
 
   const activeProjectId = envProjectId || EXPECTED_FIREBASE_PROJECT_ID;
   const fileMatchesExpected = fileProjectId === activeProjectId;
@@ -60,7 +47,7 @@ export function getBackendFirebaseConfig(options?: {
     ? 'firebase-applet-config.json'
     : 'default_expected';
 
-  // CRITICAL: Never reuse an apiKey from firebase-applet-config.json if that file still belongs to a mismatched project (e.g. gen-lang-client-0647965242)
+  // Never reuse an apiKey from configFileContent if that file belongs to a mismatched project
   const apiKey = envApiKey || (fileMatchesExpected ? (parsedFile?.apiKey || '').trim() : '');
   const databaseId =
     envDatabaseId || (fileMatchesExpected ? (parsedFile?.firestoreDatabaseId || '').trim() : '') || '(default)';
@@ -123,13 +110,127 @@ async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record
   }
 }
 
+function base64UrlToUint8Array(segment: string): Uint8Array {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 function decodeBase64UrlJson<T>(segment: string): T | null {
   try {
-    const json = Buffer.from(segment, 'base64url').toString('utf8');
+    const bytes = base64UrlToUint8Array(segment);
+    const json = new TextDecoder().decode(bytes);
     return JSON.parse(json) as T;
   } catch {
     return null;
   }
+}
+
+function pemBodyToBytes(pem: string): Uint8Array {
+  const b64 = pem
+    .replace(/-----BEGIN [^-]+-----/g, '')
+    .replace(/-----END [^-]+-----/g, '')
+    .replace(/\s+/g, '');
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+interface DerTlv {
+  tag: number;
+  start: number;
+  contentStart: number;
+  end: number;
+}
+
+function readDerTlv(bytes: Uint8Array, offset: number): DerTlv {
+  if (offset >= bytes.length) {
+    throw new Error('Unexpected end of ASN.1 DER buffer.');
+  }
+  const tag = bytes[offset];
+  let pos = offset + 1;
+  if (pos >= bytes.length) {
+    throw new Error('Truncated ASN.1 DER length.');
+  }
+  const lenByte = bytes[pos];
+  pos += 1;
+  let contentLen = 0;
+  if (lenByte < 0x80) {
+    contentLen = lenByte;
+  } else {
+    const octets = lenByte & 0x7f;
+    if (octets === 0 || octets > 4 || pos + octets > bytes.length) {
+      throw new Error('Invalid ASN.1 DER length encoding.');
+    }
+    for (let i = 0; i < octets; i += 1) {
+      contentLen = (contentLen << 8) | bytes[pos];
+      pos += 1;
+    }
+  }
+  const end = pos + contentLen;
+  if (end > bytes.length) {
+    throw new Error('ASN.1 DER element exceeds buffer bounds.');
+  }
+  return { tag, start: offset, contentStart: pos, end };
+}
+
+function extractSpkiFromX509CertDer(certDer: Uint8Array): Uint8Array {
+  // Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
+  const certSeq = readDerTlv(certDer, 0);
+  if (certSeq.tag !== 0x30) {
+    throw new Error('X.509 certificate outer DER element is not SEQUENCE.');
+  }
+  const tbsSeq = readDerTlv(certDer, certSeq.contentStart);
+  if (tbsSeq.tag !== 0x30) {
+    throw new Error('X.509 tbsCertificate is not SEQUENCE.');
+  }
+
+  let cursor = tbsSeq.contentStart;
+  const first = readDerTlv(certDer, cursor);
+  // Optional explicit [0] version
+  if (first.tag === 0xa0) {
+    cursor = first.end;
+  }
+
+  // Skip: serialNumber, signature alg, issuer, validity, subject (5 elements)
+  for (let i = 0; i < 5; i += 1) {
+    const field = readDerTlv(certDer, cursor);
+    cursor = field.end;
+  }
+
+  // Next element is SubjectPublicKeyInfo SEQUENCE (0x30)
+  const spki = readDerTlv(certDer, cursor);
+  if (spki.tag !== 0x30) {
+    throw new Error('X.509 SubjectPublicKeyInfo is not SEQUENCE.');
+  }
+  return certDer.slice(spki.start, spki.end);
+}
+
+async function importRsaPublicKeyFromPem(pem: string): Promise<CryptoKey> {
+  const der = pemBodyToBytes(pem);
+  const spkiBytes = pem.includes('-----BEGIN CERTIFICATE-----')
+    ? extractSpkiFromX509CertDer(der)
+    : der;
+
+  const keyBuf = new ArrayBuffer(spkiBytes.byteLength);
+  new Uint8Array(keyBuf).set(spkiBytes);
+
+  return crypto.subtle.importKey(
+    'spki',
+    keyBuf,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
 }
 
 export function extractUnverifiedJwtIssuer(idToken: string): { aud?: string; iss?: string } | null {
@@ -138,14 +239,15 @@ export function extractUnverifiedJwtIssuer(idToken: string): { aud?: string; iss
   return decodeBase64UrlJson<{ aud?: string; iss?: string }>(parts[1]);
 }
 
-export function verifyFirebaseJwtWithCerts(
+export async function verifyFirebaseJwtWithCerts(
   idToken: string,
   certsByKid: Record<string, string>,
   expectedProjectId = EXPECTED_FIREBASE_PROJECT_ID,
   nowSeconds = Math.floor(Date.now() / 1000)
-):
+): Promise<
   | { ok: true; uid: string; email: string; emailVerified: boolean; projectId: string }
-  | { ok: false; status: number; error: string; unknownKid?: boolean } {
+  | { ok: false; status: number; error: string; unknownKid?: boolean }
+> {
   const parts = idToken.split('.');
   if (parts.length !== 3) {
     return { ok: false, status: 401, error: 'Malformed Firebase JWT token.' };
@@ -181,10 +283,20 @@ export function verifyFirebaseJwtWithCerts(
   }
 
   try {
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
-    const signatureValid = verifier.verify(certPem, Buffer.from(parts[2], 'base64url'));
+    const publicKey = await importRsaPublicKeyFromPem(certPem);
+    const sigBytes = base64UrlToUint8Array(parts[2]);
+    const sigBuf = new ArrayBuffer(sigBytes.byteLength);
+    new Uint8Array(sigBuf).set(sigBytes);
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const inputBuf = new ArrayBuffer(signingInput.byteLength);
+    new Uint8Array(inputBuf).set(signingInput);
+
+    const signatureValid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      publicKey,
+      sigBuf,
+      inputBuf
+    );
     if (!signatureValid) {
       return { ok: false, status: 401, error: 'Invalid Firebase ID token signature.' };
     }
@@ -230,19 +342,19 @@ export function verifyFirebaseJwtWithCerts(
   };
 }
 
-export function getAuthorizedAdminEmails(): Set<string> {
+export async function getAuthorizedAdminEmails(): Promise<Set<string>> {
   const result = new Set<string>();
 
   for (const e of DEFAULT_ADMIN_EMAILS) {
     result.add(e.toLowerCase());
   }
 
-  const superAdminEnv = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
   if (superAdminEnv) {
     result.add(superAdminEnv);
   }
 
-  const envRaw = process.env.ADMIN_EMAILS;
+  const envRaw = getEnvVar('ADMIN_EMAILS');
   if (envRaw && envRaw.trim()) {
     envRaw.split(',').forEach((s) => {
       const trimmed = s.trim().toLowerCase();
@@ -251,7 +363,7 @@ export function getAuthorizedAdminEmails(): Set<string> {
   }
 
   try {
-    const roles = getAllAdminRoles();
+    const roles = await getAllAdminRoles();
     for (const r of roles) {
       if (r.status === 'active' && r.email) {
         result.add(r.email.toLowerCase());
@@ -268,6 +380,7 @@ export interface AuthenticatedUserContext {
   uid: string;
   email: string;
   idToken: string;
+  emailVerified?: boolean;
   role?: string;
   status?: string;
 }
@@ -279,6 +392,19 @@ export interface VerifiedAdminContext {
   isSuperAdmin: boolean;
 }
 
+type TokenVerifierFn = (
+  authHeader?: string
+) => Promise<
+  | { ok: true; user: AuthenticatedUserContext }
+  | { ok: false; status: number; error: string }
+>;
+
+let tokenVerifierForTest: TokenVerifierFn | null = null;
+
+export function setTokenVerifierForTest(fn: TokenVerifierFn | null): void {
+  tokenVerifierForTest = fn;
+}
+
 /**
  * Verifies signed-in Firebase Auth user's Bearer ID token server-side strictly against order-pilot-ai-972df.
  */
@@ -288,6 +414,9 @@ export async function verifyFirebaseIdToken(
   | { ok: true; user: AuthenticatedUserContext }
   | { ok: false; status: number; error: string }
 > {
+  if (tokenVerifierForTest) {
+    return tokenVerifierForTest(authHeader);
+  }
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return {
       ok: false,
@@ -304,11 +433,11 @@ export async function verifyFirebaseIdToken(
   const certs = await fetchGoogleSecureTokenCerts(false);
 
   if (certs) {
-    let jwtResult = verifyFirebaseJwtWithCerts(idToken, certs, fbConfig.activeProjectId);
+    let jwtResult = await verifyFirebaseJwtWithCerts(idToken, certs, fbConfig.activeProjectId);
     if (!jwtResult.ok && jwtResult.unknownKid) {
       const refreshed = await fetchGoogleSecureTokenCerts(true);
       if (refreshed) {
-        jwtResult = verifyFirebaseJwtWithCerts(idToken, refreshed, fbConfig.activeProjectId);
+        jwtResult = await verifyFirebaseJwtWithCerts(idToken, refreshed, fbConfig.activeProjectId);
       }
     }
     if (!jwtResult.ok) {
@@ -418,6 +547,9 @@ export async function verifyUniversalToken(
   | { ok: true; user: AuthenticatedUserContext }
   | { ok: false; status: number; error: string }
 > {
+  if (tokenVerifierForTest) {
+    return tokenVerifierForTest(authHeader);
+  }
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return {
       ok: false,
@@ -456,19 +588,6 @@ export async function verifyUniversalToken(
   return verifyFirebaseIdToken(authHeader);
 }
 
-export async function requireAuthenticatedUser(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyUniversalToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  (req as Request & { authUser?: AuthenticatedUserContext }).authUser = result.user;
-  return next();
-}
-
 /**
  * Verifies administrator bearer token across Firebase (order-pilot-ai-972df) or Supabase Auth
  */
@@ -491,9 +610,9 @@ export async function verifyAdminBearerToken(
   }
 
   const { uid, email, role: tokenRole } = userCheck.user;
-  const admins = getAuthorizedAdminEmails();
+  const admins = await getAuthorizedAdminEmails();
   const isSuperAdminEnv =
-    email === (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase() ||
+    email === (getEnvVar('SUPER_ADMIN_EMAIL') || '').trim().toLowerCase() ||
     DEFAULT_ADMIN_EMAILS.includes(email);
 
   const isRoleSuperAdmin = tokenRole === 'SUPER_ADMIN';
@@ -506,7 +625,7 @@ export async function verifyAdminBearerToken(
     };
   }
 
-  const adminRoles = getAllAdminRoles();
+  const adminRoles = await getAllAdminRoles();
   const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
   const isSuperAdmin = isSuperAdminEnv || isRoleSuperAdmin || roleRecord?.role === 'super_admin';
   const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
@@ -520,36 +639,4 @@ export async function verifyAdminBearerToken(
       isSuperAdmin,
     },
   };
-}
-
-export async function requirePlatformAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyAdminBearerToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
-  return next();
-}
-
-export async function requireSuperAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-) {
-  const result = await verifyAdminBearerToken(req.header('authorization'));
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  if (!result.admin.isSuperAdmin) {
-    return res.status(403).json({
-      ok: false,
-      error: 'Forbidden: Super Administrator privileges required.',
-    });
-  }
-  (req as Request & { adminUser?: VerifiedAdminContext }).adminUser = result.admin;
-  return next();
 }

@@ -21,6 +21,7 @@ import {
   auth,
   createPaymentRequestInFirestore,
   getDefaultSubscriptionPlans,
+  getFirebaseAuthHeaders,
   loadBusinessPaymentRequestsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
   loadSubscriptionPlansFromFirestore,
@@ -124,9 +125,14 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         }
         setPaymentRequests(reqsList);
       } else {
+        const authHeaders = await getFirebaseAuthHeaders();
         const [subRes, reqsRes] = await Promise.all([
-          fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`).catch(() => null),
-          fetch(`/api/payment-requests/${encodeURIComponent(workspace.business.id)}`).catch(() => null),
+          fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`, {
+            headers: authHeaders,
+          }).catch(() => null),
+          fetch(`/api/payment-requests/${encodeURIComponent(workspace.business.id)}`, {
+            headers: authHeaders,
+          }).catch(() => null),
         ]);
         if (subRes?.ok) {
           const data = await subRes.json().catch(() => null);
@@ -229,6 +235,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     setSubmittingPayment(true);
     try {
       const currentUser = auth.currentUser;
+      const authHeaders = await getFirebaseAuthHeaders();
       if (currentUser) {
         const created = await createPaymentRequestInFirestore({
           businessId: workspace.business.id,
@@ -245,7 +252,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
         void fetch('/api/payment-requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
@@ -261,6 +268,31 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         }).catch(() => {});
 
         setPaymentRequests((prev) => [created, ...prev]);
+      } else if (authHeaders.Authorization) {
+        const res = await fetch('/api/payment-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            businessId: workspace.business.id,
+            businessName: workspace.business.name,
+            ownerId: workspace.business.ownerId,
+            ownerEmail: workspace.subscription.billingEmail || '',
+            planId: selectedPlanForPayment.id,
+            billingCycle: paymentCycle,
+            proofData: paymentProofData,
+            proofFileName: paymentProofFileName,
+            referenceNumber: paymentRefNumber.trim(),
+            customerNotes: paymentNotes.trim(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          onToast(data.error || 'Failed to submit payment request.', 'error');
+          return;
+        }
+        if (data.request) {
+          setPaymentRequests((prev) => [data.request, ...prev]);
+        }
       } else {
         onToast(
           language === 'ar'

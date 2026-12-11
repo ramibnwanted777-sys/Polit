@@ -1,10 +1,11 @@
-import crypto from 'node:crypto';
 import type { EncryptedSecret } from './cryptoVault';
+import { deleteServerDoc, getServerDoc, setServerDoc } from './firestoreRest';
+import { getEnvVar } from './runtimeEnv';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const MAX_PENDING_STATES = 1000;
 const OAUTH_SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes to select a Page
-const MAX_OAUTH_SESSIONS = 1000;
+const OAUTH_STATES_COLLECTION = 'metaOAuthStates';
+const OAUTH_SESSIONS_COLLECTION = 'metaOAuthSessions';
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const OAUTH_SESSION_COOKIE_NAME = 'meta_oauth_session';
@@ -31,49 +32,83 @@ export interface PendingPageSelectionSession {
   expiresAt: number;
 }
 
-const globalStore = globalThis as typeof globalThis & {
-  __metaOAuthPendingStates?: Map<string, PendingOAuthState>;
-  __metaOAuthPageSessions?: Map<string, PendingPageSelectionSession>;
-};
-
-const pendingStates = (globalStore.__metaOAuthPendingStates ??= new Map());
-const pendingPageSessions = (globalStore.__metaOAuthPageSessions ??= new Map());
-
 export interface MinimalHttpRequest {
   protocol?: string;
   secure?: boolean;
   header?: (name: string) => string | undefined;
 }
 
-export function getAppUrl(req?: MinimalHttpRequest): string {
-  const envUrl = process.env['APP_URL']?.trim();
+export type AppOriginInput = MinimalHttpRequest | string | undefined;
+
+function randomHex(byteCount = 32): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteCount));
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  const bytes = new Uint8Array(digest);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function getAppUrl(reqOrOrigin?: AppOriginInput): string {
+  const envUrl = getEnvVar('APP_URL')?.trim();
   if (envUrl) {
     return envUrl.replace(/\/+$/, '');
   }
-  if (req && req.header) {
-    const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
-    const host = forwardedHost || req.header('host')?.trim();
+  if (typeof reqOrOrigin === 'string' && reqOrOrigin.trim()) {
+    try {
+      return new URL(reqOrOrigin.trim()).origin;
+    } catch {
+      return reqOrOrigin.trim().replace(/\/+$/, '');
+    }
+  }
+  if (reqOrOrigin && typeof reqOrOrigin === 'object' && reqOrOrigin.header) {
+    const forwardedHost = reqOrOrigin.header('x-forwarded-host')?.split(',')[0]?.trim();
+    const host = forwardedHost || reqOrOrigin.header('host')?.trim();
     if (host) {
-      const forwardedProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim();
-      const proto = forwardedProto || (req.secure ? 'https' : req.protocol || 'http');
+      const forwardedProto = reqOrOrigin.header('x-forwarded-proto')?.split(',')[0]?.trim();
+      const proto =
+        forwardedProto || (reqOrOrigin.secure ? 'https' : reqOrOrigin.protocol || 'http');
       return `${proto}://${host}`.replace(/\/+$/, '');
     }
   }
   return 'http://localhost:3000';
 }
 
-export function getExpectedOrigin(req?: MinimalHttpRequest): string {
-  return new URL(getAppUrl(req)).origin;
+export function getExpectedOrigin(reqOrOrigin?: AppOriginInput): string {
+  return new URL(getAppUrl(reqOrOrigin)).origin;
 }
 
 export function isAllowedRequestOrigin(
   originHeader: string | undefined,
-  req?: MinimalHttpRequest
+  reqOrOrigin?: AppOriginInput
 ): boolean {
   if (!originHeader) return false;
   try {
-    if (originHeader === getExpectedOrigin(req)) return true;
-    const host = req?.header?.('host')?.trim();
+    if (originHeader === getExpectedOrigin(reqOrOrigin)) return true;
+    if (typeof reqOrOrigin === 'string' && reqOrOrigin.trim()) {
+      return new URL(originHeader).origin === new URL(reqOrOrigin.trim()).origin;
+    }
+    const host =
+      typeof reqOrOrigin === 'object' ? reqOrOrigin?.header?.('host')?.trim() : undefined;
     if (host) {
       const originHost = new URL(originHeader).host;
       if (originHost === host) return true;
@@ -84,12 +119,15 @@ export function isAllowedRequestOrigin(
   }
 }
 
-export function getRedirectUri(callbackPath = '/auth/callback', req?: MinimalHttpRequest): string {
-  return `${getAppUrl(req)}${callbackPath}`;
+export function getRedirectUri(
+  callbackPath = '/auth/callback',
+  reqOrOrigin?: AppOriginInput
+): string {
+  return `${getAppUrl(reqOrOrigin)}${callbackPath}`;
 }
 
 export function getOAuthCookieOptions(
-  req?: MinimalHttpRequest,
+  reqOrOrigin?: AppOriginInput,
   cookiePath = '/'
 ): {
   httpOnly: true;
@@ -98,19 +136,16 @@ export function getOAuthCookieOptions(
   path: string;
 } {
   const isHttps =
-    Boolean(req?.secure) ||
-    Boolean(req?.header?.('x-forwarded-proto')?.includes('https')) ||
-    getAppUrl(req).startsWith('https://');
+    (typeof reqOrOrigin === 'object' &&
+      (Boolean(reqOrOrigin?.secure) ||
+        Boolean(reqOrOrigin?.header?.('x-forwarded-proto')?.includes('https')))) ||
+    getAppUrl(reqOrOrigin).startsWith('https://');
   return {
     httpOnly: true,
     secure: isHttps,
     sameSite: isHttps ? 'none' : 'lax',
     path: cookiePath,
   };
-}
-
-function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
@@ -132,49 +167,40 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
   return cookies;
 }
 
-export function createOAuthState(params: {
+export async function createOAuthState(params: {
   businessId: string;
   ownerUid: string;
-}): { state: string; nonce: string } {
+}): Promise<{ state: string; nonce: string }> {
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
-  }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldestKey = pendingStates.keys().next().value;
-    if (!oldestKey) break;
-    pendingStates.delete(oldestKey);
-  }
-
-  const state = crypto.randomBytes(32).toString('hex');
-  const nonce = crypto.randomBytes(32).toString('hex');
-  pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
+  const state = randomHex(32);
+  const nonce = randomHex(32);
+  const entry: PendingOAuthState = {
+    nonceHash: await sha256Hex(nonce),
     businessId: params.businessId,
     ownerUid: params.ownerUid,
     expiresAt: now + STATE_TTL_MS,
-  });
+  };
+  await setServerDoc(OAUTH_STATES_COLLECTION, state, entry);
   return { state, nonce };
 }
 
-export function consumeOAuthState(
+export async function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
-):
+): Promise<
   | { valid: true; businessId: string; ownerUid: string }
-  | { valid: false } {
-  if (!incomingState || !cookieNonce) return { valid: false };
-  const entry = pendingStates.get(incomingState);
+  | { valid: false }
+> {
+  if (!incomingState || !cookieNonce || !/^[a-f0-9]{32,128}$/i.test(incomingState)) {
+    return { valid: false };
+  }
+  const entry = await getServerDoc<PendingOAuthState>(OAUTH_STATES_COLLECTION, incomingState);
   if (!entry) return { valid: false };
-  pendingStates.delete(incomingState); // Single-use
+  await deleteServerDoc(OAUTH_STATES_COLLECTION, incomingState); // Single-use
   if (entry.expiresAt <= Date.now()) return { valid: false };
 
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
-  const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
-  if (
-    expectedBuf.length !== actualBuf.length ||
-    !crypto.timingSafeEqual(expectedBuf, actualBuf)
-  ) {
+  const actualHash = await sha256Hex(cookieNonce);
+  if (!constantTimeEqualHex(entry.nonceHash, actualHash)) {
     return { valid: false };
   }
 
@@ -185,46 +211,39 @@ export function consumeOAuthState(
   };
 }
 
-export function createPendingPageSession(params: {
+export async function createPendingPageSession(params: {
   businessId: string;
   ownerUid: string;
   pages: PendingMetaPage[];
-}): string {
-  const now = Date.now();
-  for (const [key, entry] of pendingPageSessions.entries()) {
-    if (entry.expiresAt <= now) pendingPageSessions.delete(key);
-  }
-  while (pendingPageSessions.size >= MAX_OAUTH_SESSIONS) {
-    const oldestKey = pendingPageSessions.keys().next().value;
-    if (!oldestKey) break;
-    pendingPageSessions.delete(oldestKey);
-  }
-
-  const sessionId = crypto.randomBytes(32).toString('hex');
-  pendingPageSessions.set(sessionId, {
+}): Promise<string> {
+  const sessionId = randomHex(32);
+  const session: PendingPageSelectionSession = {
     businessId: params.businessId,
     ownerUid: params.ownerUid,
     pages: params.pages,
-    expiresAt: now + OAUTH_SESSION_TTL_MS,
-  });
+    expiresAt: Date.now() + OAUTH_SESSION_TTL_MS,
+  };
+  await setServerDoc(OAUTH_SESSIONS_COLLECTION, sessionId, session);
   return sessionId;
 }
 
-export function getPendingPageSession(
+export async function getPendingPageSession(
   sessionId: string | undefined
-): PendingPageSelectionSession | null {
-  if (!sessionId) return null;
-  const entry = pendingPageSessions.get(sessionId);
+): Promise<PendingPageSelectionSession | null> {
+  if (!sessionId || !/^[a-f0-9]{32,128}$/i.test(sessionId)) return null;
+  const entry = await getServerDoc<PendingPageSelectionSession>(OAUTH_SESSIONS_COLLECTION, sessionId);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
-    pendingPageSessions.delete(sessionId);
+    await deleteServerDoc(OAUTH_SESSIONS_COLLECTION, sessionId);
     return null;
   }
   return entry;
 }
 
-export function deletePendingPageSession(sessionId: string | undefined): void {
-  if (sessionId) pendingPageSessions.delete(sessionId);
+export async function deletePendingPageSession(sessionId: string | undefined): Promise<void> {
+  if (sessionId && /^[a-f0-9]{32,128}$/i.test(sessionId)) {
+    await deleteServerDoc(OAUTH_SESSIONS_COLLECTION, sessionId);
+  }
 }
 
 export function renderOAuthCallbackHtml(

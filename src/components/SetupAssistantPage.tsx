@@ -11,6 +11,7 @@ import {
 import type { ChannelIntegration, ChannelType, Language, NavSectionId, PlatformAiStatusSummary } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
 
 interface SetupAssistantPageProps {
@@ -43,7 +44,11 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
   const refreshAiStatus = async () => {
     setCheckingAi(true);
     try {
-      const res = await fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`);
+      const authHeaders = await getFirebaseAuthHeaders();
+      const res = await fetch(
+        `/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`,
+        { headers: authHeaders }
+      );
       if (res.ok) {
         const data = (await res.json()) as PlatformAiStatusSummary;
         setAiStatus(data);
@@ -62,9 +67,10 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
     setConfirmChannelOpen(false);
     setChannelBusy(selectedChannel);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/integrations/${selectedChannel}/connect`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           accessToken: accessToken.trim(),
@@ -125,9 +131,10 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
   const handleTestChannel = async (intg: ChannelIntegration) => {
     setChannelBusy(intg.channel);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/integrations/${intg.channel}/test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ businessId: workspace.business.id }),
       });
       const data = await res.json();

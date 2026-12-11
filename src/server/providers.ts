@@ -7,6 +7,7 @@ import {
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
 import { getBusinessProviderKey } from './cryptoVault';
+import { getEnvVar } from './runtimeEnv';
 
 export interface ProviderChatResult {
   ok: boolean;
@@ -31,7 +32,7 @@ export interface ProviderDiscoveryResult {
 }
 
 function getGeminiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY;
+  const key = getEnvVar('GEMINI_API_KEY');
   if (!key || key === 'MY_GEMINI_API_KEY' || key.trim().length < 10) {
     return null;
   }
@@ -85,7 +86,7 @@ export async function discoverFreeModels(
   }
 
   if (providerId === 'openrouter') {
-    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, 'openrouter');
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'openrouter'));
     try {
       const headers: Record<string, string> = {};
       if (key) headers.Authorization = `Bearer ${key}`;
@@ -136,7 +137,7 @@ export async function discoverFreeModels(
   }
 
   if (providerId === 'groq') {
-    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, 'groq');
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'groq'));
     if (!key) {
       return {
         ok: false,
@@ -181,7 +182,6 @@ export async function discoverFreeModels(
     }
   }
 
-  // Ollama local integration
   if (providerId === 'ollama') {
     const endpoint = validateSafeOllamaUrl(ollamaEndpoint);
     if (!endpoint) {
@@ -241,8 +241,8 @@ function validateSafeOllamaUrl(raw?: string): string | null {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    // Block cloud metadata SSRF
-    if (parsed.hostname === '169.254.169.254') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === '169.254.169.254' || host === 'metadata.google.internal') return null;
     return parsed.origin;
   } catch {
     return null;
@@ -250,7 +250,7 @@ function validateSafeOllamaUrl(raw?: string): string | null {
 }
 
 function createGeminiClient(overrideKey?: string): GoogleGenAI | null {
-  const key = overrideKey?.trim() || process.env.GEMINI_API_KEY;
+  const key = overrideKey?.trim() || getEnvVar('GEMINI_API_KEY');
   if (!key || key === 'MY_GEMINI_API_KEY' || key.trim().length < 10) {
     return null;
   }
@@ -350,7 +350,7 @@ export async function invokeProviderChat(params: {
   }
 
   if (providerId === 'openrouter' || providerId === 'groq') {
-    const key = overrideApiKey?.trim() || getBusinessProviderKey(businessId, providerId);
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
     if (!key) {
       return {
         ok: false,

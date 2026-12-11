@@ -103,6 +103,28 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidEditableDesign(data, userId, designId) {
+      return data.id is string && data.id == designId &&
+        data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.svgContent is string && data.svgContent.size() <= 300000 &&
+        data.aspectRatio is string && data.aspectRatio.size() >= 1 && data.aspectRatio.size() <= 24 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGeminiChat(data, userId, chatId) {
+      return data.id is string && data.id == chatId &&
+        data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
+        data.roleId is string && data.roleId.size() >= 1 && data.roleId.size() <= 80 &&
+        data.systemInstruction is string && data.systemInstruction.size() <= 4000 &&
+        data.messages is list && data.messages.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidBusiness(data, businessId) {
       return data.id is string && data.id == businessId &&
         data.ownerId is string && isValidId(data.ownerId) &&
@@ -528,6 +550,40 @@ service cloud.firestore {
           isValidUserPrivateInfo(incoming()) &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'deletionRequestedAt', 'updatedAt']);
+      }
+
+      match /editableDesigns/{designId} {
+        allow get, list: if isValidId(userId) && isUserOwner(userId);
+        allow create: if isVerified() && isValidId(userId) && isValidId(designId) && isUserOwner(userId) &&
+          isValidEditableDesign(incoming(), userId, designId) &&
+          incoming().keys().hasAll(['id', 'userId', 'title', 'svgContent', 'aspectRatio', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'userId', 'title', 'svgContent', 'aspectRatio', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(designId) && isUserOwner(userId) &&
+          isValidEditableDesign(incoming(), userId, designId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'svgContent', 'aspectRatio', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(designId) && isUserOwner(userId);
+      }
+
+      match /geminiChats/{chatId} {
+        allow get, list: if isValidId(userId) && isUserOwner(userId);
+        allow create: if isVerified() && isValidId(userId) && isValidId(chatId) && isUserOwner(userId) &&
+          isValidGeminiChat(incoming(), userId, chatId) &&
+          incoming().keys().hasAll(['id', 'userId', 'title', 'model', 'roleId', 'systemInstruction', 'messages', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'userId', 'title', 'model', 'roleId', 'systemInstruction', 'messages', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(chatId) && isUserOwner(userId) &&
+          isValidGeminiChat(incoming(), userId, chatId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'roleId', 'systemInstruction', 'messages', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(chatId) && isUserOwner(userId);
       }
     }
 

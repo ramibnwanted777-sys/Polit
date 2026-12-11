@@ -18,8 +18,9 @@ import type {
   SubscriptionStatus,
 } from '../shared/types';
 import {
+  getBackendFirebaseDiagnostics,
   verifyAdminBearerToken,
-  verifyFirebaseIdToken,
+  verifyUniversalToken,
   type AuthenticatedUserContext,
   type VerifiedAdminContext,
 } from '../server/adminAuth';
@@ -28,6 +29,7 @@ import {
   disconnectChannelCredentials,
   findConnectionByPageId,
   getSanitizedChannelStatus,
+  listSanitizedChannelStatuses,
   registerWebhookEventId,
   saveChannelCredentials,
   sendOfficialChannelMessage,
@@ -66,6 +68,7 @@ import {
 } from '../server/metaConfigManager';
 import {
   listMessengerStoreSummaries,
+  runMetaFullDiagnostics,
   runMessengerDiagnostics,
 } from '../server/metaDiagnostics';
 import {
@@ -75,6 +78,7 @@ import {
   createOAuthState,
   createPendingPageSession,
   deletePendingPageSession,
+  getAppUrl,
   getPendingPageSession,
   getRedirectUri,
   isAllowedRequestOrigin,
@@ -101,7 +105,12 @@ import {
   invokeProviderChat,
   isGeminiConfiguredOnServer,
 } from '../server/providers';
-import { getFirebaseProjectId, setWorkerEnv, type WorkerEnv } from '../server/runtimeEnv';
+import { getEnvVar, getFirebaseProjectId, setWorkerEnv, type WorkerEnv } from '../server/runtimeEnv';
+import {
+  getAdminActivationRequests,
+  isSupabaseAdminConfigured,
+  reviewStoreActivation,
+} from '../server/supabaseAdmin';
 import {
   activateSubscriptionManual,
   bootstrapSuperAdmin,
@@ -191,7 +200,7 @@ workerApp.use('/api/*', async (c, next) => {
 });
 
 async function requireAuthUser(c: Context<{ Bindings: WorkerEnv; Variables: Variables }>) {
-  const result = await verifyFirebaseIdToken(c.req.header('authorization'));
+  const result = await verifyUniversalToken(c.req.header('authorization'));
   if (!result.ok) {
     return { ok: false as const, response: c.json({ ok: false, error: result.error }, result.status as 401 | 503) };
   }
@@ -476,16 +485,24 @@ workerApp.get('/api/health', async (c) => {
   });
 });
 
+workerApp.get('/api/diagnostics/firebase', (c) => {
+  const url = new URL(c.req.url);
+  return c.json({
+    ok: true,
+    hostname: url.hostname,
+    ...getBackendFirebaseDiagnostics(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // ── Zero-Config Platform AI Service Status & One-Click Activation ───────────
 workerApp.get('/api/ai/service-status/:businessId', async (c) => {
-  const businessId = c.req.param('businessId');
-  if (!businessId || businessId.length > 128) {
-    return c.json({ error: 'Valid businessId is required.' }, 400);
-  }
-  const summary = await getStorePlatformAiStatus(businessId);
+  const check = await assertOwnedBusinessOrDemo(c, c.req.param('businessId'));
+  if (!check.ok) return check.response;
+  const summary = await getStorePlatformAiStatus(check.businessId);
   const [orKey, groqKey] = await Promise.all([
-    hasBusinessProviderKey(businessId, 'openrouter'),
-    hasBusinessProviderKey(businessId, 'groq'),
+    hasBusinessProviderKey(check.businessId, 'openrouter'),
+    hasBusinessProviderKey(check.businessId, 'groq'),
   ]);
   return c.json({
     ...summary,
@@ -1122,11 +1139,20 @@ workerApp.get('/api/admin/audit-logs', async (c) => {
 workerApp.get('/api/admin/meta/config', async (c) => {
   const auth = await requireAdmin(c, true);
   if (!auth.ok) return auth.response;
-  const [config, messengerStores] = await Promise.all([
+  const origin = getRequestOrigin(c);
+  const [baseConfig, messengerStores] = await Promise.all([
     getSanitizedMetaConfig(),
     listMessengerStoreSummaries(),
   ]);
-  return c.json({ ok: true, config, messengerStores });
+  return c.json({
+    ok: true,
+    config: {
+      ...baseConfig,
+      oauthRedirectUri: getRedirectUri('/auth/callback', origin),
+      webhookCallbackUrl: `${getAppUrl(origin)}/api/webhooks/messenger`,
+    },
+    messengerStores,
+  });
 });
 
 workerApp.post('/api/admin/meta/config', async (c) => {
@@ -1140,6 +1166,7 @@ workerApp.post('/api/admin/meta/config', async (c) => {
     clearAppSecret?: boolean;
     clearWebhookVerifyToken?: boolean;
   };
+  const origin = getRequestOrigin(c);
   const result = await saveMetaPlatformConfig({
     appId: body?.appId,
     appSecret: body?.appSecret,
@@ -1150,16 +1177,23 @@ workerApp.post('/api/admin/meta/config', async (c) => {
     adminEmail: auth.admin.email,
     adminUid: auth.admin.uid,
   });
+  if (result.config) {
+    result.config.oauthRedirectUri = getRedirectUri('/auth/callback', origin);
+    result.config.webhookCallbackUrl = `${getAppUrl(origin)}/api/webhooks/messenger`;
+  }
   return c.json(result, result.ok ? 200 : 400);
 });
 
 workerApp.post('/api/admin/meta/test', async (c) => {
   const auth = await requireAdmin(c, true);
   if (!auth.ok) return auth.response;
+  const origin = getRequestOrigin(c);
   const result = await testMetaPlatformConnection({
     adminEmail: auth.admin.email,
     adminUid: auth.admin.uid,
   });
+  result.config.oauthRedirectUri = getRedirectUri('/auth/callback', origin);
+  result.config.webhookCallbackUrl = `${getAppUrl(origin)}/api/webhooks/messenger`;
   return c.json(result, 200);
 });
 
@@ -1174,6 +1208,61 @@ workerApp.post('/api/admin/meta/messenger-diagnostics', async (c) => {
     undefined;
   const report = await runMessengerDiagnostics({ businessId: targetBusinessId });
   return c.json({ ok: true, stores, report }, 200);
+});
+
+workerApp.get('/api/meta/diagnostics', async (c) => {
+  const businessId = c.req.query('businessId');
+  if (businessId && businessId.trim()) {
+    const owned = await assertOwnedBusiness(c, businessId);
+    if (!owned.ok) return owned.response;
+    const report = await runMetaFullDiagnostics(owned.businessId);
+    return c.json(report);
+  }
+  const auth = await requireAdmin(c, false);
+  if (!auth.ok) return auth.response;
+  const report = await runMetaFullDiagnostics(undefined);
+  return c.json(report);
+});
+
+workerApp.get('/api/config/supabase-status', (c) => {
+  const configured = isSupabaseAdminConfigured();
+  return c.json({
+    ok: true,
+    configured,
+    url: configured ? (getEnvVar('SUPABASE_URL') || null) : null,
+    hasServiceKey: Boolean(getEnvVar('SUPABASE_SERVICE_ROLE_KEY')),
+  });
+});
+
+workerApp.get('/api/admin/activation-requests', async (c) => {
+  const auth = await requireAdmin(c, false);
+  if (!auth.ok) return auth.response;
+  const result = await getAdminActivationRequests();
+  return c.json(result, result.ok ? 200 : 500);
+});
+
+workerApp.post('/api/admin/activation-requests/:id/review', async (c) => {
+  const auth = await requireAdmin(c, true);
+  if (!auth.ok) return auth.response;
+  const body = (await c.req.json().catch(() => ({}))) as {
+    status?: 'APPROVED' | 'REJECTED' | 'CONFIGURATION_REQUIRED' | 'SUSPENDED';
+    adminNotes?: string;
+    assignPlanId?: string;
+    expirationDays?: number;
+  };
+  if (!body.status) {
+    return c.json({ ok: false, error: 'Status is required.' }, 400);
+  }
+  const result = await reviewStoreActivation({
+    requestId: c.req.param('id'),
+    status: body.status,
+    adminNotes: body.adminNotes,
+    adminId: auth.admin.uid,
+    adminEmail: auth.admin.email,
+    assignPlanId: body.assignPlanId,
+    expirationDays: body.expirationDays,
+  });
+  return c.json(result, result.ok ? 200 : 400);
 });
 
 // ── Server-Side Free AI Router & Employee Inference ─────────────────────────
@@ -1319,6 +1408,9 @@ workerApp.post('/api/ai/reply', async (c) => {
 
 // ── Multi-Turn Gemini Chatbot & Layered SVG Vector Drafter ──────────────────
 workerApp.post('/api/gemini/chat', async (c) => {
+  const auth = await requireAuthUser(c);
+  if (!auth.ok) return auth.response;
+
   const body = (await c.req.json().catch(() => ({}))) as {
     model?: GeminiChatModelId;
     systemInstruction?: string;
@@ -1338,6 +1430,9 @@ workerApp.post('/api/gemini/chat', async (c) => {
 });
 
 workerApp.post('/api/studio/svg-draft', async (c) => {
+  const auth = await requireAuthUser(c);
+  if (!auth.ok) return auth.response;
+
   const body = (await c.req.json().catch(() => ({}))) as {
     prompt?: string;
     aspectRatio?: string;
@@ -1643,6 +1738,15 @@ workerApp.post('/api/integrations/messenger/oauth/select-page', async (c) => {
     ok: true,
     warning: subRes.ok ? undefined : subRes.error,
     integration: await getSanitizedChannelStatus(owned.businessId, 'messenger'),
+  });
+});
+
+workerApp.get('/api/integrations/channels/:businessId', async (c) => {
+  const owned = await assertOwnedBusiness(c, c.req.param('businessId'));
+  if (!owned.ok) return owned.response;
+  return c.json({
+    ok: true,
+    channels: await listSanitizedChannelStatuses(owned.businessId),
   });
 });
 

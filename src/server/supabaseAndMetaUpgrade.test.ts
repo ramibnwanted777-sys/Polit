@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   isSupabaseConfigured,
@@ -16,7 +15,8 @@ import {
 import { evaluateResourceUsageThreshold } from '../shared/aiRouter';
 import { verifyAdminBearerToken, verifyUniversalToken } from './adminAuth';
 import { disconnectChannelCredentials, saveChannelCredentials } from './channelAdapters';
-import { saveMetaPlatformConfig, setMetaConfigVaultPathForTest } from './metaConfigManager';
+import { resetInMemoryServerStoreForTest } from './firestoreRest';
+import { saveMetaPlatformConfig } from './metaConfigManager';
 import { runMetaFullDiagnostics } from './metaDiagnostics';
 import {
   getAppUrl,
@@ -25,7 +25,7 @@ import {
   getRedirectUri,
   isAllowedRequestOrigin,
 } from './metaOAuth';
-import { getStorePlatformAiStatus } from './platformAiManager';
+import { getStorePlatformAiStatus, resetPlatformAiForTest } from './platformAiManager';
 import { isSupabaseAdminConfigured, verifySupabaseBearerToken } from './supabaseAdmin';
 import {
   activateSubscriptionManual,
@@ -37,6 +37,15 @@ import {
 } from './superAdminSystem';
 
 test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suite', async (t) => {
+  resetInMemoryServerStoreForTest();
+  resetPlatformAiForTest();
+  const prevEncSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  t.after(() => {
+    if (prevEncSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevEncSecret;
+  });
+
   await t.test('1. Missing Supabase credentials fail gracefully without fake creds or crashes', async () => {
     const configured = isSupabaseConfigured();
     const adminConfigured = isSupabaseAdminConfigured();
@@ -173,14 +182,14 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
     process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = 'secret-bootstrap-token-test-999';
 
     try {
-      const rejectedBoot = bootstrapSuperAdmin({
+      const rejectedBoot = await bootstrapSuperAdmin({
         email: 'random.attacker@example.com',
         uid: 'uid_attacker',
         bootstrapSecret: 'wrong-secret',
       });
       assert.equal(rejectedBoot.ok, false);
 
-      const allowedBoot = bootstrapSuperAdmin({
+      const allowedBoot = await bootstrapSuperAdmin({
         email: 'authorized.admin@example.com',
         uid: 'uid_super_test',
         bootstrapSecret: 'secret-bootstrap-token-test-999',
@@ -197,7 +206,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
     const storeId = `biz_iso_${Date.now()}`;
     const ownerUid = `owner_iso_${Date.now()}`;
     const otherUid = `other_iso_${Date.now()}`;
-    registerOrUpdateBusiness({
+    await registerOrUpdateBusiness({
       id: storeId,
       ownerId: ownerUid,
       ownerEmail: 'owner@iso.test',
@@ -263,8 +272,6 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
   });
 
   await t.test('5. Meta Diagnostics (Checks A-G) detects missing config, invalid tokens, permissions, and healthy connections', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orderpilot-diag-'));
-    const tmpConfigPath = path.join(tmpDir, 'meta-platform-config.json');
     const prevEnv = {
       META_APP_ID: process.env.META_APP_ID,
       META_APP_SECRET: process.env.META_APP_SECRET,
@@ -275,7 +282,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
     delete process.env.META_APP_ID;
     delete process.env.META_APP_SECRET;
     delete process.env.META_WEBHOOK_VERIFY_TOKEN;
-    setMetaConfigVaultPathForTest(tmpConfigPath);
+    resetInMemoryServerStoreForTest();
 
     const originalFetch = globalThis.fetch;
     const testBiz = `biz_diag_${Date.now()}`;
@@ -290,7 +297,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
       assert.equal(missingReport.overallStatus, 'Configuration Missing');
 
       // B: Non-numeric App ID
-      saveMetaPlatformConfig({
+      await saveMetaPlatformConfig({
         appId: 'not-a-numeric-id',
         appSecret: 'valid_test_secret_123456',
         webhookVerifyToken: 'verify_tok_123456',
@@ -303,7 +310,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
       assert.equal(invalidIdReport.checks[0].category, 'Invalid Credentials');
 
       // C: Valid platform config + connected store + expired token (code 190) -> Check D classifies Invalid Credentials
-      saveMetaPlatformConfig({
+      await saveMetaPlatformConfig({
         appId: '123456789012345',
         appSecret: 'valid_test_secret_123456',
         webhookVerifyToken: 'verify_tok_123456',
@@ -311,7 +318,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
         adminEmail: 'ramimc679@gmail.com',
         adminUid: 'uid_diag',
       });
-      saveChannelCredentials(testBiz, 'messenger', {
+      await saveChannelCredentials(testBiz, 'messenger', {
         ownerUid: 'uid_diag',
         pageOrPhoneId: '9876543210',
         accountName: 'Diag Boutique',
@@ -382,9 +389,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
       );
     } finally {
       globalThis.fetch = originalFetch;
-      disconnectChannelCredentials(testBiz, 'messenger');
-      setMetaConfigVaultPathForTest(null);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await disconnectChannelCredentials(testBiz, 'messenger');
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -392,7 +397,7 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
     }
   });
 
-  await t.test('6. Resource Usage Thresholds (70% / 85% / 95%) and Subscription Expiry Preservation', () => {
+  await t.test('6. Resource Usage Thresholds (70% / 85% / 95%) and Subscription Expiry Preservation', async () => {
     assert.equal(evaluateResourceUsageThreshold(0, 100).level, 'ok');
     assert.equal(evaluateResourceUsageThreshold(69, 100).level, 'ok');
     assert.equal(evaluateResourceUsageThreshold(70, 100).level, 'warning_70');
@@ -406,13 +411,13 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
     assert.equal(unlimited.unlimited, true);
     assert.equal(unlimited.level, 'ok');
 
-    const aiStatus = getStorePlatformAiStatus(`biz_quota_${Date.now()}`);
+    const aiStatus = await getStorePlatformAiStatus(`biz_quota_${Date.now()}`);
     assert.equal(typeof aiStatus.quotaPercent, 'number');
     assert.ok(aiStatus.quotaAlertLevel);
 
     // Expired subscription restricts AI automation while keeping business intact
     const expiredBiz = `biz_exp_${Date.now()}`;
-    registerOrUpdateBusiness({
+    await registerOrUpdateBusiness({
       id: expiredBiz,
       ownerId: 'owner_exp',
       ownerEmail: 'exp@example.com',
@@ -421,21 +426,21 @@ test('OrderPilot Supabase Integration, Auth/RBAC, Quotas & Meta Diagnostics Suit
       language: 'ar',
       currency: 'DZD',
     });
-    activateSubscriptionManual({
+    await activateSubscriptionManual({
       businessId: expiredBiz,
       planId: 'starter',
       durationDays: 1,
       adminEmail: 'ramimc679@gmail.com',
       adminUid: 'super_admin_test',
     });
-    updateSubscriptionStatus({
+    await updateSubscriptionStatus({
       businessId: expiredBiz,
       status: 'expired',
       reason: 'Subscription cycle ended',
       adminEmail: 'ramimc679@gmail.com',
       adminUid: 'super_admin_test',
     });
-    const enforcement = enforceBusinessSubscription(expiredBiz, 'ai_reply');
+    const enforcement = await enforceBusinessSubscription(expiredBiz, 'ai_reply');
     assert.equal(enforcement.allowed, false);
     assert.equal(enforcement.httpStatus, 402);
     assert.equal(enforcement.reasonCode, 'SUBSCRIPTION_EXPIRED');

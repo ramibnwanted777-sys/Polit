@@ -4,7 +4,13 @@
  */
 
 import { getEffectiveMetaCredentials } from './metaConfigManager';
-import { getChannelCredentials, getChannelConnectionRecord } from './channelAdapters';
+import {
+  getChannelCredentials,
+  getChannelConnectionRecord,
+  type StoredChannelConnection,
+} from './channelAdapters';
+import { listServerCollection } from './firestoreRest';
+import { getBusinessMessengerInbox } from './messengerService';
 
 export type MetaDiagnosticCategory =
   | 'Configuration Missing'
@@ -34,28 +40,27 @@ export interface MetaDiagnosticsReport {
   checks: DiagnosticCheckResult[];
 }
 
-/**
- * Runs 7 discrete diagnostic checks:
- * Check A: Meta App Configuration
- * Check B: Meta App Authentication
- * Check C: Facebook Page Connection
- * Check D: Page Access Token Validation
- * Check E: Messenger Permissions
- * Check F: Webhook Verification
- * Check G: Messenger Message Sending Capability
- */
+export interface MessengerStoreSummary {
+  businessId: string;
+  accountName: string;
+  pageId: string;
+  tokenStatus: string;
+  webhookVerified: boolean;
+  aiAutoReplyEnabled: boolean;
+  conversationCount: number;
+  lastError?: string;
+  updatedAt: string;
+}
+
 export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaDiagnosticsReport> {
-  const credentials = getEffectiveMetaCredentials();
+  const credentials = await getEffectiveMetaCredentials();
   const graphVersion = credentials.graphApiVersion || 'v21.0';
   const checks: DiagnosticCheckResult[] = [];
   const now = new Date().toISOString();
 
   let appAccessToken: string | null = null;
-  let hasAppAuthPassed = false;
 
-  // ────────────────────────────────────────────────────────────────────────────
   // Check A: Meta App Configuration
-  // ────────────────────────────────────────────────────────────────────────────
   if (!credentials.appId || !credentials.appSecret) {
     const missing: string[] = [];
     if (!credentials.appId) missing.push('Meta App ID');
@@ -88,21 +93,25 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
     });
   }
 
-  // ────────────────────────────────────────────────────────────────────────────
-  // Check B: Meta App Authentication
-  // ────────────────────────────────────────────────────────────────────────────
+  // Check B: Meta App Authentication (client_secret sent in POST form body, never URL query string)
   if (checks[0].status === 'passed') {
     try {
-      const tokenUrl = new URL(`https://graph.facebook.com/${graphVersion}/oauth/access_token`);
-      tokenUrl.searchParams.set('client_id', credentials.appId);
-      tokenUrl.searchParams.set('client_secret', credentials.appSecret);
-      tokenUrl.searchParams.set('grant_type', 'client_credentials');
+      const formBody = new URLSearchParams({
+        client_id: credentials.appId,
+        client_secret: credentials.appSecret,
+        grant_type: 'client_credentials',
+      });
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
       let res: globalThis.Response;
       try {
-        res = await fetch(tokenUrl.toString(), { signal: controller.signal });
+        res = await fetch(`https://graph.facebook.com/${graphVersion}/oauth/access_token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: formBody.toString(),
+          signal: controller.signal,
+        });
       } finally {
         clearTimeout(timer);
       }
@@ -132,18 +141,25 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
         });
       } else {
         appAccessToken = body.access_token;
-        hasAppAuthPassed = true;
 
-        // Fetch basic App name
         let appName = `App #${credentials.appId}`;
         try {
-          const appInfoRes = await fetch(
-            `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(credentials.appId)}?fields=name,category`,
-            { headers: { Authorization: `Bearer ${appAccessToken}` } }
-          );
-          if (appInfoRes.ok) {
-            const appData = (await appInfoRes.json()) as { name?: string };
-            if (appData.name) appName = appData.name;
+          const appInfoController = new AbortController();
+          const appInfoTimer = setTimeout(() => appInfoController.abort(), 6000);
+          try {
+            const appInfoRes = await fetch(
+              `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(credentials.appId)}?fields=name,category`,
+              {
+                headers: { Authorization: `Bearer ${appAccessToken}` },
+                signal: appInfoController.signal,
+              }
+            );
+            if (appInfoRes.ok) {
+              const appData = (await appInfoRes.json()) as { name?: string };
+              if (appData.name) appName = appData.name;
+            }
+          } finally {
+            clearTimeout(appInfoTimer);
           }
         } catch {
           // Non-fatal
@@ -177,13 +193,14 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
     });
   }
 
-  // ────────────────────────────────────────────────────────────────────────────
   // Checks C through G: Facebook Page & Messenger Capabilities
-  // ────────────────────────────────────────────────────────────────────────────
-  const channelCreds = businessId ? getChannelCredentials(businessId, 'messenger') : undefined;
-  const channelRecord = businessId ? getChannelConnectionRecord(businessId, 'messenger') : undefined;
+  const channelCreds = businessId
+    ? await getChannelCredentials(businessId, 'messenger')
+    : undefined;
+  const channelRecord = businessId
+    ? await getChannelConnectionRecord(businessId, 'messenger')
+    : undefined;
 
-  // Check C: Facebook Page Connection
   if (!businessId) {
     checks.push({
       code: 'C',
@@ -289,9 +306,17 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
   if (checks[3]?.status === 'passed' && channelCreds?.accessToken) {
     try {
       const debugUrl = `https://graph.facebook.com/${graphVersion}/me/permissions`;
-      const permRes = await fetch(debugUrl, {
-        headers: { Authorization: `Bearer ${channelCreds.accessToken.trim()}` },
-      });
+      const permController = new AbortController();
+      const permTimer = setTimeout(() => permController.abort(), 8000);
+      let permRes: globalThis.Response;
+      try {
+        permRes = await fetch(debugUrl, {
+          headers: { Authorization: `Bearer ${channelCreds.accessToken.trim()}` },
+          signal: permController.signal,
+        });
+      } finally {
+        clearTimeout(permTimer);
+      }
       const permData = (await permRes.json().catch(() => ({}))) as {
         data?: Array<{ permission: string; status: string }>;
       };
@@ -301,7 +326,6 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
           permData.data.filter((p) => p.status === 'granted').map((p) => p.permission)
         );
         const hasMessaging = granted.has('pages_messaging');
-        const hasShowList = granted.has('pages_show_list');
 
         if (!hasMessaging) {
           checks.push({
@@ -322,7 +346,6 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
           });
         }
       } else {
-        // Fallback: Page token validated, assuming standard permissions
         checks.push({
           code: 'E',
           name: 'Messenger Permissions',
@@ -375,7 +398,7 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
       name: 'Webhook Verification',
       status: channelRecord ? 'warning' : 'passed',
       category: 'Connected',
-      message: `Webhook endpoint active at /api/webhooks/messenger with verify token configured.`,
+      message: 'Webhook endpoint active at /api/webhooks/messenger with verify token configured.',
       recommendedFix: 'Ensure Meta Webhooks product is subscribed to the Page in Meta App Dashboard.',
     });
   }
@@ -399,7 +422,6 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
     });
   }
 
-  // Calculate overall status
   const hasFailed = checks.some((c) => c.status === 'failed');
   const hasConfigMissing = checks.some((c) => c.category === 'Configuration Missing' && c.status === 'failed');
   const hasInvalidCreds = checks.some((c) => c.category === 'Invalid Credentials' && c.status === 'failed');
@@ -427,10 +449,35 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
   };
 }
 
-export async function listMessengerStoreSummaries(): Promise<unknown[]> {
-  return [];
+export async function listMessengerStoreSummaries(): Promise<MessengerStoreSummary[]> {
+  const rows = await listServerCollection<StoredChannelConnection>('channelConnections');
+  const messengerRows = rows
+    .map((r) => r.data)
+    .filter((conn) => conn && conn.channel === 'messenger');
+
+  const summaries = await Promise.all(
+    messengerRows.map(async (conn) => {
+      const inbox = await getBusinessMessengerInbox(conn.businessId).catch(() => null);
+      return {
+        businessId: conn.businessId,
+        accountName: conn.accountName || conn.pageOrPhoneId,
+        pageId: conn.pageOrPhoneId,
+        tokenStatus: conn.tokenStatus,
+        webhookVerified: Boolean(conn.webhookVerified),
+        aiAutoReplyEnabled: conn.aiAutoReplyEnabled !== false,
+        conversationCount: inbox?.conversations?.length ?? 0,
+        lastError: conn.lastError,
+        updatedAt: conn.updatedAt,
+      };
+    })
+  );
+
+  return summaries;
 }
 
-export async function runMessengerDiagnostics(businessId?: string): Promise<unknown> {
+export async function runMessengerDiagnostics(
+  input?: string | { businessId?: string }
+): Promise<MetaDiagnosticsReport> {
+  const businessId = typeof input === 'string' ? input : input?.businessId;
   return runMetaFullDiagnostics(businessId);
 }

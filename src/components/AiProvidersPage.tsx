@@ -13,6 +13,7 @@ import {
 import type { AiProviderId, AiProviderState, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
 
 interface AiProvidersPageProps {
@@ -85,9 +86,10 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
 
     setBusyProvider(keyModalProvider.providerId);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/ai/providers/key', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           providerId: keyModalProvider.providerId,
@@ -125,9 +127,10 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
   const handleRemoveKey = async (providerId: AiProviderId) => {
     setBusyProvider(providerId);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       await fetch('/api/ai/providers/key', {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ businessId: workspace.business.id, providerId }),
       });
       updateProvider(providerId, (p) => ({
@@ -149,9 +152,10 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
   const handleRefreshModels = async (provider: AiProviderState) => {
     setBusyProvider(provider.providerId);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/ai/providers/models', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           providerId: provider.providerId,
@@ -189,9 +193,10 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
   const handleTestConnection = async (provider: AiProviderState) => {
     setBusyProvider(provider.providerId);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/ai/providers/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           businessId: workspace.business.id,
           providerId: provider.providerId,

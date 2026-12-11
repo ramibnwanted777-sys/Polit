@@ -22,6 +22,7 @@ import {
   generateDailyAssistantItems,
 } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, Modal, StatusLabel } from './ui/Primitives';
 
 interface OverviewPageProps {
@@ -53,7 +54,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`)
+    void getFirebaseAuthHeaders()
+      .then((authHeaders) =>
+        fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
+          headers: authHeaders,
+        })
+      )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!cancelled && data) setPlatformStatus(data as PlatformAiStatusSummary);

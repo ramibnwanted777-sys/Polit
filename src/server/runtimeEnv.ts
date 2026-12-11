@@ -13,6 +13,10 @@ export interface WorkerEnv {
   APP_URL?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_DATABASE_ID?: string;
+  FIREBASE_API_KEY?: string;
+  VITE_FIREBASE_PROJECT_ID?: string;
+  VITE_FIREBASE_DATABASE_ID?: string;
+  VITE_FIREBASE_API_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
   API_KEY_ENCRYPTION_SECRET?: string;
@@ -25,6 +29,9 @@ export interface WorkerEnv {
   SUPER_ADMIN_EMAIL?: string;
   SUPER_ADMIN_BOOTSTRAP_SECRET?: string;
   PLATFORM_AI_DAILY_LIMIT_PER_BUSINESS?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
   PORT?: string;
 }
 
@@ -60,7 +67,11 @@ export function getEnvVar(key: string): string | undefined {
 }
 
 export function getFirebaseProjectId(): string {
-  const raw = (getEnvVar('FIREBASE_PROJECT_ID') || '').trim();
+  const raw = (
+    getEnvVar('FIREBASE_PROJECT_ID') ||
+    getEnvVar('VITE_FIREBASE_PROJECT_ID') ||
+    ''
+  ).trim();
   if (!raw || raw.includes('gen-lang-client-0647965242') || raw.includes('ai-studio-polit-')) {
     return DEFAULT_FIREBASE_PROJECT_ID;
   }
@@ -68,5 +79,8 @@ export function getFirebaseProjectId(): string {
 }
 
 export function getFirebaseDatabaseId(): string {
-  return (getEnvVar('FIREBASE_DATABASE_ID') || '').trim() || DEFAULT_FIREBASE_DATABASE_ID;
+  return (
+    (getEnvVar('FIREBASE_DATABASE_ID') || getEnvVar('VITE_FIREBASE_DATABASE_ID') || '').trim() ||
+    DEFAULT_FIREBASE_DATABASE_ID
+  );
 }

@@ -1,29 +1,37 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Request, Response, NextFunction } from 'express';
-
-const supabaseUrl = (process.env.SUPABASE_URL || '').trim();
-const supabaseServiceKey = (
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  ''
-).trim();
+import { getEnvVar } from './runtimeEnv';
 
 let adminClient: SupabaseClient | null = null;
+let cachedKey = '';
+
+function resolveSupabaseCreds(): { url: string; key: string } {
+  const url = (getEnvVar('SUPABASE_URL') || '').trim();
+  const key = (
+    getEnvVar('SUPABASE_SERVICE_ROLE_KEY') ||
+    getEnvVar('SUPABASE_ANON_KEY') ||
+    ''
+  ).trim();
+  return { url, key };
+}
 
 export function isSupabaseAdminConfigured(): boolean {
+  const { url, key } = resolveSupabaseCreds();
   return (
-    Boolean(supabaseUrl) &&
-    Boolean(supabaseServiceKey) &&
-    supabaseUrl.startsWith('https://') &&
-    !supabaseUrl.includes('your-project') &&
-    supabaseServiceKey.length > 20
+    Boolean(url) &&
+    Boolean(key) &&
+    url.startsWith('https://') &&
+    !url.includes('your-project') &&
+    key.length > 20
   );
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (!isSupabaseAdminConfigured()) return null;
-  if (!adminClient) {
-    adminClient = createClient(supabaseUrl, supabaseServiceKey, {
+  const { url, key } = resolveSupabaseCreds();
+  const nextKey = `${url}:${key.slice(0, 12)}`;
+  if (!adminClient || cachedKey !== nextKey) {
+    cachedKey = nextKey;
+    adminClient = createClient(url, key, {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
@@ -66,13 +74,11 @@ export async function verifySupabaseBearerToken(
 
   const supabase = getSupabaseAdmin();
   if (!supabase) {
-    // Development fallback if Supabase is not yet configured in .env
-    const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
-    // Allow decoded payload check or explicit fallback
     return {
       ok: false,
       status: 503,
-      error: 'Supabase server configuration is missing. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env.',
+      error:
+        'Supabase server configuration is missing. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.',
     };
   }
 
@@ -89,14 +95,13 @@ export async function verifySupabaseBearerToken(
     const authUser = data.user;
     const userEmail = (authUser.email || '').toLowerCase();
 
-    // Fetch user profile from public.profiles
-    const { data: profile, error: profErr } = await supabase
+    const { data: profile } = await supabase
       .from('profiles')
       .select('*')
       .eq('id', authUser.id)
       .single();
 
-    const superAdminEnv = (process.env.SUPER_ADMIN_EMAIL || '').toLowerCase();
+    const superAdminEnv = (getEnvVar('SUPER_ADMIN_EMAIL') || '').toLowerCase();
     const isDesignatedSuperAdmin =
       Boolean(superAdminEnv && userEmail === superAdminEnv) ||
       userEmail === 'ramimc679@gmail.com' ||
@@ -143,41 +148,6 @@ export async function verifySupabaseBearerToken(
   }
 }
 
-/**
- * Express middleware requiring authenticated Supabase user
- */
-export async function requireSupabaseUser(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.header('authorization');
-  const result = await verifySupabaseBearerToken(authHeader);
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  (req as Request & { supabaseUser?: SupabaseAuthContext }).supabaseUser = result.user;
-  return next();
-}
-
-/**
- * Express middleware requiring Super Admin privileges
- */
-export async function requireSupabaseSuperAdmin(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.header('authorization');
-  const result = await verifySupabaseBearerToken(authHeader);
-  if (!result.ok) {
-    return res.status(result.status).json({ ok: false, error: result.error });
-  }
-  if (!result.user.isSuperAdmin) {
-    return res.status(403).json({
-      ok: false,
-      error: 'Forbidden: Super Administrator privileges required.',
-    });
-  }
-  (req as Request & { supabaseUser?: SupabaseAuthContext }).supabaseUser = result.user;
-  return next();
-}
-
-/**
- * Fetch all activation requests for Super Admin review
- */
 export async function getAdminActivationRequests(): Promise<{
   ok: boolean;
   requests: Array<Record<string, unknown>>;
@@ -212,9 +182,6 @@ export async function getAdminActivationRequests(): Promise<{
   return { ok: true, requests: data || [] };
 }
 
-/**
- * Review, approve, reject, or request changes on a store activation request
- */
 export async function reviewStoreActivation(params: {
   requestId: string;
   status: 'APPROVED' | 'REJECTED' | 'CONFIGURATION_REQUIRED' | 'SUSPENDED';
@@ -237,7 +204,6 @@ export async function reviewStoreActivation(params: {
     return { ok: false, error: 'Activation request not found.' };
   }
 
-  // Update activation request
   const { error: updateErr } = await supabase
     .from('activation_requests')
     .update({
@@ -253,7 +219,6 @@ export async function reviewStoreActivation(params: {
     return { ok: false, error: updateErr.message };
   }
 
-  // If approved and plan assigned, update store subscription
   if (params.status === 'APPROVED' && params.assignPlanId) {
     const days = params.expirationDays || 30;
     const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
@@ -278,7 +243,6 @@ export async function reviewStoreActivation(params: {
     }
   }
 
-  // Log audit event
   try {
     await supabase
       .from('audit_logs')

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   buildToneInstruction,
   evaluateResourceUsageThreshold,
@@ -24,10 +22,21 @@ import type {
   ProviderStatus,
 } from '../shared/types';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
+import {
+  deleteServerDoc,
+  getServerDoc,
+  listServerCollection,
+  resetInMemoryServerStoreForTest,
+  setServerDoc,
+} from './firestoreRest';
 import { discoverFreeModels, invokeProviderChat, isGeminiConfiguredOnServer } from './providers';
+import { getEnvVar } from './runtimeEnv';
 
-const VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
-const PLATFORM_FILE = path.resolve(VAULT_DIR, 'platform-providers.json');
+const PLATFORM_PROVIDERS_COLLECTION = 'platformAiProviders';
+const PLATFORM_META_COLLECTION = 'platformConfig';
+const AI_META_DOC_ID = 'aiMeta';
+const AI_QUOTAS_COLLECTION = 'aiDailyQuotas';
+const PER_MINUTE_LIMIT = 15;
 
 interface StoredPlatformProvider {
   id: string;
@@ -54,10 +63,22 @@ interface StoredPlatformProvider {
   updatedAt: string;
 }
 
-interface BusinessQuotaCounter {
+interface DailyQuotaDoc {
+  businessId: string;
   dayKey: string;
   dailyCount: number;
-  minuteTimestamps: number[];
+  updatedAt: string;
+}
+
+interface AiMetaDoc {
+  lastHealthCheckAt?: string;
+}
+
+const minuteWindowByBusiness = new Map<string, number[]>();
+
+export function resetPlatformAiForTest(): void {
+  minuteWindowByBusiness.clear();
+  resetInMemoryServerStoreForTest();
 }
 
 function defaultProviders(): StoredPlatformProvider[] {
@@ -130,40 +151,37 @@ function defaultProviders(): StoredPlatformProvider[] {
   ];
 }
 
-let platformProviders: StoredPlatformProvider[] = loadPlatformProviders();
-const businessQuotas = new Map<string, BusinessQuotaCounter>();
-let lastGlobalHealthCheckAt: string | undefined;
-
-function loadPlatformProviders(): StoredPlatformProvider[] {
-  try {
-    if (fs.existsSync(PLATFORM_FILE)) {
-      const raw = fs.readFileSync(PLATFORM_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as StoredPlatformProvider[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Fallback to clean defaults
+async function loadPlatformProviders(): Promise<StoredPlatformProvider[]> {
+  const rows = await listServerCollection<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION);
+  if (rows.length > 0) {
+    return rows.map((r) => r.data).sort((a, b) => a.priority - b.priority);
   }
   const seeded = defaultProviders();
-  persistPlatformProviders(seeded);
+  await Promise.all(
+    seeded.map((p) => setServerDoc(PLATFORM_PROVIDERS_COLLECTION, p.id, p))
+  );
   return seeded;
 }
 
-function persistPlatformProviders(list: StoredPlatformProvider[] = platformProviders): void {
-  try {
-    fs.mkdirSync(VAULT_DIR, { recursive: true });
-    fs.writeFileSync(PLATFORM_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
-  } catch {
-    // Ignore read-only filesystem edge cases gracefully
-  }
+async function savePlatformProvider(provider: StoredPlatformProvider): Promise<void> {
+  await setServerDoc(PLATFORM_PROVIDERS_COLLECTION, provider.id, provider);
 }
 
-function hasValidCredentials(p: StoredPlatformProvider): boolean {
+async function getLastGlobalHealthCheckAt(): Promise<string | undefined> {
+  const meta = await getServerDoc<AiMetaDoc>(PLATFORM_META_COLLECTION, AI_META_DOC_ID);
+  return meta?.lastHealthCheckAt;
+}
+
+async function setLastGlobalHealthCheckAt(timestampIso: string): Promise<void> {
+  await setServerDoc<AiMetaDoc>(PLATFORM_META_COLLECTION, AI_META_DOC_ID, {
+    lastHealthCheckAt: timestampIso,
+  });
+}
+
+async function hasValidCredentials(p: StoredPlatformProvider): Promise<boolean> {
   if (p.encryptedKey) {
     try {
-      return decryptSecret(p.encryptedKey).trim().length >= 8;
+      return (await decryptSecret(p.encryptedKey)).trim().length >= 8;
     } catch {
       return false;
     }
@@ -177,10 +195,10 @@ function hasValidCredentials(p: StoredPlatformProvider): boolean {
   return false;
 }
 
-function getDecryptedPlatformKey(p: StoredPlatformProvider): string | undefined {
+async function getDecryptedPlatformKey(p: StoredPlatformProvider): Promise<string | undefined> {
   if (p.encryptedKey) {
     try {
-      return decryptSecret(p.encryptedKey);
+      return await decryptSecret(p.encryptedKey);
     } catch {
       return undefined;
     }
@@ -188,7 +206,7 @@ function getDecryptedPlatformKey(p: StoredPlatformProvider): string | undefined 
   return undefined;
 }
 
-function toCandidate(p: StoredPlatformProvider): PlatformProviderCandidate {
+async function toCandidate(p: StoredPlatformProvider): Promise<PlatformProviderCandidate> {
   return {
     id: p.id,
     providerId: p.providerId,
@@ -196,15 +214,15 @@ function toCandidate(p: StoredPlatformProvider): PlatformProviderCandidate {
     paused: p.paused,
     priority: p.priority,
     selectedModel: p.selectedModel,
-    hasCredentials: hasValidCredentials(p),
+    hasCredentials: await hasValidCredentials(p),
     status: p.paused ? 'paused' : p.status,
     cooldownUntil: p.cooldownUntil,
     endpointUrl: p.endpointUrl,
   };
 }
 
-function toAdminView(p: StoredPlatformProvider): AdminPlatformProvider {
-  const hasCreds = hasValidCredentials(p);
+async function toAdminView(p: StoredPlatformProvider): Promise<AdminPlatformProvider> {
+  const hasCreds = await hasValidCredentials(p);
   return {
     id: p.id,
     providerId: p.providerId,
@@ -215,7 +233,9 @@ function toAdminView(p: StoredPlatformProvider): AdminPlatformProvider {
     selectedModel: p.selectedModel,
     availableModels: p.availableModels,
     hasCredentials: hasCreds,
-    maskedKey: p.encryptedKey?.masked || (p.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'ENV:GEMINI_API_KEY' : undefined),
+    maskedKey:
+      p.encryptedKey?.masked ||
+      (p.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'ENV:GEMINI_API_KEY' : undefined),
     managedViaEnv: Boolean(p.managedViaEnv),
     endpointUrl: p.endpointUrl,
     status: p.paused
@@ -239,94 +259,111 @@ function toAdminView(p: StoredPlatformProvider): AdminPlatformProvider {
 }
 
 function getDailyLimit(): number {
-  const val = Number(process.env.PLATFORM_AI_DAILY_LIMIT_PER_BUSINESS);
+  const val = Number(getEnvVar('PLATFORM_AI_DAILY_LIMIT_PER_BUSINESS'));
   return Number.isFinite(val) && val > 0 ? val : 100;
 }
 
-const PER_MINUTE_LIMIT = 15;
-
-function getOrCreateQuotaCounter(businessId: string): BusinessQuotaCounter {
-  const today = new Date().toISOString().slice(0, 10);
-  const now = Date.now();
-  let entry = businessQuotas.get(businessId);
-  if (!entry || entry.dayKey !== today) {
-    entry = { dayKey: today, dailyCount: 0, minuteTimestamps: [] };
-    businessQuotas.set(businessId, entry);
-  }
-  entry.minuteTimestamps = entry.minuteTimestamps.filter((ts) => now - ts < 60_000);
-  return entry;
+function quotaDocId(businessId: string, dayKey: string): string {
+  return `${businessId.trim()}:${dayKey}`;
 }
 
-export function checkBusinessQuota(businessId: string): {
+function getActiveMinuteTimestamps(businessId: string): number[] {
+  const now = Date.now();
+  const list = (minuteWindowByBusiness.get(businessId) || []).filter((ts) => now - ts < 60_000);
+  minuteWindowByBusiness.set(businessId, list);
+  return list;
+}
+
+export async function checkBusinessQuota(businessId: string): Promise<{
   allowed: boolean;
   reason?: string;
   dailyUsed: number;
   dailyLimit: number;
   minuteUsed: number;
   minuteLimit: number;
-} {
-  const counter = getOrCreateQuotaCounter(businessId);
+}> {
+  const today = new Date().toISOString().slice(0, 10);
+  const existing = await getServerDoc<DailyQuotaDoc>(
+    AI_QUOTAS_COLLECTION,
+    quotaDocId(businessId, today)
+  );
+  const dailyUsed = existing?.dayKey === today ? existing.dailyCount : 0;
   const dailyLimit = getDailyLimit();
-  if (counter.dailyCount >= dailyLimit) {
+  const minuteTimestamps = getActiveMinuteTimestamps(businessId);
+
+  if (dailyUsed >= dailyLimit) {
     return {
       allowed: false,
       reason: 'Daily platform AI allowance reached for this store. Manual replies remain active.',
-      dailyUsed: counter.dailyCount,
+      dailyUsed,
       dailyLimit,
-      minuteUsed: counter.minuteTimestamps.length,
+      minuteUsed: minuteTimestamps.length,
       minuteLimit: PER_MINUTE_LIMIT,
     };
   }
-  if (counter.minuteTimestamps.length >= PER_MINUTE_LIMIT) {
+  if (minuteTimestamps.length >= PER_MINUTE_LIMIT) {
     return {
       allowed: false,
       reason: 'Store per-minute AI rate limit reached briefly. Please try again in a moment.',
-      dailyUsed: counter.dailyCount,
+      dailyUsed,
       dailyLimit,
-      minuteUsed: counter.minuteTimestamps.length,
+      minuteUsed: minuteTimestamps.length,
       minuteLimit: PER_MINUTE_LIMIT,
     };
   }
   return {
     allowed: true,
-    dailyUsed: counter.dailyCount,
+    dailyUsed,
     dailyLimit,
-    minuteUsed: counter.minuteTimestamps.length,
+    minuteUsed: minuteTimestamps.length,
     minuteLimit: PER_MINUTE_LIMIT,
   };
 }
 
-function recordBusinessUsage(businessId: string, tokensUsed = 0): void {
-  const counter = getOrCreateQuotaCounter(businessId);
-  counter.dailyCount += 1;
-  counter.minuteTimestamps.push(Date.now());
+async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
+  const docId = quotaDocId(businessId, today);
+  const existing = await getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId);
+  const nextCount = (existing?.dayKey === today ? existing.dailyCount : 0) + 1;
+
+  await setServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId, {
+    businessId,
+    dayKey: today,
+    dailyCount: nextCount,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const minuteList = getActiveMinuteTimestamps(businessId);
+  minuteList.push(Date.now());
+  minuteWindowByBusiness.set(businessId, minuteList);
 
   const supabase = getSupabaseAdmin();
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(businessId);
   if (supabase && isUuid) {
-    const today = new Date().toISOString().slice(0, 10);
-    void (async () => {
-      try {
-        await supabase.from('ai_usage').upsert(
-          {
-            store_id: businessId,
-            date: today,
-            replies_count: counter.dailyCount,
-            tokens_used: tokensUsed,
-            last_used_at: new Date().toISOString(),
-          },
-          { onConflict: 'store_id,date' }
-        );
-      } catch {
-        // Non-fatal usage logging
-      }
-    })();
+    try {
+      await supabase.from('ai_usage').upsert(
+        {
+          store_id: businessId,
+          date: today,
+          replies_count: nextCount,
+          tokens_used: tokensUsed,
+          last_used_at: new Date().toISOString(),
+        },
+        { onConflict: 'store_id,date' }
+      );
+    } catch {
+      // Non-fatal usage logging
+    }
   }
 }
 
-export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSummary {
-  const quota = checkBusinessQuota(businessId);
-  const candidates = platformProviders.map(toCandidate);
+export async function getStorePlatformAiStatus(businessId: string): Promise<PlatformAiStatusSummary> {
+  const [quota, providers, lastHealthCheckAt] = await Promise.all([
+    checkBusinessQuota(businessId),
+    loadPlatformProviders(),
+    getLastGlobalHealthCheckAt(),
+  ]);
+  const candidates = await Promise.all(providers.map(toCandidate));
   const route = selectPlatformProviderRoute(candidates);
   const threshold = evaluateResourceUsageThreshold(quota.dailyUsed, quota.dailyLimit);
 
@@ -341,7 +378,7 @@ export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSu
     interruptionReason =
       'Platform AI provider credentials are not configured by the platform administrator yet.';
   } else if (route.reasonCode === 'FREE_QUOTA_EXHAUSTED') {
-    const anyError = platformProviders.some((p) => p.enabled && !p.paused && p.status === 'error');
+    const anyError = providers.some((p) => p.enabled && !p.paused && p.status === 'error');
     serviceStatus = anyError ? 'interrupted' : 'quota_exhausted';
     interruptionReason = anyError
       ? 'Platform AI service is temporarily interrupted. Automatic replies are paused; manual replies remain available.'
@@ -358,7 +395,7 @@ export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSu
     businessPerMinuteUsed: quota.minuteUsed,
     businessPerMinuteLimit: quota.minuteLimit,
     activeProvidersCount: route.eligible.length,
-    lastHealthCheckAt: lastGlobalHealthCheckAt,
+    lastHealthCheckAt,
     quotaPercent: threshold.percent,
     quotaAlertLevel: threshold.level,
   };
@@ -366,27 +403,39 @@ export function getStorePlatformAiStatus(businessId: string): PlatformAiStatusSu
 
 // ── Admin Control Center API Helpers ────────────────────────────────────────
 
-export function listAdminPlatformProviders(): {
+export async function listAdminPlatformProviders(): Promise<{
   providers: AdminPlatformProvider[];
   businessUsageSummary: { businessId: string; dailyUsed: number; dailyLimit: number }[];
   lastHealthCheckAt?: string;
-} {
+}> {
+  const today = new Date().toISOString().slice(0, 10);
   const dailyLimit = getDailyLimit();
-  const businessUsageSummary = Array.from(businessQuotas.entries()).map(([businessId, c]) => ({
-    businessId,
-    dailyUsed: c.dailyCount,
-    dailyLimit,
-  }));
+  const [providers, quotaRows, lastHealthCheckAt] = await Promise.all([
+    loadPlatformProviders(),
+    listServerCollection<DailyQuotaDoc>(AI_QUOTAS_COLLECTION),
+    getLastGlobalHealthCheckAt(),
+  ]);
+
+  const businessUsageSummary = quotaRows
+    .map((r) => r.data)
+    .filter((q) => q.dayKey === today && q.businessId)
+    .map((q) => ({
+      businessId: q.businessId,
+      dailyUsed: q.dailyCount,
+      dailyLimit,
+    }));
+
+  const sorted = [...providers].sort((a, b) => a.priority - b.priority);
+  const views = await Promise.all(sorted.map(toAdminView));
+
   return {
-    providers: [...platformProviders]
-      .sort((a, b) => a.priority - b.priority)
-      .map(toAdminView),
+    providers: views,
     businessUsageSummary,
-    lastHealthCheckAt: lastGlobalHealthCheckAt,
+    lastHealthCheckAt,
   };
 }
 
-export function upsertAdminPlatformProvider(input: {
+export async function upsertAdminPlatformProvider(input: {
   id?: string;
   providerId: AiProviderId;
   name: string;
@@ -396,7 +445,7 @@ export function upsertAdminPlatformProvider(input: {
   endpointUrl?: string;
   enabled?: boolean;
   paused?: boolean;
-}): { ok: boolean; provider?: AdminPlatformProvider; error?: string } {
+}): Promise<{ ok: boolean; provider?: AdminPlatformProvider; error?: string }> {
   const chosenModel =
     input.selectedModel?.trim() ||
     (input.providerId === 'openrouter'
@@ -414,8 +463,9 @@ export function upsertAdminPlatformProvider(input: {
     };
   }
 
+  const providers = await loadPlatformProviders();
   const now = new Date().toISOString();
-  const existing = input.id ? platformProviders.find((p) => p.id === input.id) : undefined;
+  const existing = input.id ? providers.find((p) => p.id === input.id) : undefined;
 
   if (existing) {
     existing.name = input.name.trim() || existing.name;
@@ -431,21 +481,21 @@ export function upsertAdminPlatformProvider(input: {
     if (typeof input.paused === 'boolean') existing.paused = input.paused;
     if (input.endpointUrl !== undefined) existing.endpointUrl = input.endpointUrl.trim();
     if (input.apiKey && input.apiKey.trim().length >= 8) {
-      existing.encryptedKey = encryptSecret(input.apiKey.trim());
+      existing.encryptedKey = await encryptSecret(input.apiKey.trim());
       existing.managedViaEnv = false;
       existing.status = 'connected';
       existing.lastError = undefined;
       existing.cooldownUntil = undefined;
     }
     existing.updatedAt = now;
-    persistPlatformProviders();
-    return { ok: true, provider: toAdminView(existing) };
+    await savePlatformProvider(existing);
+    return { ok: true, provider: await toAdminView(existing) };
   }
 
   const nextPriority =
     typeof input.priority === 'number' && input.priority >= 1
       ? input.priority
-      : platformProviders.length + 1;
+      : providers.length + 1;
 
   const created: StoredPlatformProvider = {
     id: `plat_${input.providerId}_${Date.now().toString(36)}`,
@@ -458,7 +508,7 @@ export function upsertAdminPlatformProvider(input: {
     availableModels: [{ id: chosenModel, name: chosenModel, isFree: true }],
     encryptedKey:
       input.apiKey && input.apiKey.trim().length >= 8
-        ? encryptSecret(input.apiKey.trim())
+        ? await encryptSecret(input.apiKey.trim())
         : undefined,
     managedViaEnv: input.providerId === 'gemini' && !(input.apiKey && input.apiKey.trim()),
     endpointUrl: input.endpointUrl?.trim(),
@@ -474,51 +524,57 @@ export function upsertAdminPlatformProvider(input: {
     updatedAt: now,
   };
 
-  platformProviders.push(created);
-  persistPlatformProviders();
-  return { ok: true, provider: toAdminView(created) };
+  await savePlatformProvider(created);
+  return { ok: true, provider: await toAdminView(created) };
 }
 
-export function deleteAdminPlatformProvider(id: string): boolean {
-  const before = platformProviders.length;
-  platformProviders = platformProviders.filter((p) => p.id !== id);
-  if (platformProviders.length !== before) {
-    persistPlatformProviders();
-    return true;
-  }
-  return false;
-}
-
-export function clearAdminProviderCredentials(id: string): boolean {
-  const target = platformProviders.find((p) => p.id === id);
-  if (!target) return false;
-  target.encryptedKey = undefined;
-  target.managedViaEnv = target.providerId === 'gemini';
-  target.status = target.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'connected' : 'not_configured';
-  target.updatedAt = new Date().toISOString();
-  persistPlatformProviders();
+export async function deleteAdminPlatformProvider(id: string): Promise<boolean> {
+  const existing = await getServerDoc<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION, id);
+  if (!existing) return false;
+  await deleteServerDoc(PLATFORM_PROVIDERS_COLLECTION, id);
   return true;
 }
 
-export function toggleAdminProviderPause(id: string, paused: boolean): AdminPlatformProvider | null {
-  const target = platformProviders.find((p) => p.id === id);
+export async function clearAdminProviderCredentials(id: string): Promise<boolean> {
+  const target = await getServerDoc<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION, id);
+  if (!target) return false;
+  target.encryptedKey = undefined;
+  target.managedViaEnv = target.providerId === 'gemini';
+  target.status =
+    target.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'connected' : 'not_configured';
+  target.updatedAt = new Date().toISOString();
+  await savePlatformProvider(target);
+  return true;
+}
+
+export async function toggleAdminProviderPause(
+  id: string,
+  paused: boolean
+): Promise<AdminPlatformProvider | null> {
+  const target = await getServerDoc<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION, id);
   if (!target) return null;
   target.paused = paused;
   target.updatedAt = new Date().toISOString();
-  persistPlatformProviders();
+  await savePlatformProvider(target);
   return toAdminView(target);
 }
 
-export function updateAdminProviderPriorities(orderedIds: string[]): AdminPlatformProvider[] {
+export async function updateAdminProviderPriorities(
+  orderedIds: string[]
+): Promise<AdminPlatformProvider[]> {
+  const providers = await loadPlatformProviders();
   const rank = new Map<string, number>();
   orderedIds.forEach((id, idx) => rank.set(id, idx + 1));
   let fallback = orderedIds.length + 1;
-  for (const p of platformProviders) {
-    p.priority = rank.get(p.id) ?? fallback++;
-    p.updatedAt = new Date().toISOString();
-  }
-  persistPlatformProviders();
-  return listAdminPlatformProviders().providers;
+  const now = new Date().toISOString();
+  await Promise.all(
+    providers.map((p) => {
+      p.priority = rank.get(p.id) ?? fallback++;
+      p.updatedAt = now;
+      return savePlatformProvider(p);
+    })
+  );
+  return (await listAdminPlatformProviders()).providers;
 }
 
 export async function discoverAdminProviderModels(id: string): Promise<{
@@ -526,10 +582,11 @@ export async function discoverAdminProviderModels(id: string): Promise<{
   provider?: AdminPlatformProvider;
   errorMessage?: string;
 }> {
-  const target = platformProviders.find((p) => p.id === id);
+  const providers = await loadPlatformProviders();
+  const target = providers.find((p) => p.id === id);
   if (!target) return { ok: false, errorMessage: 'Provider not found.' };
 
-  const key = getDecryptedPlatformKey(target);
+  const key = await getDecryptedPlatformKey(target);
   const disc = await discoverFreeModels('platform', target.providerId, target.endpointUrl, key);
 
   target.remainingQuota = disc.remainingQuota;
@@ -547,10 +604,10 @@ export async function discoverAdminProviderModels(id: string): Promise<{
     target.lastError = disc.errorMessage;
   }
 
-  persistPlatformProviders();
+  await savePlatformProvider(target);
   return {
     ok: disc.ok,
-    provider: toAdminView(target),
+    provider: await toAdminView(target),
     errorMessage: disc.errorMessage,
   };
 }
@@ -560,12 +617,13 @@ export async function testAdminProviderHealth(id: string): Promise<{
   provider?: AdminPlatformProvider;
   errorMessage?: string;
 }> {
-  const target = platformProviders.find((p) => p.id === id);
+  const providers = await loadPlatformProviders();
+  const target = providers.find((p) => p.id === id);
   if (!target) return { ok: false, errorMessage: 'Provider not found.' };
 
   const now = new Date().toISOString();
-  lastGlobalHealthCheckAt = now;
-  const key = getDecryptedPlatformKey(target);
+  await setLastGlobalHealthCheckAt(now);
+  const key = await getDecryptedPlatformKey(target);
 
   target.totalRequests += 1;
   target.lastHealthCheckAt = now;
@@ -599,10 +657,10 @@ export async function testAdminProviderHealth(id: string): Promise<{
     }
   }
 
-  persistPlatformProviders();
+  await savePlatformProvider(target);
   return {
     ok: res.ok,
-    provider: toAdminView(target),
+    provider: await toAdminView(target),
     errorMessage: res.errorMessage,
   };
 }
@@ -685,17 +743,19 @@ export async function runPlatformAiChat(params: {
   error?: string;
   reasonCode?: string;
 }> {
-  const quota = checkBusinessQuota(params.businessId);
+  const quota = await checkBusinessQuota(params.businessId);
   if (!quota.allowed) {
     return {
       ok: false,
       error: quota.reason,
       reasonCode: 'BUSINESS_QUOTA_EXCEEDED',
-      serviceStatus: getStorePlatformAiStatus(params.businessId),
+      serviceStatus: await getStorePlatformAiStatus(params.businessId),
     };
   }
 
-  const route = selectPlatformProviderRoute(platformProviders.map(toCandidate));
+  const providers = await loadPlatformProviders();
+  const candidates = await Promise.all(providers.map(toCandidate));
+  const route = selectPlatformProviderRoute(candidates);
   if (route.eligible.length === 0) {
     return {
       ok: false,
@@ -704,21 +764,21 @@ export async function runPlatformAiChat(params: {
         route.reasonCode === 'NO_CONFIGURED_PROVIDERS'
           ? 'No platform free AI provider is configured yet.'
           : 'Platform AI service is temporarily paused due to exhausted free limits.',
-      serviceStatus: getStorePlatformAiStatus(params.businessId),
+      serviceStatus: await getStorePlatformAiStatus(params.businessId),
     };
   }
 
   const sanitized = sanitizeCustomerMessage(params.userPrompt);
   const nowIso = new Date().toISOString();
-  lastGlobalHealthCheckAt = nowIso;
+  await setLastGlobalHealthCheckAt(nowIso);
 
   for (const candidate of route.eligible) {
-    const stored = platformProviders.find((p) => p.id === candidate.id);
+    const stored = providers.find((p) => p.id === candidate.id);
     if (!stored) continue;
 
     stored.totalRequests += 1;
     stored.lastHealthCheckAt = nowIso;
-    const key = getDecryptedPlatformKey(stored);
+    const key = await getDecryptedPlatformKey(stored);
 
     const result = await invokeProviderChat({
       businessId: params.businessId,
@@ -740,15 +800,15 @@ export async function runPlatformAiChat(params: {
       stored.lastSuccessAt = nowIso;
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
-      persistPlatformProviders();
-      recordBusinessUsage(params.businessId, result.totalTokens || 0);
+      await savePlatformProvider(stored);
+      await recordBusinessUsage(params.businessId, result.totalTokens || 0);
 
       return {
         ok: true,
         text: result.text,
         model: result.model,
         totalTokens: result.totalTokens,
-        serviceStatus: getStorePlatformAiStatus(params.businessId),
+        serviceStatus: await getStorePlatformAiStatus(params.businessId),
       };
     }
 
@@ -757,19 +817,17 @@ export async function runPlatformAiChat(params: {
     if (result.errorClass === 'RATE_LIMIT_OR_QUOTA') {
       stored.status = 'rate_limited';
       stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
-    } else if (result.errorClass === 'AUTH_ERROR' || result.errorClass === 'PERMISSION_ERROR') {
-      stored.status = 'error';
     } else {
       stored.status = 'error';
     }
-    persistPlatformProviders();
+    await savePlatformProvider(stored);
   }
 
   return {
     ok: false,
     reasonCode: 'FREE_QUOTA_EXHAUSTED',
     error: 'All configured free platform providers are unavailable right now. Automatic replies paused safely.',
-    serviceStatus: getStorePlatformAiStatus(params.businessId),
+    serviceStatus: await getStorePlatformAiStatus(params.businessId),
   };
 }
 
@@ -794,10 +852,13 @@ export async function runPlatformActivationFlow(params: {
   const steps: ActivationStepLog[] = [];
   const testTranscripts: ActivationTestTranscript[] = [];
 
+  const providers = await loadPlatformProviders();
+
   // 1. Check whether a platform AI provider is configured
-  const configuredProviders = platformProviders.filter(
-    (p) => p.enabled && !p.paused && hasValidCredentials(p)
+  const credChecks = await Promise.all(
+    providers.map(async (p) => p.enabled && !p.paused && (await hasValidCredentials(p)))
   );
+  const configuredProviders = providers.filter((_, i) => credChecks[i]);
   if (configuredProviders.length === 0) {
     steps.push({
       id: 'provider_configured',
@@ -812,7 +873,7 @@ export async function runPlatformActivationFlow(params: {
       steps,
       testTranscripts,
       generatedInstructionPreview: '',
-      serviceStatus: getStorePlatformAiStatus(businessId),
+      serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[0].detail,
     };
   }
@@ -826,7 +887,8 @@ export async function runPlatformActivationFlow(params: {
   });
 
   // 2. Check whether a compatible free model is available
-  const route = selectPlatformProviderRoute(platformProviders.map(toCandidate));
+  const candidates = await Promise.all(providers.map(toCandidate));
+  const route = selectPlatformProviderRoute(candidates);
   if (route.eligible.length === 0) {
     steps.push({
       id: 'free_model_available',
@@ -841,7 +903,7 @@ export async function runPlatformActivationFlow(params: {
       steps,
       testTranscripts,
       generatedInstructionPreview: '',
-      serviceStatus: getStorePlatformAiStatus(businessId),
+      serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[1].detail,
     };
   }
@@ -865,7 +927,7 @@ export async function runPlatformActivationFlow(params: {
   });
 
   // 4. Test the AI connection genuinely (never simulated)
-  const quota = checkBusinessQuota(businessId);
+  const quota = await checkBusinessQuota(businessId);
   if (!quota.allowed) {
     steps.push({
       id: 'live_connection_test',
@@ -877,7 +939,7 @@ export async function runPlatformActivationFlow(params: {
       steps,
       testTranscripts,
       generatedInstructionPreview: '',
-      serviceStatus: getStorePlatformAiStatus(businessId),
+      serviceStatus: await getStorePlatformAiStatus(businessId),
       error: quota.reason,
     };
   }
@@ -885,14 +947,14 @@ export async function runPlatformActivationFlow(params: {
   let verifiedCandidate: StoredPlatformProvider | null = null;
   let lastTestError = 'Connection test failed.';
   const nowIso = new Date().toISOString();
-  lastGlobalHealthCheckAt = nowIso;
+  await setLastGlobalHealthCheckAt(nowIso);
 
   for (const cand of route.eligible) {
-    const stored = platformProviders.find((p) => p.id === cand.id);
+    const stored = providers.find((p) => p.id === cand.id);
     if (!stored) continue;
     stored.totalRequests += 1;
     stored.lastHealthCheckAt = nowIso;
-    const key = getDecryptedPlatformKey(stored);
+    const key = await getDecryptedPlatformKey(stored);
 
     const ping = await invokeProviderChat({
       businessId,
@@ -914,7 +976,7 @@ export async function runPlatformActivationFlow(params: {
       stored.lastSuccessAt = nowIso;
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
-      persistPlatformProviders();
+      await savePlatformProvider(stored);
       verifiedCandidate = stored;
       break;
     } else {
@@ -925,7 +987,7 @@ export async function runPlatformActivationFlow(params: {
         stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
       }
       lastTestError = ping.errorMessage || 'Upstream provider error';
-      persistPlatformProviders();
+      await savePlatformProvider(stored);
     }
   }
 
@@ -950,7 +1012,7 @@ export async function runPlatformActivationFlow(params: {
       steps,
       testTranscripts,
       generatedInstructionPreview: '',
-      serviceStatus: getStorePlatformAiStatus(businessId),
+      serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[steps.length - 1].detail,
     };
   }
@@ -1058,7 +1120,7 @@ export async function runPlatformActivationFlow(params: {
     steps,
     testTranscripts,
     generatedInstructionPreview: systemInstruction.slice(0, 320),
-    serviceStatus: getStorePlatformAiStatus(businessId),
+    serviceStatus: await getStorePlatformAiStatus(businessId),
     error: allTestsPassed ? undefined : 'Live test conversations did not pass completely.',
   };
 }

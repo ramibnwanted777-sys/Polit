@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -33,13 +32,15 @@ import {
 } from './src/server/providers';
 import {
   getBackendFirebaseDiagnostics,
-  requireAuthenticatedUser,
-  requirePlatformAdmin,
-  requireSuperAdmin,
   verifyAdminBearerToken,
   type AuthenticatedUserContext,
   type VerifiedAdminContext,
 } from './src/server/adminAuth';
+import {
+  requireAuthenticatedUser,
+  requirePlatformAdmin,
+  requireSuperAdmin,
+} from './src/server/expressAuth';
 import {
   activateSubscriptionManual,
   bootstrapSuperAdmin,
@@ -63,7 +64,6 @@ import {
   revokeAdminRole,
   setBusinessSuspension,
   setUserAccountStatus,
-  updateSubscriptionRecord,
   updateSubscriptionStatus,
   upsertPlan,
   verifyStoreOwnership,
@@ -357,8 +357,8 @@ function buildSimulatedDemoReply(params: {
 }
 
 // ── Health & Provider Status ────────────────────────────────────────────────
-app.get('/api/health', (_req, res) => {
-  const status = getStorePlatformAiStatus('health');
+app.get('/api/health', async (_req, res) => {
+  const status = await getStorePlatformAiStatus('health');
   res.json({
     ok: true,
     platformAiAvailable: status.aiAvailable,
@@ -378,14 +378,17 @@ app.get('/api/diagnostics/firebase', (req, res) => {
 
 // ── Zero-Config Platform AI Service Status & One-Click Activation ───────────
 // Never returns API keys, credentials, endpoints, tokens, or admin provider lists.
-app.get('/api/ai/service-status/:businessId', (req, res) => {
+app.get('/api/ai/service-status/:businessId', async (req, res) => {
   const { businessId } = req.params;
   if (!businessId || businessId.length > 128) {
     return res.status(400).json({ error: 'Valid businessId is required.' });
   }
-  const summary = getStorePlatformAiStatus(businessId);
-  const hasCustomStoreKeys =
-    hasBusinessProviderKey(businessId, 'openrouter') || hasBusinessProviderKey(businessId, 'groq');
+  const summary = await getStorePlatformAiStatus(businessId);
+  const [orKey, groqKey] = await Promise.all([
+    hasBusinessProviderKey(businessId, 'openrouter'),
+    hasBusinessProviderKey(businessId, 'groq'),
+  ]);
+  const hasCustomStoreKeys = orKey.hasKey || groqKey.hasKey;
   return res.json({
     ...summary,
     hasCustomStoreKeys,
@@ -419,7 +422,7 @@ app.post('/api/ai/activate', async (req, res) => {
 });
 
 // ── Optional Advanced Store-Owner Custom AI Provider Vault ──────────────────
-app.post('/api/ai/providers/key', (req, res) => {
+app.post('/api/ai/providers/key', async (req, res) => {
   const { businessId, providerId, apiKey } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
@@ -431,11 +434,11 @@ app.post('/api/ai/providers/key', (req, res) => {
   if (providerId === 'gemini') {
     return res.status(400).json({ error: 'Gemini Free Tier uses server-managed environment credentials.' });
   }
-  const { masked } = saveBusinessProviderKey(businessId, providerId, apiKey);
+  const { masked } = await saveBusinessProviderKey(businessId, providerId, apiKey);
   return res.json({ ok: true, hasApiKey: true, maskedKey: masked });
 });
 
-app.delete('/api/ai/providers/key', (req, res) => {
+app.delete('/api/ai/providers/key', async (req, res) => {
   const { businessId, providerId } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
@@ -443,7 +446,7 @@ app.delete('/api/ai/providers/key', (req, res) => {
   if (!businessId || !providerId) {
     return res.status(400).json({ error: 'businessId and providerId are required.' });
   }
-  removeBusinessProviderKey(businessId, providerId);
+  await removeBusinessProviderKey(businessId, providerId);
   return res.json({ ok: true, hasApiKey: false });
 });
 
@@ -481,12 +484,16 @@ app.post('/api/ai/providers/test', async (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.get('/api/ai/providers/status/:businessId', (req, res) => {
+app.get('/api/ai/providers/status/:businessId', async (req, res) => {
   const { businessId } = req.params;
+  const [openrouter, groq] = await Promise.all([
+    hasBusinessProviderKey(businessId, 'openrouter'),
+    hasBusinessProviderKey(businessId, 'groq'),
+  ]);
   return res.json({
     gemini: { hasKey: isGeminiConfiguredOnServer(), managedByServer: true },
-    openrouter: hasBusinessProviderKey(businessId, 'openrouter'),
-    groq: hasBusinessProviderKey(businessId, 'groq'),
+    openrouter,
+    groq,
   });
 });
 
@@ -510,7 +517,7 @@ app.post('/api/admin/bootstrap', async (req, res) => {
     return res.status(result.status).json({ ok: false, error: result.error });
   }
 
-  const bootstrapRes = bootstrapSuperAdmin({
+  const bootstrapRes = await bootstrapSuperAdmin({
     email: result.admin.email,
     uid: result.admin.uid,
     bootstrapSecret,
@@ -519,11 +526,11 @@ app.post('/api/admin/bootstrap', async (req, res) => {
   return res.status(bootstrapRes.ok ? 200 : 403).json(bootstrapRes);
 });
 
-app.get('/api/admin/ai/providers', requirePlatformAdmin, (_req, res) => {
-  return res.json({ ok: true, ...listAdminPlatformProviders() });
+app.get('/api/admin/ai/providers', requirePlatformAdmin, async (_req, res) => {
+  return res.json({ ok: true, ...(await listAdminPlatformProviders()) });
 });
 
-app.post('/api/admin/ai/providers', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
   const body = req.body as {
     id?: string;
     providerId?: AiProviderId;
@@ -538,7 +545,7 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, (req, res) => {
   if (!body.providerId) {
     return res.status(400).json({ ok: false, error: 'providerId is required.' });
   }
-  const result = upsertAdminPlatformProvider({
+  const result = await upsertAdminPlatformProvider({
     id: body.id,
     providerId: body.providerId,
     name: body.name || `Platform ${body.providerId} Free`,
@@ -552,13 +559,13 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.delete('/api/admin/ai/providers/:id', requirePlatformAdmin, (req, res) => {
-  const deleted = deleteAdminPlatformProvider(req.params.id);
+app.delete('/api/admin/ai/providers/:id', requirePlatformAdmin, async (req, res) => {
+  const deleted = await deleteAdminPlatformProvider(req.params.id);
   return res.status(deleted ? 200 : 404).json({ ok: deleted });
 });
 
-app.delete('/api/admin/ai/providers/:id/key', requirePlatformAdmin, (req, res) => {
-  const cleared = clearAdminProviderCredentials(req.params.id);
+app.delete('/api/admin/ai/providers/:id/key', requirePlatformAdmin, async (req, res) => {
+  const cleared = await clearAdminProviderCredentials(req.params.id);
   return res.status(cleared ? 200 : 404).json({ ok: cleared });
 });
 
@@ -572,37 +579,37 @@ app.post('/api/admin/ai/providers/:id/test', requirePlatformAdmin, async (req, r
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.post('/api/admin/ai/providers/:id/pause', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/ai/providers/:id/pause', requirePlatformAdmin, async (req, res) => {
   const paused = Boolean((req.body as { paused?: boolean })?.paused);
-  const updated = toggleAdminProviderPause(req.params.id, paused);
+  const updated = await toggleAdminProviderPause(req.params.id, paused);
   if (!updated) {
     return res.status(404).json({ ok: false, error: 'Provider not found.' });
   }
   return res.json({ ok: true, provider: updated });
 });
 
-app.post('/api/admin/ai/providers/priority', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/ai/providers/priority', requirePlatformAdmin, async (req, res) => {
   const orderedIds = (req.body as { orderedIds?: string[] })?.orderedIds;
   if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
     return res.status(400).json({ ok: false, error: 'orderedIds array is required.' });
   }
-  const providers = updateAdminProviderPriorities(orderedIds);
+  const providers = await updateAdminProviderPriorities(orderedIds);
   return res.json({ ok: true, providers });
 });
 
 // ── Super Admin Dashboard Stats ─────────────────────────────────────────────
-app.get('/api/admin/stats', requirePlatformAdmin, (_req, res) => {
-  const stats = getAdminDashboardStats();
+app.get('/api/admin/stats', requirePlatformAdmin, async (_req, res) => {
+  const stats = await getAdminDashboardStats();
   return res.json({ ok: true, stats });
 });
 
 // ── Super Admin User & Account Management ───────────────────────────────────
-app.get('/api/admin/users', requirePlatformAdmin, (_req, res) => {
-  const users = getAllUsersSummary();
+app.get('/api/admin/users', requirePlatformAdmin, async (_req, res) => {
+  const users = await getAllUsersSummary();
   return res.json({ ok: true, users });
 });
 
-app.post('/api/admin/users/status', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/users/status', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { uid, status, reason } = req.body as {
     uid?: string;
@@ -612,7 +619,7 @@ app.post('/api/admin/users/status', requireSuperAdmin, (req, res) => {
   if (!uid || !status) {
     return res.status(400).json({ ok: false, error: 'uid and status are required.' });
   }
-  const result = setUserAccountStatus({
+  const result = await setUserAccountStatus({
     uid,
     status,
     reason,
@@ -622,7 +629,7 @@ app.post('/api/admin/users/status', requireSuperAdmin, (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.post('/api/admin/businesses/status', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/businesses/status', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { businessId, suspended, reason } = req.body as {
     businessId?: string;
@@ -632,7 +639,7 @@ app.post('/api/admin/businesses/status', requirePlatformAdmin, (req, res) => {
   if (!businessId || typeof suspended !== 'boolean') {
     return res.status(400).json({ ok: false, error: 'businessId and suspended are required.' });
   }
-  const result = setBusinessSuspension({
+  const result = await setBusinessSuspension({
     businessId,
     suspended,
     reason,
@@ -643,7 +650,7 @@ app.post('/api/admin/businesses/status', requirePlatformAdmin, (req, res) => {
 });
 
 // ── Registry Synchronization (User & Store Creation) ───────────────────────
-app.post('/api/sync/user', requireAuthenticatedUser, (req, res) => {
+app.post('/api/sync/user', requireAuthenticatedUser, async (req, res) => {
   const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
   const { uid, email, displayName, preferredLanguage } = req.body as {
     uid?: string;
@@ -654,7 +661,7 @@ app.post('/api/sync/user', requireAuthenticatedUser, (req, res) => {
   if (uid && uid !== authUser.uid) {
     return res.status(403).json({ ok: false, error: 'Forbidden: UID mismatch.' });
   }
-  registerOrUpdateUser({
+  await registerOrUpdateUser({
     uid: authUser.uid,
     email: email || authUser.email,
     displayName,
@@ -663,7 +670,7 @@ app.post('/api/sync/user', requireAuthenticatedUser, (req, res) => {
   return res.json({ ok: true });
 });
 
-app.post('/api/sync/business', requireAuthenticatedUser, (req, res) => {
+app.post('/api/sync/business', requireAuthenticatedUser, async (req, res) => {
   const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
   const { id, ownerId, ownerEmail, name, category, description, language, currency } = req.body as {
     id?: string;
@@ -681,11 +688,11 @@ app.post('/api/sync/business', requireAuthenticatedUser, (req, res) => {
   if (ownerId && ownerId !== authUser.uid) {
     return res.status(403).json({ ok: false, error: 'Forbidden: Store owner mismatch.' });
   }
-  const existing = getRegisteredBusiness(id);
+  const existing = await getRegisteredBusiness(id);
   if (existing && existing.ownerId !== authUser.uid) {
     return res.status(403).json({ ok: false, error: 'Forbidden: Store belongs to another owner.' });
   }
-  registerOrUpdateBusiness({
+  await registerOrUpdateBusiness({
     id,
     ownerId: authUser.uid,
     ownerEmail: ownerEmail || authUser.email,
@@ -732,7 +739,7 @@ app.post('/api/sync/store-context', requireAuthenticatedUser, async (req, res) =
     return res.status(ownership.status || 403).json({ ok: false, error: ownership.error });
   }
 
-  upsertStoreContext({
+  await upsertStoreContext({
     businessId,
     ownerUid: authUser.uid,
     businessName: businessName || knowledge.businessName || 'Store',
@@ -748,40 +755,41 @@ app.post('/api/sync/store-context', requireAuthenticatedUser, async (req, res) =
 });
 
 // ── Subscription Plans Management ───────────────────────────────────────────
-app.get('/api/plans', (_req, res) => {
-  const plans = getAllPlans().filter((p) => p.enabled);
+app.get('/api/plans', async (_req, res) => {
+  const plans = (await getAllPlans()).filter((p) => p.enabled);
   return res.json({ ok: true, plans });
 });
 
-app.get('/api/admin/plans', requirePlatformAdmin, (_req, res) => {
-  const plans = getAllPlans();
+app.get('/api/admin/plans', requirePlatformAdmin, async (_req, res) => {
+  const plans = await getAllPlans();
   return res.json({ ok: true, plans });
 });
 
-app.post('/api/admin/plans', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/plans', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const plan = req.body as SubscriptionPlan;
   if (!plan?.id || !plan?.name || typeof plan?.priceMonthly !== 'number') {
     return res.status(400).json({ ok: false, error: 'Valid plan object with id, name, and priceMonthly required.' });
   }
-  const saved = upsertPlan(plan, admin?.email || 'admin', admin?.uid || 'admin');
+  const saved = await upsertPlan(plan, admin?.email || 'admin', admin?.uid || 'admin');
   return res.json({ ok: true, plan: saved });
 });
 
-app.delete('/api/admin/plans/:id', requireSuperAdmin, (req, res) => {
+app.delete('/api/admin/plans/:id', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
-  const result = deletePlan(req.params.id, admin?.email || 'admin', admin?.uid || 'admin');
+  const result = await deletePlan(req.params.id, admin?.email || 'admin', admin?.uid || 'admin');
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
 // ── Business Subscriptions Management ───────────────────────────────────────
-app.get('/api/subscriptions/:businessId', (req, res) => {
+app.get('/api/subscriptions/:businessId', async (req, res) => {
   const { businessId } = req.params;
   if (!businessId) {
     return res.status(400).json({ error: 'businessId required.' });
   }
-  const sub = getBusinessSubscription(businessId);
-  const plan = getPlanById(sub.planId) || getAllPlans()[0];
+  const sub = await getBusinessSubscription(businessId);
+  const allPlans = await getAllPlans();
+  const plan = (await getPlanById(sub.planId)) || allPlans[0];
   const now = Date.now();
   const expiresAtMs = new Date(sub.expiresAt).getTime();
   const daysRemaining = Math.max(0, Math.ceil((expiresAtMs - now) / (1000 * 60 * 60 * 24)));
@@ -796,12 +804,12 @@ app.get('/api/subscriptions/:businessId', (req, res) => {
   });
 });
 
-app.get('/api/admin/subscriptions', requirePlatformAdmin, (_req, res) => {
-  const subscriptions = getAllSubscriptions();
+app.get('/api/admin/subscriptions', requirePlatformAdmin, async (_req, res) => {
+  const subscriptions = await getAllSubscriptions();
   return res.json({ ok: true, subscriptions });
 });
 
-app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { businessId, businessName, ownerEmail, planId, billingCycle, durationDays, notes } = req.body as {
     businessId?: string;
@@ -815,7 +823,7 @@ app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, (req, res) => 
   if (!businessId || !planId) {
     return res.status(400).json({ ok: false, error: 'businessId and planId are required.' });
   }
-  const sub = activateSubscriptionManual({
+  const sub = await activateSubscriptionManual({
     businessId,
     businessName,
     ownerEmail,
@@ -829,7 +837,7 @@ app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, (req, res) => 
   return res.json({ ok: true, subscription: sub });
 });
 
-app.post('/api/admin/subscriptions/status', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/subscriptions/status', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { businessId, status, reason, extendDays } = req.body as {
     businessId?: string;
@@ -840,7 +848,7 @@ app.post('/api/admin/subscriptions/status', requirePlatformAdmin, (req, res) => 
   if (!businessId || !status) {
     return res.status(400).json({ ok: false, error: 'businessId and status are required.' });
   }
-  const sub = updateSubscriptionStatus({
+  const sub = await updateSubscriptionStatus({
     businessId,
     status,
     reason,
@@ -852,7 +860,7 @@ app.post('/api/admin/subscriptions/status', requirePlatformAdmin, (req, res) => 
 });
 
 // ── Payment Requests Management ────────────────────────────────────────────
-app.post('/api/payment-requests', (req, res) => {
+app.post('/api/payment-requests', async (req, res) => {
   const {
     businessId,
     businessName,
@@ -881,7 +889,7 @@ app.post('/api/payment-requests', (req, res) => {
     return res.status(400).json({ ok: false, error: 'businessId, ownerId, and planId are required.' });
   }
 
-  const created = createPaymentRequest({
+  const created = await createPaymentRequest({
     businessId,
     businessName: businessName || `Store #${businessId.slice(0, 8)}`,
     ownerId,
@@ -897,19 +905,19 @@ app.post('/api/payment-requests', (req, res) => {
   return res.json({ ok: true, request: created });
 });
 
-app.get('/api/payment-requests/:businessId', (req, res) => {
+app.get('/api/payment-requests/:businessId', async (req, res) => {
   const { businessId } = req.params;
-  const all = getAllPaymentRequests();
+  const all = await getAllPaymentRequests();
   const businessRequests = all.filter((r) => r.businessId === businessId);
   return res.json({ ok: true, requests: businessRequests });
 });
 
-app.get('/api/admin/payment-requests', requirePlatformAdmin, (_req, res) => {
-  const requests = getAllPaymentRequests();
+app.get('/api/admin/payment-requests', requirePlatformAdmin, async (_req, res) => {
+  const requests = await getAllPaymentRequests();
   return res.json({ ok: true, requests });
 });
 
-app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, (req, res) => {
+app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { status, adminNotes, durationDays } = req.body as {
     status?: 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
@@ -919,7 +927,7 @@ app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, (req, r
   if (!status) {
     return res.status(400).json({ ok: false, error: 'status is required.' });
   }
-  const result = reviewPaymentRequest({
+  const result = await reviewPaymentRequest({
     requestId: req.params.id,
     status,
     adminNotes,
@@ -931,12 +939,12 @@ app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, (req, r
 });
 
 // ── Super Admin Roles & Team ────────────────────────────────────────────────
-app.get('/api/admin/roles', requireSuperAdmin, (_req, res) => {
-  const roles = getAllAdminRoles();
+app.get('/api/admin/roles', requireSuperAdmin, async (_req, res) => {
+  const roles = await getAllAdminRoles();
   return res.json({ ok: true, roles });
 });
 
-app.post('/api/admin/roles/grant', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/roles/grant', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { email, role } = req.body as {
     email?: string;
@@ -945,7 +953,7 @@ app.post('/api/admin/roles/grant', requireSuperAdmin, (req, res) => {
   if (!email || !role) {
     return res.status(400).json({ ok: false, error: 'email and role are required.' });
   }
-  const result = grantAdminRole({
+  const result = await grantAdminRole({
     email,
     role,
     grantedByEmail: admin?.email || 'super_admin',
@@ -954,13 +962,13 @@ app.post('/api/admin/roles/grant', requireSuperAdmin, (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.post('/api/admin/roles/revoke', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/roles/revoke', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { email } = req.body as { email?: string };
   if (!email) {
     return res.status(400).json({ ok: false, error: 'email is required.' });
   }
-  const result = revokeAdminRole({
+  const result = await revokeAdminRole({
     email,
     adminEmail: admin?.email || 'super_admin',
     adminUid: admin?.uid || 'super_admin',
@@ -969,14 +977,14 @@ app.post('/api/admin/roles/revoke', requireSuperAdmin, (req, res) => {
 });
 
 // ── Admin Audit Logs ────────────────────────────────────────────────────────
-app.get('/api/admin/audit-logs', requirePlatformAdmin, (_req, res) => {
-  const logs = getAdminAuditLogs(200);
+app.get('/api/admin/audit-logs', requirePlatformAdmin, async (_req, res) => {
+  const logs = await getAdminAuditLogs(200);
   return res.json({ ok: true, logs });
 });
 
 // ── Super Admin: Meta & Facebook API Settings ───────────────────────────────
-app.get('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
-  const baseConfig = getSanitizedMetaConfig();
+app.get('/api/admin/meta/config', requireSuperAdmin, async (req, res) => {
+  const baseConfig = await getSanitizedMetaConfig();
   return res.json({
     ok: true,
     config: {
@@ -987,7 +995,7 @@ app.get('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
   });
 });
 
-app.post('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/meta/config', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const body = req.body as {
     appId?: string;
@@ -997,7 +1005,7 @@ app.post('/api/admin/meta/config', requireSuperAdmin, (req, res) => {
     clearAppSecret?: boolean;
     clearWebhookVerifyToken?: boolean;
   };
-  const result = saveMetaPlatformConfig({
+  const result = await saveMetaPlatformConfig({
     appId: body?.appId,
     appSecret: body?.appSecret,
     webhookVerifyToken: body?.webhookVerifyToken,
@@ -1116,7 +1124,7 @@ app.post('/api/ai/reply', async (req, res) => {
   }
 
   // Backend Subscription & Account Status Enforcement
-  const enforcement = enforceBusinessSubscription(businessId, 'ai_reply');
+  const enforcement = await enforceBusinessSubscription(businessId, 'ai_reply');
   if (!enforcement.allowed) {
     return res.status(enforcement.httpStatus || 403).json({
       ok: false,
@@ -1137,16 +1145,18 @@ app.post('/api/ai/reply', async (req, res) => {
 
   // Optional Advanced Mode: Only route to store owner's custom BYOK providers if explicitly enabled
   if (useCustomStoreProvider) {
-    const hydratedProviders: AiProviderState[] = (providers ?? []).map((p) => {
-      if (p.providerId === 'gemini') {
-        return { ...p, hasApiKey: isGeminiConfiguredOnServer() };
-      }
-      if (p.providerId === 'openrouter' || p.providerId === 'groq') {
-        const stored = getBusinessProviderKey(businessId, p.providerId);
-        return { ...p, hasApiKey: Boolean(stored) };
-      }
-      return p;
-    });
+    const hydratedProviders: AiProviderState[] = await Promise.all(
+      (providers ?? []).map(async (p) => {
+        if (p.providerId === 'gemini') {
+          return { ...p, hasApiKey: isGeminiConfiguredOnServer() };
+        }
+        if (p.providerId === 'openrouter' || p.providerId === 'groq') {
+          const stored = await getBusinessProviderKey(businessId, p.providerId);
+          return { ...p, hasApiKey: Boolean(stored) };
+        }
+        return p;
+      })
+    );
 
     const customDecision = selectFreeProviderRoute(hydratedProviders);
     if (customDecision.eligible.length > 0) {
@@ -1270,7 +1280,7 @@ app.get(
     if (!verified) return;
 
     const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-      getEffectiveMetaCredentials();
+      await getEffectiveMetaCredentials();
     if (!metaAppId || !metaAppSecret) {
       return res.status(400).json({
         ok: false,
@@ -1279,7 +1289,7 @@ app.get(
       });
     }
 
-    const { state, nonce } = createOAuthState({
+    const { state, nonce } = await createOAuthState({
       businessId: verified.businessId,
       ownerUid: verified.authUser.uid,
     });
@@ -1324,7 +1334,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       .send(renderOAuthCallbackHtml(false, errorDescription || error || 'Authorization cancelled or denied.'));
   }
 
-  const stateCheck = consumeOAuthState(state, stateNonce);
+  const stateCheck = await consumeOAuthState(state, stateNonce);
   if (!stateCheck.valid) {
     return res
       .status(400)
@@ -1333,7 +1343,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 
   const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-    getEffectiveMetaCredentials();
+    await getEffectiveMetaCredentials();
   if (!metaAppId || !metaAppSecret) {
     return res
       .status(500)
@@ -1402,15 +1412,17 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       throw new Error(classified.message);
     }
 
-    const encryptedPages: PendingMetaPage[] = pagesData.data
-      .filter((p) => Boolean(p?.id && p?.name && p?.access_token))
-      .map((p) => ({
-        id: String(p.id),
-        name: String(p.name),
-        category: p.category ? String(p.category) : undefined,
-        tasks: Array.isArray(p.tasks) ? p.tasks : undefined,
-        encryptedAccessToken: encryptSecret(String(p.access_token)),
-      }));
+    const encryptedPages: PendingMetaPage[] = await Promise.all(
+      pagesData.data
+        .filter((p) => Boolean(p?.id && p?.name && p?.access_token))
+        .map(async (p) => ({
+          id: String(p.id),
+          name: String(p.name),
+          category: p.category ? String(p.category) : undefined,
+          tasks: Array.isArray(p.tasks) ? p.tasks : undefined,
+          encryptedAccessToken: await encryptSecret(String(p.access_token)),
+        }))
+    );
 
     if (encryptedPages.length === 0) {
       throw new Error(
@@ -1418,7 +1430,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       );
     }
 
-    const sessionId = createPendingPageSession({
+    const sessionId = await createPendingPageSession({
       businessId: stateCheck.businessId,
       ownerUid: stateCheck.ownerUid,
       pages: encryptedPages,
@@ -1451,7 +1463,7 @@ app.get(
 
     const cookies = parseCookieHeader(req.header('cookie'));
     const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
-    const session = getPendingPageSession(sid);
+    const session = await getPendingPageSession(sid);
     if (
       !session ||
       session.ownerUid !== verified.authUser.uid ||
@@ -1499,7 +1511,7 @@ app.post(
 
     const cookies = parseCookieHeader(req.header('cookie'));
     const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
-    const session = getPendingPageSession(sid);
+    const session = await getPendingPageSession(sid);
     if (
       !session ||
       session.ownerUid !== verified.authUser.uid ||
@@ -1520,7 +1532,7 @@ app.post(
     }
 
     // Prevent another store owner from hijacking an already-connected Page ID
-    const conflict = findConnectionByPageId('messenger', selected.id);
+    const conflict = await findConnectionByPageId('messenger', selected.id);
     if (
       conflict &&
       conflict.businessId !== verified.businessId &&
@@ -1536,7 +1548,7 @@ app.post(
     const { decryptSecret } = await import('./src/server/cryptoVault');
     let pageAccessToken = '';
     try {
-      pageAccessToken = decryptSecret(selected.encryptedAccessToken);
+      pageAccessToken = await decryptSecret(selected.encryptedAccessToken);
     } catch {
       return res.status(500).json({ ok: false, error: 'Failed to read encrypted Page session.' });
     }
@@ -1554,7 +1566,7 @@ app.post(
       });
     }
 
-    saveChannelCredentials(verified.businessId, 'messenger', {
+    await saveChannelCredentials(verified.businessId, 'messenger', {
       ownerUid: verified.authUser.uid,
       pageOrPhoneId: selected.id,
       accountName: selected.name,
@@ -1565,13 +1577,13 @@ app.post(
       lastError: subRes.ok ? undefined : subRes.error,
     });
 
-    deletePendingPageSession(sid);
+    await deletePendingPageSession(sid);
     res.clearCookie(OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(req, '/'));
 
     return res.json({
       ok: true,
       warning: subRes.ok ? undefined : subRes.error,
-      integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
+      integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
     });
   }
 );
@@ -1588,7 +1600,7 @@ app.get(
     if (!verified) return;
     return res.json({
       ok: true,
-      integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
+      integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
     });
   }
 );
@@ -1603,7 +1615,7 @@ app.post(
     if (typeof enabled !== 'boolean') {
       return res.status(400).json({ ok: false, error: 'enabled boolean is required.' });
     }
-    const updated = setChannelAiAutoReply(verified.businessId, 'messenger', enabled);
+    const updated = await setChannelAiAutoReply(verified.businessId, 'messenger', enabled);
     if (!updated) {
       return res.status(404).json({
         ok: false,
@@ -1612,7 +1624,7 @@ app.post(
     }
     return res.json({
       ok: true,
-      integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
+      integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
     });
   }
 );
@@ -1628,7 +1640,7 @@ app.get(
     );
     if (!verified) return;
 
-    const inbox = getBusinessMessengerInbox(verified.businessId);
+    const inbox = await getBusinessMessengerInbox(verified.businessId);
     return res.json({
       ok: true,
       customers: inbox.customers,
@@ -1652,7 +1664,7 @@ app.post(
     if (typeof aiPaused !== 'boolean') {
       return res.status(400).json({ ok: false, error: 'aiPaused boolean is required.' });
     }
-    const conv = setMessengerConversationAiPaused({
+    const conv = await setMessengerConversationAiPaused({
       businessId: verified.businessId,
       conversationId: req.params.convId,
       aiPaused,
@@ -1672,7 +1684,7 @@ app.post(
     const { businessId } = req.body as { businessId?: string };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
-    const conv = markMessengerConversationRead({
+    const conv = await markMessengerConversationRead({
       businessId: verified.businessId,
       conversationId: req.params.convId,
     });
@@ -1698,7 +1710,7 @@ app.post(
     if (!accessToken || !pageOrPhoneId) {
       return res.status(400).json({ error: 'accessToken and pageOrPhoneId are required.' });
     }
-    saveChannelCredentials(verified.businessId, channel, {
+    await saveChannelCredentials(verified.businessId, channel, {
       ownerUid: verified.authUser.uid,
       accessToken,
       pageOrPhoneId,
@@ -1706,12 +1718,12 @@ app.post(
     });
     const testResult = await testOfficialChannelConnection(verified.businessId, channel);
     if (!testResult.ok) {
-      disconnectChannelCredentials(verified.businessId, channel);
+      await disconnectChannelCredentials(verified.businessId, channel);
       return res.status(400).json(testResult);
     }
     return res.json({
       ...testResult,
-      integration: getSanitizedChannelStatus(verified.businessId, channel),
+      integration: await getSanitizedChannelStatus(verified.businessId, channel),
     });
   }
 );
@@ -1728,7 +1740,7 @@ app.post(
     const result = await testOfficialChannelConnection(verified.businessId, channel);
     return res.status(result.ok ? 200 : 400).json({
       ...result,
-      integration: getSanitizedChannelStatus(verified.businessId, channel),
+      integration: await getSanitizedChannelStatus(verified.businessId, channel),
     });
   }
 );
@@ -1742,11 +1754,11 @@ app.post(
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
 
-    disconnectChannelCredentials(verified.businessId, channel);
+    await disconnectChannelCredentials(verified.businessId, channel);
     return res.json({
       ok: true,
       status: 'disconnected',
-      integration: getSanitizedChannelStatus(verified.businessId, channel),
+      integration: await getSanitizedChannelStatus(verified.businessId, channel),
     });
   }
 );
@@ -1785,7 +1797,7 @@ app.post(
       });
       return res.status(outcome.ok ? 200 : 400).json({
         ...outcome,
-        integration: getSanitizedChannelStatus(verified.businessId, 'messenger'),
+        integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
       });
     }
 
@@ -1800,11 +1812,11 @@ app.post(
 );
 
 // Meta Webhook Verification Handshake
-app.get('/api/webhooks/:channel', (req, res) => {
+app.get('/api/webhooks/:channel', async (req, res) => {
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
-  const expectedToken = getEffectiveMetaCredentials().webhookVerifyToken;
+  const expectedToken = (await getEffectiveMetaCredentials()).webhookVerifyToken;
   if (mode === 'subscribe' && expectedToken && token === expectedToken) {
     return res.status(200).send(String(challenge ?? ''));
   }
@@ -1814,11 +1826,11 @@ app.get('/api/webhooks/:channel', (req, res) => {
 // Meta Webhook Receiver with Signature Validation, Idempotency & AI Reply Dispatch
 app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, res: Response) => {
   const signature = req.header('x-hub-signature-256');
-  const appSecret = getEffectiveMetaCredentials().appSecret;
+  const appSecret = (await getEffectiveMetaCredentials()).appSecret;
   if (!appSecret) {
     return res.status(500).json({ error: 'Meta App Secret is not configured on the server.' });
   }
-  if (!verifyMetaWebhookSignature(req.rawBody ?? JSON.stringify(req.body), signature, appSecret)) {
+  if (!(await verifyMetaWebhookSignature(req.rawBody ?? JSON.stringify(req.body), signature, appSecret))) {
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
 
@@ -1834,7 +1846,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
   const eventId = req.body?.entry?.[0]?.id
     ? `${req.params.channel}:${req.body.entry[0].id}:${req.body.entry[0].time ?? ''}`
     : '';
-  if (eventId && !registerWebhookEventId(eventId)) {
+  if (eventId && !(await registerWebhookEventId(eventId))) {
     return res.status(200).json({ ok: true, deduplicated: true });
   }
   return res.status(200).json({ ok: true, processed: true });

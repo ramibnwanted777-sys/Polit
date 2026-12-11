@@ -52,6 +52,7 @@ import {
   createBusinessInFirestore,
   ensureUserProfileInFirestore,
   EXPECTED_FIREBASE_PROJECT_ID,
+  getFirebaseAuthHeaders,
   getFirebaseRuntimeConfig,
   getFirebaseRuntimeDiagnostics,
   loadBusinessConversationsAndIntegrationsFromFirestore,
@@ -1110,7 +1111,10 @@ export function AppContent() {
         }
       }
       try {
-        const res = await fetch(`/api/subscriptions/${workspace.business.id}`);
+        const authHeaders = await getFirebaseAuthHeaders();
+        const res = await fetch(`/api/subscriptions/${workspace.business.id}`, {
+          headers: authHeaders,
+        });
         if (res.ok) {
           const data = await res.json();
           setBusinessSuspended(Boolean(data.isSuspended));

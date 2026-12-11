@@ -35,6 +35,7 @@ import {
   auth,
   createPaymentRequestInFirestore,
   getDefaultSubscriptionPlans,
+  getFirebaseAuthHeaders,
   loadBusinessPaymentRequestsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
   loadSubscriptionPlansFromFirestore,
@@ -263,8 +264,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   useEffect(() => {
     if (sectionTab !== 'billing') return;
     void (async () => {
+      const authHeaders = await getFirebaseAuthHeaders();
       // Fetch live AI service usage status alongside billing
-      void fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`)
+      void fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
+        headers: authHeaders,
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d && typeof d.businessDailyUsed === 'number' && typeof d.businessDailyLimit === 'number') {
@@ -300,8 +304,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       try {
         const [plansRes, subRes, reqsRes] = await Promise.all([
           fetch('/api/plans'),
-          fetch(`/api/subscriptions/${workspace.business.id}`),
-          fetch(`/api/payment-requests/${workspace.business.id}`),
+          fetch(`/api/subscriptions/${workspace.business.id}`, { headers: authHeaders }),
+          fetch(`/api/payment-requests/${workspace.business.id}`, { headers: authHeaders }),
         ]);
         if (plansRes.ok) {
           const data = await plansRes.json();
@@ -470,6 +474,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (!selectedPlanForPayment) return;
     setSubmittingPayment(true);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const currentUser = auth.currentUser;
       if (currentUser && !workspace.business.isDemo) {
         const created = await createPaymentRequestInFirestore({
@@ -488,7 +493,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         // Fire-and-forget sync to local server vault
         void fetch('/api/payment-requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
@@ -507,7 +512,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       } else {
         const res = await fetch('/api/payment-requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
@@ -526,7 +531,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onToast(data.error || 'Failed to submit payment request.', 'error');
           return;
         }
-        const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`);
+        const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`, {
+          headers: authHeaders,
+        });
         if (reqsRes.ok) {
           const d = await reqsRes.json();
           setPaymentRequests(d.requests || []);

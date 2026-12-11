@@ -1,14 +1,14 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { MetaConfigFieldSource, MetaPlatformConfigStatus } from '../shared/types';
 import { maskApiKey } from '../shared/security';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
+import { getServerDoc, setServerDoc } from './firestoreRest';
 import { getAppUrl, getRedirectUri } from './metaOAuth';
+import { getEnvVar } from './runtimeEnv';
 import { recordAuditLog } from './superAdminSystem';
 import { classifyMetaApiError } from './channelAdapters';
 
-const DEFAULT_VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
-const DEFAULT_META_CONFIG_FILE = path.resolve(DEFAULT_VAULT_DIR, 'meta-platform-config.json');
+const PLATFORM_CONFIG_COLLECTION = 'platformConfig';
+const META_CONFIG_DOC_ID = 'meta';
 const DEFAULT_GRAPH_API_VERSION = 'v21.0';
 const GRAPH_VERSION_PATTERN = /^v\d+\.\d+$/;
 
@@ -36,32 +36,20 @@ export interface EffectiveMetaCredentials {
   graphApiVersionSource: MetaConfigFieldSource;
 }
 
-let customConfigPathForTest: string | null = null;
-
-function getConfigFilePath(): string {
-  return customConfigPathForTest || DEFAULT_META_CONFIG_FILE;
+export function setMetaConfigVaultPathForTest(_filePath: string | null): void {
+  // Retained as a test-compatibility no-op now that Meta config persists in Firestore.
 }
 
-export function setMetaConfigVaultPathForTest(filePath: string | null): void {
-  customConfigPathForTest = filePath;
+async function readStoredConfig(): Promise<StoredMetaPlatformConfig> {
+  const doc = await getServerDoc<StoredMetaPlatformConfig>(
+    PLATFORM_CONFIG_COLLECTION,
+    META_CONFIG_DOC_ID
+  );
+  return doc && typeof doc === 'object' ? doc : {};
 }
 
-function readStoredConfig(): StoredMetaPlatformConfig {
-  try {
-    const filePath = getConfigFilePath();
-    if (!fs.existsSync(filePath)) return {};
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as StoredMetaPlatformConfig;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeStoredConfig(config: StoredMetaPlatformConfig): void {
-  const filePath = getConfigFilePath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(config, null, 2), { mode: 0o600 });
+async function writeStoredConfig(config: StoredMetaPlatformConfig): Promise<void> {
+  await setServerDoc(PLATFORM_CONFIG_COLLECTION, META_CONFIG_DOC_ID, config);
 }
 
 export function normalizeGraphApiVersion(input?: string): string {
@@ -77,12 +65,12 @@ export function isValidGraphApiVersion(input: string): boolean {
   return GRAPH_VERSION_PATTERN.test(prefixed);
 }
 
-export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
-  const stored = readStoredConfig();
+export async function getEffectiveMetaCredentials(): Promise<EffectiveMetaCredentials> {
+  const stored = await readStoredConfig().catch(() => ({} as StoredMetaPlatformConfig));
 
   // App ID: vault overrides env
   const vaultAppId = stored.appId?.trim() || '';
-  const envAppId = process.env['META_APP_ID']?.trim() || '';
+  const envAppId = getEnvVar('META_APP_ID')?.trim() || '';
   const appId = vaultAppId || envAppId;
   const appIdSource: MetaConfigFieldSource = vaultAppId
     ? 'vault'
@@ -94,12 +82,12 @@ export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
   let vaultSecret = '';
   if (stored.encryptedAppSecret) {
     try {
-      vaultSecret = decryptSecret(stored.encryptedAppSecret).trim();
+      vaultSecret = (await decryptSecret(stored.encryptedAppSecret)).trim();
     } catch {
       vaultSecret = '';
     }
   }
-  const envSecret = process.env['META_APP_SECRET']?.trim() || '';
+  const envSecret = getEnvVar('META_APP_SECRET')?.trim() || '';
   const appSecret = vaultSecret || envSecret;
   const appSecretSource: MetaConfigFieldSource = vaultSecret
     ? 'vault'
@@ -111,12 +99,12 @@ export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
   let vaultVerifyToken = '';
   if (stored.encryptedWebhookVerifyToken) {
     try {
-      vaultVerifyToken = decryptSecret(stored.encryptedWebhookVerifyToken).trim();
+      vaultVerifyToken = (await decryptSecret(stored.encryptedWebhookVerifyToken)).trim();
     } catch {
       vaultVerifyToken = '';
     }
   }
-  const envVerifyToken = process.env['META_WEBHOOK_VERIFY_TOKEN']?.trim() || '';
+  const envVerifyToken = getEnvVar('META_WEBHOOK_VERIFY_TOKEN')?.trim() || '';
   const webhookVerifyToken = vaultVerifyToken || envVerifyToken;
   const webhookVerifyTokenSource: MetaConfigFieldSource = vaultVerifyToken
     ? 'vault'
@@ -126,7 +114,7 @@ export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
 
   // Graph API Version: vault overrides env, defaults to v21.0
   const vaultVersion = stored.graphApiVersion?.trim() || '';
-  const envVersion = process.env['META_GRAPH_API_VERSION']?.trim() || '';
+  const envVersion = getEnvVar('META_GRAPH_API_VERSION')?.trim() || '';
   const graphApiVersion = vaultVersion
     ? normalizeGraphApiVersion(vaultVersion)
     : envVersion
@@ -150,9 +138,9 @@ export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
   };
 }
 
-export function getSanitizedMetaConfig(): MetaPlatformConfigStatus {
-  const stored = readStoredConfig();
-  const effective = getEffectiveMetaCredentials();
+export async function getSanitizedMetaConfig(): Promise<MetaPlatformConfigStatus> {
+  const stored = await readStoredConfig().catch(() => ({} as StoredMetaPlatformConfig));
+  const effective = await getEffectiveMetaCredentials();
 
   const hasAppSecret = Boolean(effective.appSecret);
   const hasWebhookVerifyToken = Boolean(effective.webhookVerifyToken);
@@ -204,7 +192,7 @@ export function getSanitizedMetaConfig(): MetaPlatformConfigStatus {
   };
 }
 
-export function saveMetaPlatformConfig(params: {
+export async function saveMetaPlatformConfig(params: {
   appId?: string;
   appSecret?: string;
   webhookVerifyToken?: string;
@@ -213,8 +201,8 @@ export function saveMetaPlatformConfig(params: {
   clearWebhookVerifyToken?: boolean;
   adminEmail: string;
   adminUid: string;
-}): { ok: boolean; config?: MetaPlatformConfigStatus; error?: string } {
-  const current = readStoredConfig();
+}): Promise<{ ok: boolean; config?: MetaPlatformConfigStatus; error?: string }> {
+  const current = await readStoredConfig();
   const next: StoredMetaPlatformConfig = { ...current };
 
   if (typeof params.appId === 'string') {
@@ -250,7 +238,7 @@ export function saveMetaPlatformConfig(params: {
         error: 'Meta App Secret appears too short. Please enter the full App Secret from Meta Developers.',
       };
     }
-    next.encryptedAppSecret = encryptSecret(cleanSecret);
+    next.encryptedAppSecret = await encryptSecret(cleanSecret);
   }
 
   if (params.clearWebhookVerifyToken) {
@@ -266,10 +254,9 @@ export function saveMetaPlatformConfig(params: {
         error: 'Meta Webhook Verify Token must be at least 6 characters long.',
       };
     }
-    next.encryptedWebhookVerifyToken = encryptSecret(cleanToken);
+    next.encryptedWebhookVerifyToken = await encryptSecret(cleanToken);
   }
 
-  // Clear stale error test indicator when credentials are updated
   if (
     typeof params.appId === 'string' ||
     (typeof params.appSecret === 'string' && params.appSecret.trim().length > 0)
@@ -282,10 +269,10 @@ export function saveMetaPlatformConfig(params: {
   next.updatedAt = new Date().toISOString();
   next.updatedBy = params.adminEmail;
 
-  writeStoredConfig(next);
+  await writeStoredConfig(next);
 
-  const sanitized = getSanitizedMetaConfig();
-  recordAuditLog({
+  const sanitized = await getSanitizedMetaConfig();
+  await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
     action: 'UPDATE_META_CONFIG',
@@ -302,6 +289,105 @@ export function saveMetaPlatformConfig(params: {
   return { ok: true, config: sanitized };
 }
 
+function scrubSecretFromError(message: string, secret?: string): string {
+  if (!secret || !secret.trim()) return message;
+  return message.split(secret.trim()).join('[REDACTED]');
+}
+
+export async function verifyMetaAppCredentials(params: {
+  appId: string;
+  appSecret: string;
+  graphApiVersion?: string;
+}): Promise<{ ok: boolean; appName?: string; error?: string }> {
+  const appId = (params?.appId || '').trim();
+  const appSecret = (params?.appSecret || '').trim();
+  if (!appId || !appSecret) {
+    return { ok: false, error: 'App ID and App Secret are required for verification.' };
+  }
+  if (!/^[a-zA-Z0-9_-]{5,64}$/.test(appId)) {
+    return { ok: false, error: 'Meta App ID format is invalid.' };
+  }
+  if (appSecret.length < 8) {
+    return { ok: false, error: 'Meta App Secret appears too short.' };
+  }
+  if (params.graphApiVersion && !isValidGraphApiVersion(params.graphApiVersion)) {
+    return { ok: false, error: 'Meta Graph API Version must follow format vXX.X.' };
+  }
+
+  const version = normalizeGraphApiVersion(params.graphApiVersion);
+
+  try {
+    const tokenEndpoint = `https://graph.facebook.com/${version}/oauth/access_token`;
+    const formBody = new URLSearchParams({
+      client_id: appId,
+      client_secret: appSecret,
+      grant_type: 'client_credentials',
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: formBody.toString(),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const body = (await resp.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: { message?: string; code?: number; type?: string };
+    };
+
+    if (!resp.ok || !body.access_token) {
+      const rawErr = body.error?.message
+        ? `Meta Graph API rejected credentials (${body.error.code || resp.status}): ${body.error.message}`
+        : `Meta Graph API returned HTTP ${resp.status}. Verify Meta App ID and App Secret.`;
+      return { ok: false, error: scrubSecretFromError(rawErr, appSecret) };
+    }
+
+    let appName = `Meta App ${appId}`;
+    try {
+      const appController = new AbortController();
+      const appTimer = setTimeout(() => appController.abort(), 8000);
+      try {
+        const appResp = await fetch(
+          `https://graph.facebook.com/${version}/${encodeURIComponent(appId)}?fields=id,name`,
+          {
+            headers: { Authorization: `Bearer ${body.access_token}` },
+            signal: appController.signal,
+          }
+        );
+        if (appResp.ok) {
+          const appData = (await appResp.json().catch(() => ({}))) as { name?: string };
+          if (appData.name) appName = appData.name;
+        }
+      } finally {
+        clearTimeout(appTimer);
+      }
+    } catch {
+      // Non-fatal: app access token verification succeeded
+    }
+
+    return { ok: true, appName };
+  } catch (err) {
+    const rawMsg =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Timed out waiting for Meta Graph API response.'
+        : err instanceof Error
+        ? `Network error contacting Meta Graph API: ${err.message}`
+        : 'Network error verifying Meta credentials.';
+    return {
+      ok: false,
+      error: scrubSecretFromError(rawMsg, appSecret),
+    };
+  }
+}
+
 export async function testMetaPlatformConnection(params: {
   adminEmail: string;
   adminUid: string;
@@ -311,8 +397,8 @@ export async function testMetaPlatformConnection(params: {
   config: MetaPlatformConfigStatus;
   error?: string;
 }> {
-  const effective = getEffectiveMetaCredentials();
-  const stored = readStoredConfig();
+  const effective = await getEffectiveMetaCredentials();
+  const stored = await readStoredConfig();
   const nowIso = new Date().toISOString();
 
   if (!effective.appId || !effective.appSecret) {
@@ -323,132 +409,29 @@ export async function testMetaPlatformConnection(params: {
     stored.lastTestOk = false;
     stored.lastTestMessage = errMsg;
     stored.lastTestAppName = undefined;
-    writeStoredConfig(stored);
+    await writeStoredConfig(stored);
     return {
       ok: false,
       error: errMsg,
-      config: getSanitizedMetaConfig(),
+      config: await getSanitizedMetaConfig(),
     };
   }
 
-  try {
-    const tokenUrl = new URL(
-      `https://graph.facebook.com/${effective.graphApiVersion}/oauth/access_token`
-    );
-    tokenUrl.searchParams.set('client_id', effective.appId);
-    tokenUrl.searchParams.set('client_secret', effective.appSecret);
-    tokenUrl.searchParams.set('grant_type', 'client_credentials');
+  const verification = await verifyMetaAppCredentials({
+    appId: effective.appId,
+    appSecret: effective.appSecret,
+    graphApiVersion: effective.graphApiVersion,
+  });
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    let tokenResp: globalThis.Response;
-    try {
-      tokenResp = await fetch(tokenUrl.toString(), { signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const tokenBody = (await tokenResp.json().catch(() => ({}))) as {
-      access_token?: string;
-      error?: { message?: string; code?: number; type?: string };
-    };
-
-    if (!tokenResp.ok || !tokenBody.access_token) {
-      const metaErr = tokenBody.error?.message
-        ? `Meta Graph API rejected credentials (${tokenBody.error.code || tokenResp.status}): ${tokenBody.error.message}`
-        : `Meta Graph API returned HTTP ${tokenResp.status}. Verify Meta App ID and App Secret.`;
-
-      stored.lastTestAt = nowIso;
-      stored.lastTestOk = false;
-      stored.lastTestMessage = metaErr;
-      stored.lastTestAppName = undefined;
-      writeStoredConfig(stored);
-
-      recordAuditLog({
-        adminEmail: params.adminEmail,
-        adminUid: params.adminUid,
-        action: 'TEST_META_CONFIG',
-        targetType: 'meta_config',
-        targetId: 'meta_platform',
-        targetName: 'Meta & Facebook API Settings',
-        details: `Meta API connection test failed: ${metaErr}`,
-      });
-
-      return {
-        ok: false,
-        error: metaErr,
-        config: getSanitizedMetaConfig(),
-      };
-    }
-
-    // Verify App metadata with the issued App Access Token (never persisted or returned)
-    let appName = `Meta App ${effective.appId}`;
-    try {
-      const appController = new AbortController();
-      const appTimer = setTimeout(() => appController.abort(), 8000);
-      try {
-        const appResp = await fetch(
-          `https://graph.facebook.com/${effective.graphApiVersion}/${encodeURIComponent(
-            effective.appId
-          )}?fields=id,name`,
-          {
-            headers: { Authorization: `Bearer ${tokenBody.access_token}` },
-            signal: appController.signal,
-          }
-        );
-        if (appResp.ok) {
-          const appData = (await appResp.json().catch(() => ({}))) as {
-            id?: string;
-            name?: string;
-          };
-          if (appData.name) {
-            appName = appData.name;
-          }
-        }
-      } finally {
-        clearTimeout(appTimer);
-      }
-    } catch {
-      // Non-fatal: client_credentials token verification already succeeded
-    }
-
-    const successMsg = `Verified connection to "${appName}" via Meta Graph ${effective.graphApiVersion}.`;
-    stored.lastTestAt = nowIso;
-    stored.lastTestOk = true;
-    stored.lastTestMessage = successMsg;
-    stored.lastTestAppName = appName;
-    writeStoredConfig(stored);
-
-    recordAuditLog({
-      adminEmail: params.adminEmail,
-      adminUid: params.adminUid,
-      action: 'TEST_META_CONFIG',
-      targetType: 'meta_config',
-      targetId: 'meta_platform',
-      targetName: 'Meta & Facebook API Settings',
-      details: successMsg,
-    });
-
-    return {
-      ok: true,
-      appName,
-      config: getSanitizedMetaConfig(),
-    };
-  } catch (err) {
-    const errMsg =
-      err instanceof Error && err.name === 'AbortError'
-        ? 'Timed out waiting for Meta Graph API response.'
-        : err instanceof Error
-        ? `Network error contacting Meta Graph API: ${err.message}`
-        : 'Unable to reach Meta Graph API.';
-
+  if (!verification.ok) {
+    const errMsg = verification.error || 'Meta credential verification failed.';
     stored.lastTestAt = nowIso;
     stored.lastTestOk = false;
     stored.lastTestMessage = errMsg;
     stored.lastTestAppName = undefined;
-    writeStoredConfig(stored);
+    await writeStoredConfig(stored);
 
-    recordAuditLog({
+    await recordAuditLog({
       adminEmail: params.adminEmail,
       adminUid: params.adminUid,
       action: 'TEST_META_CONFIG',
@@ -461,20 +444,35 @@ export async function testMetaPlatformConnection(params: {
     return {
       ok: false,
       error: errMsg,
-      config: getSanitizedMetaConfig(),
+      config: await getSanitizedMetaConfig(),
     };
   }
+
+  const appName = verification.appName || `Meta App ${effective.appId}`;
+  const successMsg = `Verified connection to "${appName}" via Meta Graph ${effective.graphApiVersion}.`;
+  stored.lastTestAt = nowIso;
+  stored.lastTestOk = true;
+  stored.lastTestMessage = successMsg;
+  stored.lastTestAppName = appName;
+  await writeStoredConfig(stored);
+
+  await recordAuditLog({
+    adminEmail: params.adminEmail,
+    adminUid: params.adminUid,
+    action: 'TEST_META_CONFIG',
+    targetType: 'meta_config',
+    targetId: 'meta_platform',
+    targetName: 'Meta & Facebook API Settings',
+    details: successMsg,
+  });
+
+  return {
+    ok: true,
+    appName,
+    config: await getSanitizedMetaConfig(),
+  };
 }
 
 export function classifyPlatformMetaError(status: number, rawBody: unknown) {
   return classifyMetaApiError(status, rawBody);
-}
-
-export async function verifyMetaAppCredentials(params: {
-  appId: string;
-  appSecret: string;
-  graphApiVersion?: string;
-}): Promise<{ ok: boolean; appName?: string; error?: string }> {
-  const res = await testMetaPlatformConnection({ adminEmail: 'system', adminUid: 'system' });
-  return { ok: res.ok, appName: res.appName, error: res.error };
 }

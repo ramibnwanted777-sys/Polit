@@ -10,6 +10,7 @@ interface CachedAccessToken {
 
 const globalStoreHolder = globalThis as typeof globalThis & {
   __opServerMemoryStore?: Map<string, Map<string, string>>;
+  __opAllowMemoryStoreForTest?: boolean;
   __opSaAccessToken?: CachedAccessToken | null;
 };
 
@@ -20,9 +21,29 @@ function getMemoryStore(): Map<string, Map<string, string>> {
   return globalStoreHolder.__opServerMemoryStore;
 }
 
+export function enableInMemoryServerStoreForTest(enabled: boolean): void {
+  globalStoreHolder.__opAllowMemoryStoreForTest = enabled;
+  if (!enabled) {
+    globalStoreHolder.__opServerMemoryStore = new Map();
+  }
+}
+
+export function isInMemoryServerStoreEnabledForTest(): boolean {
+  return Boolean(globalStoreHolder.__opAllowMemoryStoreForTest);
+}
+
 export function resetInMemoryServerStoreForTest(): void {
+  globalStoreHolder.__opAllowMemoryStoreForTest = true;
   globalStoreHolder.__opServerMemoryStore = new Map();
   globalStoreHolder.__opSaAccessToken = null;
+}
+
+function assertMemoryFallbackAllowed(): void {
+  if (!globalStoreHolder.__opAllowMemoryStoreForTest) {
+    throw new Error(
+      'FIRESTORE_SERVER_NOT_CONFIGURED: Missing FIREBASE_SERVICE_ACCOUNT_EMAIL or FIREBASE_PRIVATE_KEY for Firestore REST persistence.'
+    );
+  }
 }
 
 function getServiceAccountConfig(): { email: string; privateKeyPem: string } | null {
@@ -105,14 +126,22 @@ async function getGoogleServiceAccountAccessToken(): Promise<string | null> {
 
   const assertion = `${unsignedJwt}.${base64UrlEncodeBytes(new Uint8Array(signature))}`;
 
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }).toString(),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
@@ -231,6 +260,7 @@ function getFirestoreDocumentUrl(collection: string, docId?: string): string {
 export async function getServerDoc<T>(collection: string, docId: string): Promise<T | null> {
   const token = await getGoogleServiceAccountAccessToken();
   if (!token) {
+    assertMemoryFallbackAllowed();
     const col = getMemoryStore().get(collection);
     const raw = col?.get(docId);
     return raw ? (JSON.parse(raw) as T) : null;
@@ -253,6 +283,7 @@ export async function getServerDoc<T>(collection: string, docId: string): Promis
 export async function setServerDoc<T>(collection: string, docId: string, data: T): Promise<void> {
   const token = await getGoogleServiceAccountAccessToken();
   if (!token) {
+    assertMemoryFallbackAllowed();
     const store = getMemoryStore();
     let col = store.get(collection);
     if (!col) {
@@ -279,9 +310,52 @@ export async function setServerDoc<T>(collection: string, docId: string, data: T
   }
 }
 
+export async function createServerDocIfAbsent<T>(
+  collection: string,
+  docId: string,
+  data: T
+): Promise<boolean> {
+  const token = await getGoogleServiceAccountAccessToken();
+  if (!token) {
+    assertMemoryFallbackAllowed();
+    const store = getMemoryStore();
+    let col = store.get(collection);
+    if (!col) {
+      col = new Map();
+      store.set(collection, col);
+    }
+    if (col.has(docId)) return false;
+    col.set(docId, JSON.stringify(data));
+    return true;
+  }
+
+  const url = new URL(getFirestoreDocumentUrl(collection));
+  url.searchParams.set('documentId', docId);
+  const fields = toFirestoreDocumentFields(data);
+
+  const resp = await fetch(url.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+
+  if (resp.status === 409) {
+    return false;
+  }
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore CREATE ${collection}/${docId} failed (${resp.status}): ${txt}`);
+  }
+  return true;
+}
+
 export async function deleteServerDoc(collection: string, docId: string): Promise<void> {
   const token = await getGoogleServiceAccountAccessToken();
   if (!token) {
+    assertMemoryFallbackAllowed();
     getMemoryStore().get(collection)?.delete(docId);
     return;
   }
@@ -302,6 +376,7 @@ export async function listServerCollection<T>(
 ): Promise<{ id: string; data: T }[]> {
   const token = await getGoogleServiceAccountAccessToken();
   if (!token) {
+    assertMemoryFallbackAllowed();
     const col = getMemoryStore().get(collection);
     if (!col) return [];
     const results: { id: string; data: T }[] = [];
@@ -332,7 +407,7 @@ export async function listServerCollection<T>(
       nextPageToken?: string;
     };
     for (const doc of body.documents || []) {
-      const id = doc.name.split('/').pop() || '';
+      const id = decodeURIComponent(doc.name.split('/').pop() || '');
       if (id) {
         items.push({ id, data: fromFirestoreDocumentFields<T>(doc.fields) });
       }
