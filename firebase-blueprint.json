@@ -28,6 +28,38 @@
       },
       "required": ["email", "updatedAt"]
     },
+    "EditableDesign": {
+      "title": "EditableDesign",
+      "description": "User-saved layered SVG studio design",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "svgContent": { "type": "string", "maxLength": 300000 },
+        "aspectRatio": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "svgContent", "aspectRatio", "createdAt", "updatedAt"]
+    },
+    "GeminiChat": {
+      "title": "GeminiChat",
+      "description": "User-saved multi-turn Gemini assistant session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roleId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "systemInstruction": { "type": "string", "maxLength": 4000 },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "model", "roleId", "systemInstruction", "messages", "createdAt", "updatedAt"]
+    },
     "Business": {
       "title": "Business",
       "description": "Multi-tenant business workspace",
@@ -474,6 +506,14 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII for the user"
+    },
+    "/users/{userId}/editableDesigns/{designId}": {
+      "schema": { "$ref": "#/entities/EditableDesign" },
+      "description": "User-owned layered SVG designs created in Editable Layers studio"
+    },
+    "/users/{userId}/geminiChats/{chatId}": {
+      "schema": { "$ref": "#/entities/GeminiChat" },
+      "description": "User-owned Gemini chat sessions"
     },
     "/businesses/{businessId}": {
       "schema": { "$ref": "#/entities/Business" },
