@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { EncryptedSecret } from './cryptoVault';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -8,6 +10,41 @@ const MAX_OAUTH_SESSIONS = 1000;
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const OAUTH_SESSION_COOKIE_NAME = 'meta_oauth_session';
+
+const DEFAULT_VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
+const SESSIONS_FILE = path.resolve(DEFAULT_VAULT_DIR, 'oauth-page-sessions.json');
+
+function readSessionsFromDisk(): Map<string, PendingPageSelectionSession> {
+  try {
+    if (!fs.existsSync(SESSIONS_FILE)) return new Map();
+    const raw = fs.readFileSync(SESSIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, PendingPageSelectionSession>;
+    const map = new Map<string, PendingPageSelectionSession>();
+    const now = Date.now();
+    for (const [key, val] of Object.entries(parsed)) {
+      if (val && val.expiresAt > now) {
+        map.set(key, val);
+      }
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
+function writeSessionsToDisk(map: Map<string, PendingPageSelectionSession>): void {
+  try {
+    fs.mkdirSync(DEFAULT_VAULT_DIR, { recursive: true });
+    const obj: Record<string, PendingPageSelectionSession> = {};
+    const now = Date.now();
+    for (const [k, v] of map.entries()) {
+      if (v.expiresAt > now) obj[k] = v;
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj, null, 2), { mode: 0o600 });
+  } catch {
+    // Non-blocking
+  }
+}
 
 export interface PendingOAuthState {
   nonceHash: string;
@@ -31,13 +68,21 @@ export interface PendingPageSelectionSession {
   expiresAt: number;
 }
 
+export interface PendingOAuthLaunch {
+  nonce: string;
+  redirectUrl: string;
+  expiresAt: number;
+}
+
 const globalStore = globalThis as typeof globalThis & {
   __metaOAuthPendingStates?: Map<string, PendingOAuthState>;
   __metaOAuthPageSessions?: Map<string, PendingPageSelectionSession>;
+  __metaOAuthLaunches?: Map<string, PendingOAuthLaunch>;
 };
 
 const pendingStates = (globalStore.__metaOAuthPendingStates ??= new Map());
-const pendingPageSessions = (globalStore.__metaOAuthPageSessions ??= new Map());
+const pendingPageSessions = (globalStore.__metaOAuthPageSessions ??= readSessionsFromDisk());
+const pendingLaunches = (globalStore.__metaOAuthLaunches ??= new Map());
 
 export function getAppUrl(): string {
   const raw = process.env['APP_URL'] || 'http://localhost:3000';
@@ -48,10 +93,18 @@ export function getExpectedOrigin(): string {
   return new URL(getAppUrl()).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
+export function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  requestHost?: string
+): boolean {
   if (!originHeader) return false;
   try {
-    return originHeader === getExpectedOrigin();
+    if (originHeader === getExpectedOrigin()) return true;
+    if (requestHost) {
+      const originUrl = new URL(originHeader);
+      if (originUrl.host === requestHost) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -82,6 +135,34 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
     }
   }
   return cookies;
+}
+
+export function createOAuthLaunchToken(params: {
+  nonce: string;
+  redirectUrl: string;
+}): string {
+  const now = Date.now();
+  for (const [k, v] of pendingLaunches.entries()) {
+    if (v.expiresAt <= now) pendingLaunches.delete(k);
+  }
+  const launchToken = crypto.randomBytes(24).toString('hex');
+  pendingLaunches.set(launchToken, {
+    nonce: params.nonce,
+    redirectUrl: params.redirectUrl,
+    expiresAt: now + 5 * 60 * 1000,
+  });
+  return launchToken;
+}
+
+export function consumeOAuthLaunchToken(
+  launchToken: string | undefined
+): PendingOAuthLaunch | null {
+  if (!launchToken) return null;
+  const entry = pendingLaunches.get(launchToken);
+  if (!entry) return null;
+  pendingLaunches.delete(launchToken);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry;
 }
 
 export function createOAuthState(params: {
@@ -159,6 +240,7 @@ export function createPendingPageSession(params: {
     pages: params.pages,
     expiresAt: now + OAUTH_SESSION_TTL_MS,
   });
+  writeSessionsToDisk(pendingPageSessions);
   return sessionId;
 }
 
@@ -166,25 +248,63 @@ export function getPendingPageSession(
   sessionId: string | undefined
 ): PendingPageSelectionSession | null {
   if (!sessionId) return null;
-  const entry = pendingPageSessions.get(sessionId);
+  let entry = pendingPageSessions.get(sessionId);
+  if (!entry) {
+    const fromDisk = readSessionsFromDisk();
+    entry = fromDisk.get(sessionId);
+    if (entry) {
+      pendingPageSessions.set(sessionId, entry);
+    }
+  }
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     pendingPageSessions.delete(sessionId);
+    writeSessionsToDisk(pendingPageSessions);
     return null;
   }
   return entry;
 }
 
+export function findPendingPageSessionForOwner(
+  businessId: string,
+  ownerUid: string
+): { sessionId: string; session: PendingPageSelectionSession } | null {
+  const now = Date.now();
+  const disk = readSessionsFromDisk();
+  for (const [sid, entry] of disk.entries()) {
+    if (!pendingPageSessions.has(sid)) {
+      pendingPageSessions.set(sid, entry);
+    }
+  }
+  let matched: { sessionId: string; session: PendingPageSelectionSession } | null = null;
+  for (const [sid, entry] of pendingPageSessions.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingPageSessions.delete(sid);
+      continue;
+    }
+    if (entry.businessId === businessId && entry.ownerUid === ownerUid) {
+      if (!matched || entry.expiresAt > matched.session.expiresAt) {
+        matched = { sessionId: sid, session: entry };
+      }
+    }
+  }
+  return matched;
+}
+
 export function deletePendingPageSession(sessionId: string | undefined): void {
-  if (sessionId) pendingPageSessions.delete(sessionId);
+  if (sessionId) {
+    pendingPageSessions.delete(sessionId);
+    writeSessionsToDisk(pendingPageSessions);
+  }
 }
 
 export function renderOAuthCallbackHtml(
   success: boolean,
-  errorMessage?: string
+  errorMessage?: string,
+  sessionId?: string
 ): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? { type: 'OAUTH_AUTH_SUCCESS', sessionId }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Meta authentication failed' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
@@ -194,13 +314,24 @@ export function renderOAuthCallbackHtml(
   return `<!doctype html>
 <html>
   <head><meta charset="utf-8" /><title>Meta OAuth Callback</title></head>
-  <body style="font-family: system-ui, sans-serif; padding: 24px; color: #172033;">
+  <body style="font-family: system-ui, sans-serif; padding: 24px; color: #172033; text-align: center;">
     <script>
       (function () {
         var msg = ${safeJson};
         if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
-          window.close();
+          try {
+            if (msg.sessionId && window.opener.sessionStorage) {
+              window.opener.sessionStorage.setItem('meta_oauth_pending_session', msg.sessionId);
+            }
+          } catch (e) {}
+          try {
+            window.opener.postMessage(msg, '*');
+          } catch (err) {
+            window.opener.postMessage(msg, window.location.origin);
+          }
+          setTimeout(function() {
+            window.close();
+          }, 600);
         } else {
           window.location.href = '/';
         }

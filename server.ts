@@ -32,6 +32,7 @@ import {
   isGeminiConfiguredOnServer,
 } from './src/server/providers';
 import {
+  getAuthorizedAdminEmails,
   requireAuthenticatedUser,
   requirePlatformAdmin,
   requireSuperAdmin,
@@ -97,10 +98,14 @@ import {
 import {
   OAUTH_SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
+  consumeOAuthLaunchToken,
   consumeOAuthState,
+  createOAuthLaunchToken,
   createOAuthState,
   createPendingPageSession,
   deletePendingPageSession,
+  findPendingPageSessionForOwner,
+  getAppUrl,
   getPendingPageSession,
   getRedirectUri,
   isAllowedRequestOrigin,
@@ -1250,12 +1255,36 @@ app.get(
       state,
     });
 
+    const fbDialogUrl = `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`;
+    const launchToken = createOAuthLaunchToken({ nonce, redirectUrl: fbDialogUrl });
+    const launchBase = process.env['APP_URL']
+      ? getAppUrl()
+      : `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+
     return res.json({
       ok: true,
-      url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
+      url: `${launchBase}/api/integrations/messenger/oauth/launch?launch=${encodeURIComponent(launchToken)}`,
     });
   }
 );
+
+app.get('/api/integrations/messenger/oauth/launch', (req, res) => {
+  const launchToken = typeof req.query['launch'] === 'string' ? req.query['launch'] : undefined;
+  const entry = consumeOAuthLaunchToken(launchToken);
+  if (!entry) {
+    return res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Invalid or expired OAuth launch link. Please try connecting again.'));
+  }
+
+  res.cookie(STATE_COOKIE_NAME, entry.nonce, {
+    ...STATE_COOKIE_BASE,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  return res.redirect(entry.redirectUrl);
+});
 
 app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
@@ -1382,7 +1411,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       maxAge: 15 * 60 * 1000,
     });
 
-    return res.type('html').send(renderOAuthCallbackHtml(true));
+    return res.type('html').send(renderOAuthCallbackHtml(true, undefined, sessionId));
   } catch (err) {
     const safeMsg = err instanceof Error ? err.message : 'Meta OAuth failed';
     console.error('[Meta OAuth] Callback failed:', safeMsg);
@@ -1403,22 +1432,48 @@ app.get(
     if (!verified) return;
 
     const cookies = parseCookieHeader(req.header('cookie'));
-    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
-    const session = getPendingPageSession(sid);
-    if (
-      !session ||
-      session.ownerUid !== verified.authUser.uid ||
-      session.businessId !== verified.businessId
-    ) {
+    let sid =
+      (typeof req.query['sessionId'] === 'string' ? req.query['sessionId'] : undefined) ||
+      req.header('x-meta-oauth-session') ||
+      cookies[OAUTH_SESSION_COOKIE_NAME];
+    let session = getPendingPageSession(sid);
+    if (!session) {
+      const ownerFallback = findPendingPageSessionForOwner(
+        verified.businessId,
+        verified.authUser.uid
+      );
+      if (ownerFallback) {
+        sid = ownerFallback.sessionId;
+        session = ownerFallback.session;
+      }
+    }
+    if (!session) {
       return res.status(404).json({
         ok: false,
-        error: 'No active Facebook Page selection session found. Please click Connect Facebook Page again.',
+        error:
+          'No active Facebook Page selection session found. Please click Connect Facebook Page again.',
+        errorAr:
+          'لم يتم العثور على جلسة ربط نشطة لصفحة فيسبوك. يرجى الضغط على "ربط صفحة فيسبوك" والمحاولة مجدداً.',
+      });
+    }
+
+    const isPlatformAdmin = getAuthorizedAdminEmails().has(verified.authUser.email.toLowerCase());
+    if (
+      session.businessId !== verified.businessId &&
+      session.ownerUid !== verified.authUser.uid &&
+      !isPlatformAdmin
+    ) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Session belongs to a different store or user.',
+        errorAr: 'جلسة الربط لا تخص هذا المتجر أو المستخدم.',
       });
     }
 
     // Never expose Page access tokens to the client
     return res.json({
       ok: true,
+      sessionId: sid,
       pages: session.pages.map((p) => ({
         id: p.id,
         name: p.name,
@@ -1438,11 +1493,15 @@ app.post(
   '/api/integrations/messenger/oauth/select-page',
   requireAuthenticatedUser,
   async (req, res) => {
-    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req.get('host'))) {
       return res.status(403).json({ ok: false, error: 'Forbidden origin.' });
     }
 
-    const { businessId, pageId } = req.body as { businessId?: string; pageId?: string };
+    const { businessId, pageId, sessionId } = req.body as {
+      businessId?: string;
+      pageId?: string;
+      sessionId?: string;
+    };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
 
@@ -1451,16 +1510,40 @@ app.post(
     }
 
     const cookies = parseCookieHeader(req.header('cookie'));
-    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
-    const session = getPendingPageSession(sid);
-    if (
-      !session ||
-      session.ownerUid !== verified.authUser.uid ||
-      session.businessId !== verified.businessId
-    ) {
+    let sid =
+      (typeof sessionId === 'string' ? sessionId : undefined) ||
+      req.header('x-meta-oauth-session') ||
+      cookies[OAUTH_SESSION_COOKIE_NAME];
+    let session = getPendingPageSession(sid);
+    if (!session) {
+      const ownerFallback = findPendingPageSessionForOwner(
+        verified.businessId,
+        verified.authUser.uid
+      );
+      if (ownerFallback) {
+        sid = ownerFallback.sessionId;
+        session = ownerFallback.session;
+      }
+    }
+    if (!session) {
       return res.status(400).json({
         ok: false,
         error: 'Page selection session expired. Please reconnect your Facebook Page.',
+        errorAr:
+          'انتهت صلاحية جلسة اختيار الصفحة. يرجى الضغط على "ربط صفحة فيسبوك" واختيار الصفحة مجدداً.',
+      });
+    }
+
+    const isPlatformAdmin = getAuthorizedAdminEmails().has(verified.authUser.email.toLowerCase());
+    if (
+      session.businessId !== verified.businessId &&
+      session.ownerUid !== verified.authUser.uid &&
+      !isPlatformAdmin
+    ) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Session belongs to a different store or user.',
+        errorAr: 'جلسة الربط لا تخص هذا المتجر أو المستخدم.',
       });
     }
 

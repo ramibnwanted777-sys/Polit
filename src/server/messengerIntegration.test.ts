@@ -23,10 +23,13 @@ import {
   testMetaPlatformConnection,
 } from './metaConfigManager';
 import {
+  consumeOAuthLaunchToken,
   consumeOAuthState,
+  createOAuthLaunchToken,
   createOAuthState,
   createPendingPageSession,
   deletePendingPageSession,
+  findPendingPageSessionForOwner,
   getPendingPageSession,
   getRedirectUri,
   isAllowedRequestOrigin,
@@ -49,7 +52,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
   const secretPageToken = 'EAAB_MOCK_SECRET_PAGE_TOKEN_DO_NOT_LEAK_12345';
   const appSecret = 'meta_test_app_secret_987654321';
 
-  await t.test('1. OAuth state/nonce CSRF protection & origin check', () => {
+  await t.test('1. OAuth state/nonce CSRF protection, launch token & origin check', () => {
     const prevAppUrl = process.env['APP_URL'];
     process.env['APP_URL'] = 'https://ais-dev-example.run.app/';
 
@@ -59,12 +62,28 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
         'https://ais-dev-example.run.app/auth/callback'
       );
       assert.equal(isAllowedRequestOrigin('https://ais-dev-example.run.app'), true);
+      assert.equal(
+        isAllowedRequestOrigin('https://ais-pre-example.run.app', 'ais-pre-example.run.app'),
+        true
+      );
       assert.equal(isAllowedRequestOrigin('https://evil.attacker.com'), false);
+      assert.equal(
+        isAllowedRequestOrigin('https://evil.attacker.com', 'ais-pre-example.run.app'),
+        false
+      );
 
       const { state, nonce } = createOAuthState({
         businessId: testBizId,
         ownerUid: testUidA,
       });
+
+      const launchToken = createOAuthLaunchToken({
+        nonce,
+        redirectUrl: 'https://www.facebook.com/v21.0/dialog/oauth?state=' + state,
+      });
+      const consumedLaunch = consumeOAuthLaunchToken(launchToken);
+      assert.equal(consumedLaunch?.nonce, nonce);
+      assert.equal(consumeOAuthLaunchToken(launchToken), null);
 
       // Wrong nonce must fail & consume single-use state
       const wrong = consumeOAuthState(state, 'wrong_nonce_value');
@@ -83,8 +102,9 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
         assert.equal(ok.ownerUid, testUidA);
       }
 
-      const html = renderOAuthCallbackHtml(true);
+      const html = renderOAuthCallbackHtml(true, undefined, 'sess_test_123');
       assert.ok(html.includes('OAUTH_AUTH_SUCCESS'));
+      assert.ok(html.includes('sess_test_123'));
       assert.ok(html.includes('window.location.origin'));
       assert.equal(html.includes(secretPageToken), false);
     } finally {
@@ -93,7 +113,7 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     }
   });
 
-  await t.test('2. Pending Page OAuth session keeps Page tokens encrypted', () => {
+  await t.test('2. Pending Page OAuth session keeps Page tokens encrypted & supports owner fallback', () => {
     const sid = createPendingPageSession({
       businessId: testBizId,
       ownerUid: testUidA,
@@ -110,8 +130,14 @@ test('Facebook Messenger Integration Security, OAuth, Webhook & Send API Suite',
     assert.ok(session);
     assert.equal(session.pages[0].name, 'Test Boutique Page');
     assert.notEqual(session.pages[0].encryptedAccessToken.ciphertext, secretPageToken);
+
+    const ownerMatch = findPendingPageSessionForOwner(testBizId, testUidA);
+    assert.equal(ownerMatch?.sessionId, sid);
+    assert.equal(findPendingPageSessionForOwner(testBizId, testUidB), null);
+
     deletePendingPageSession(sid);
     assert.equal(getPendingPageSession(sid), null);
+    assert.equal(findPendingPageSessionForOwner(testBizId, testUidA), null);
   });
 
   await t.test('3. Store ownership enforcement blocks cross-store access', async () => {

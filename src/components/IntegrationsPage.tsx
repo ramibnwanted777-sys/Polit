@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Shield,
   Unlink,
+  X,
 } from 'lucide-react';
 import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/demoSeed';
@@ -36,7 +37,27 @@ interface IntegrationsPageProps {
 }
 
 function isTrustedOAuthOrigin(origin: string): boolean {
-  return typeof window !== 'undefined' && origin === window.location.origin;
+  if (typeof window === 'undefined') return false;
+  if (!origin) return false;
+  if (origin === window.location.origin) return true;
+  try {
+    const originHost = new URL(origin).hostname;
+    const currentHost = window.location.hostname;
+    if (originHost === currentHost) return true;
+    if (
+      originHost.endsWith('.workers.dev') ||
+      originHost.endsWith('.run.app') ||
+      originHost.endsWith('.web.app') ||
+      originHost.endsWith('.firebaseapp.com') ||
+      originHost === 'localhost' ||
+      originHost === '127.0.0.1'
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
@@ -67,6 +88,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const messageHandledRef = useRef(false);
+  const activeSessionIdRef = useRef<string | null>(null);
 
   const stopPopupPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -92,39 +115,57 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     [onUpdateWorkspace]
   );
 
-  const loadAuthorizedFacebookPages = useCallback(async (): Promise<boolean> => {
-    try {
-      const headers = await authHeaders();
-      const res = await fetch(
-        `/api/integrations/messenger/oauth/pages?businessId=${encodeURIComponent(
-          workspace.business.id
-        )}`,
-        {
-          headers,
-          credentials: 'include',
+  const loadAuthorizedFacebookPages = useCallback(
+    async (sessionIdOverride?: string): Promise<boolean> => {
+      try {
+        const sid = sessionIdOverride || activeSessionIdRef.current;
+        const headers = await authHeaders();
+        if (sid) {
+          headers['x-meta-oauth-session'] = sid;
         }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        pages?: AdministeredMetaPage[];
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !Array.isArray(data.pages)) {
-        if (data.error) {
-          setOauthError(data.error);
-          onToast(data.error, 'error');
+        const queryParams = new URLSearchParams({
+          businessId: workspace.business.id,
+        });
+        if (sid) {
+          queryParams.set('sessionId', sid);
         }
+        const res = await fetch(
+          `/api/integrations/messenger/oauth/pages?${queryParams.toString()}`,
+          {
+            headers,
+            credentials: 'include',
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sessionId?: string;
+          pages?: AdministeredMetaPage[];
+          error?: string;
+          errorAr?: string;
+        };
+        if (!res.ok || !data.ok || !Array.isArray(data.pages)) {
+          const errMsg =
+            language === 'ar'
+              ? data.errorAr || data.error || 'تعذر استرجاع صفحات فيسبوك المتاحة.'
+              : data.error || 'Could not load authorized Facebook Pages.';
+          setOauthError(errMsg);
+          onToast(errMsg, 'error');
+          return false;
+        }
+        if (data.sessionId) {
+          activeSessionIdRef.current = data.sessionId;
+        }
+        setAvailablePages(data.pages);
+        setSelectedPageId(data.pages[0]?.id || '');
+        setPagePickerOpen(true);
+        setOauthError(null);
+        return true;
+      } catch {
         return false;
       }
-      setAvailablePages(data.pages);
-      setSelectedPageId(data.pages[0]?.id || '');
-      setPagePickerOpen(true);
-      setOauthError(null);
-      return true;
-    } catch {
-      return false;
-    }
-  }, [authHeaders, onToast, workspace.business.id]);
+    },
+    [authHeaders, language, onToast, workspace.business.id]
+  );
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -132,15 +173,27 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       if (!popupRef.current || event.source !== popupRef.current) return;
 
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        messageHandledRef.current = true;
         stopPopupPolling();
         popupRef.current = null;
         setOauthConnecting(false);
-        void loadAuthorizedFacebookPages();
+        const sid = event.data?.sessionId;
+        if (sid) {
+          activeSessionIdRef.current = sid;
+        }
+        void loadAuthorizedFacebookPages(sid);
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        messageHandledRef.current = true;
         stopPopupPolling();
         popupRef.current = null;
         setOauthConnecting(false);
-        const errMsg = String(event.data?.error || 'Meta OAuth authentication failed.');
+        const rawErr = String(event.data?.error || '');
+        const errMsg =
+          language === 'ar'
+            ? rawErr.includes('No manageable Facebook Pages')
+              ? 'لم يتم العثور على أي صفحات فيسبوك تملك صلاحيات إدارتها في هذا الحساب. يرجى التأكد من إنشاء صفحة فيسبوك ومنح إذن إدارتها لـ OrderPilot.'
+              : rawErr || 'فشل إتمام ربط حساب Facebook.'
+            : rawErr || 'Meta OAuth authentication failed.';
         setOauthError(errMsg);
         onToast(errMsg, 'error');
       }
@@ -151,7 +204,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       window.removeEventListener('message', handleMessage);
       stopPopupPolling();
     };
-  }, [loadAuthorizedFacebookPages, onToast, stopPopupPolling]);
+  }, [language, loadAuthorizedFacebookPages, onToast, stopPopupPolling]);
 
   const handleStartMetaOAuth = async () => {
     if (!isCloudAuth || workspace.business.isDemo) {
@@ -166,6 +219,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
     setOauthError(null);
     setOauthConnecting(true);
+    messageHandledRef.current = false;
+    activeSessionIdRef.current = null;
     try {
       if (onSyncStoreContext) {
         await onSyncStoreContext();
@@ -212,7 +267,24 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         stopPopupPolling();
         popupRef.current = null;
         setOauthConnecting(false);
-        await loadAuthorizedFacebookPages();
+
+        // If postMessage already handled the event, nothing left to do
+        if (messageHandledRef.current) return;
+
+        // Check fallback session saved in window.sessionStorage by the popup
+        let fallbackSid: string | null = null;
+        try {
+          fallbackSid = window.sessionStorage?.getItem('meta_oauth_pending_session') || null;
+          if (fallbackSid) {
+            window.sessionStorage?.removeItem('meta_oauth_pending_session');
+          }
+        } catch {}
+
+        if (fallbackSid) {
+          activeSessionIdRef.current = fallbackSid;
+        }
+        // Always attempt server-side session lookup (supports cookie, sessionId, and owner-scoped fallback)
+        await loadAuthorizedFacebookPages(fallbackSid || undefined);
       }, 500);
     } catch (err) {
       setOauthConnecting(false);
@@ -227,7 +299,11 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     if (!selectedPageId) return;
     setSelectingPage(true);
     try {
+      const sid = activeSessionIdRef.current;
       const headers = await authHeaders();
+      if (sid) {
+        headers['x-meta-oauth-session'] = sid;
+      }
       const res = await fetch('/api/integrations/messenger/oauth/select-page', {
         method: 'POST',
         headers: {
@@ -238,12 +314,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         body: JSON.stringify({
           businessId: workspace.business.id,
           pageId: selectedPageId,
+          sessionId: sid || undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         warning?: string;
         error?: string;
+        errorAr?: string;
         integration?: {
           status: 'connected' | 'disconnected' | 'error';
           accountName: string;
@@ -257,7 +335,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       };
 
       if (!res.ok || !data.ok || !data.integration) {
-        const errMsg = data.error || 'Failed to connect selected Facebook Page.';
+        const errMsg =
+          language === 'ar'
+            ? data.errorAr || data.error || 'تعذر ربط صفحة فيسبوك المختارة.'
+            : data.error || 'Failed to connect selected Facebook Page.';
         setOauthError(errMsg);
         onToast(errMsg, 'error');
         return;
@@ -495,10 +576,20 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       {oauthError && (
         <div
           role="alert"
-          className="rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] px-4 py-3 text-xs text-[#E5484D] flex items-start gap-2.5"
+          className="rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] px-4 py-3 text-xs text-[#E5484D] flex items-start justify-between gap-2.5"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="flex-1">{oauthError}</div>
+          <div className="flex items-start gap-2.5 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="flex-1">{oauthError}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOauthError(null)}
+            className="text-[#E5484D] hover:opacity-75 p-0.5 cursor-pointer shrink-0"
+            aria-label="إغلاق التنبيه"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
