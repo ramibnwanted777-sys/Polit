@@ -477,7 +477,7 @@ export function applySmartAutoPilot(
           `ضبط اللغة (${lang.toUpperCase()}) والعملة (${nextWorkspace.business.currency}) والمنطقة الزمنية (${timezone})`,
           'تجهيز تعليمات الموظف الذكي وقواعد الأمان ومنع اختلاق الأسعار',
           'تفعيل قواعد مسودات الطلبات وتنبيهات المخزون وتصعيد الشكاوى',
-          'ربط المتجر بمحرك الذكاء المجاني المُدار عبر المنصة دون الحاجة لمفاتيح API',
+          'ربط المتجر بمحرك الذكاء الاصطناعي المُدار عبر المنصة دون الحاجة لمفاتيح API',
         ]
       : [
           `Applied category templates (${preset.categoryId}) and editable FAQs`,

@@ -1,17 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MetaConfigFieldSource, MetaPlatformConfigStatus } from '../shared/types';
+import type {
+  MetaConfigFieldSource,
+  MetaPlatformConfigStatus,
+  MetaWebhookDiagnostics,
+} from '../shared/types';
 import { maskApiKey } from '../shared/security';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
 import { getAppUrl, getRedirectUri } from './metaOAuth';
-import { recordAuditLog } from './superAdminSystem';
 
 const DEFAULT_VAULT_DIR = path.resolve(process.cwd(), '.orderpilot-vault');
-const DEFAULT_META_CONFIG_FILE = path.resolve(DEFAULT_VAULT_DIR, 'meta-platform-config.json');
+const DEFAULT_BUSINESS_CONFIGS_FILE = path.resolve(
+  DEFAULT_VAULT_DIR,
+  'meta-business-configs.json'
+);
+const LEGACY_PLATFORM_CONFIG_FILE = path.resolve(
+  DEFAULT_VAULT_DIR,
+  'meta-platform-config.json'
+);
 const DEFAULT_GRAPH_API_VERSION = 'v21.0';
 const GRAPH_VERSION_PATTERN = /^v\d+\.\d+$/;
+const GLOBAL_BUCKET_KEY = '__platform__';
 
-interface StoredMetaPlatformConfig {
+interface StoredMetaConfigEntry {
   appId?: string;
   encryptedAppSecret?: EncryptedSecret;
   encryptedWebhookVerifyToken?: EncryptedSecret;
@@ -20,9 +31,12 @@ interface StoredMetaPlatformConfig {
   lastTestOk?: boolean;
   lastTestMessage?: string;
   lastTestAppName?: string;
+  webhookDiagnostics?: MetaWebhookDiagnostics;
   updatedAt?: string;
   updatedBy?: string;
 }
+
+type BusinessConfigMap = Record<string, StoredMetaConfigEntry>;
 
 export interface EffectiveMetaCredentials {
   appId: string;
@@ -38,29 +52,81 @@ export interface EffectiveMetaCredentials {
 let customConfigPathForTest: string | null = null;
 
 function getConfigFilePath(): string {
-  return customConfigPathForTest || DEFAULT_META_CONFIG_FILE;
+  return customConfigPathForTest || DEFAULT_BUSINESS_CONFIGS_FILE;
 }
 
 export function setMetaConfigVaultPathForTest(filePath: string | null): void {
   customConfigPathForTest = filePath;
 }
 
-function readStoredConfig(): StoredMetaPlatformConfig {
+function readLegacyPlatformEntry(): StoredMetaConfigEntry {
+  if (customConfigPathForTest) return {};
   try {
-    const filePath = getConfigFilePath();
-    if (!fs.existsSync(filePath)) return {};
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as StoredMetaPlatformConfig;
+    if (!fs.existsSync(LEGACY_PLATFORM_CONFIG_FILE)) return {};
+    const raw = fs.readFileSync(LEGACY_PLATFORM_CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as StoredMetaConfigEntry;
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
   }
 }
 
-function writeStoredConfig(config: StoredMetaPlatformConfig): void {
+function readAllBusinessConfigs(): BusinessConfigMap {
+  try {
+    const filePath = getConfigFilePath();
+    if (!fs.existsSync(filePath)) return {};
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+
+    // Support migrating a flat legacy single-object file if passed cleanly
+    if (
+      'appId' in parsed ||
+      'encryptedAppSecret' in parsed ||
+      'encryptedWebhookVerifyToken' in parsed
+    ) {
+      return { [GLOBAL_BUCKET_KEY]: parsed as StoredMetaConfigEntry };
+    }
+    return parsed as BusinessConfigMap;
+  } catch {
+    return {};
+  }
+}
+
+function writeAllBusinessConfigs(configs: BusinessConfigMap): void {
   const filePath = getConfigFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  fs.writeFileSync(filePath, JSON.stringify(configs, null, 2), { mode: 0o600 });
+}
+
+function getStoredEntry(businessId?: string): StoredMetaConfigEntry {
+  const all = readAllBusinessConfigs();
+  const cleanBiz = businessId?.trim();
+  if (cleanBiz && all[cleanBiz]) {
+    return all[cleanBiz];
+  }
+  return {};
+}
+
+function getPlatformFallbackEntry(): StoredMetaConfigEntry {
+  const all = readAllBusinessConfigs();
+  if (all[GLOBAL_BUCKET_KEY]) {
+    return all[GLOBAL_BUCKET_KEY];
+  }
+  return readLegacyPlatformEntry();
+}
+
+function updateStoredEntry(
+  businessId: string | undefined,
+  updater: (current: StoredMetaConfigEntry) => StoredMetaConfigEntry
+): StoredMetaConfigEntry {
+  const key = businessId?.trim() || GLOBAL_BUCKET_KEY;
+  const all = readAllBusinessConfigs();
+  const current = all[key] || {};
+  const next = updater(current);
+  all[key] = next;
+  writeAllBusinessConfigs(all);
+  return next;
 }
 
 export function normalizeGraphApiVersion(input?: string): string {
@@ -76,66 +142,58 @@ export function isValidGraphApiVersion(input: string): boolean {
   return GRAPH_VERSION_PATTERN.test(prefixed);
 }
 
-export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
-  const stored = readStoredConfig();
+function safeDecrypt(secret?: EncryptedSecret): string {
+  if (!secret) return '';
+  try {
+    return decryptSecret(secret).trim();
+  } catch {
+    return '';
+  }
+}
 
-  // App ID: vault overrides env
-  const vaultAppId = stored.appId?.trim() || '';
+export function getEffectiveMetaCredentials(businessId?: string): EffectiveMetaCredentials {
+  const stored = getStoredEntry(businessId);
+  const legacy = businessId ? getPlatformFallbackEntry() : getPlatformFallbackEntry();
+
+  // App ID: store vault -> legacy platform vault (non-test) -> env
+  const storeAppId = stored.appId?.trim() || '';
+  const legacyAppId = legacy.appId?.trim() || '';
   const envAppId = process.env['META_APP_ID']?.trim() || '';
-  const appId = vaultAppId || envAppId;
-  const appIdSource: MetaConfigFieldSource = vaultAppId
+  const appId = storeAppId || legacyAppId || envAppId;
+  const appIdSource: MetaConfigFieldSource = storeAppId
+    ? 'vault'
+    : legacyAppId
     ? 'vault'
     : envAppId
     ? 'env'
     : 'none';
 
-  // App Secret: vault overrides env
-  let vaultSecret = '';
-  if (stored.encryptedAppSecret) {
-    try {
-      vaultSecret = decryptSecret(stored.encryptedAppSecret).trim();
-    } catch {
-      vaultSecret = '';
-    }
-  }
+  // App Secret: store vault -> legacy platform vault -> env
+  const storeSecret = safeDecrypt(stored.encryptedAppSecret);
+  const legacySecret = safeDecrypt(legacy.encryptedAppSecret);
   const envSecret = process.env['META_APP_SECRET']?.trim() || '';
-  const appSecret = vaultSecret || envSecret;
-  const appSecretSource: MetaConfigFieldSource = vaultSecret
-    ? 'vault'
-    : envSecret
-    ? 'env'
-    : 'none';
+  const appSecret = storeSecret || legacySecret || envSecret;
+  const appSecretSource: MetaConfigFieldSource =
+    storeSecret || legacySecret ? 'vault' : envSecret ? 'env' : 'none';
 
-  // Webhook Verify Token: vault overrides env
-  let vaultVerifyToken = '';
-  if (stored.encryptedWebhookVerifyToken) {
-    try {
-      vaultVerifyToken = decryptSecret(stored.encryptedWebhookVerifyToken).trim();
-    } catch {
-      vaultVerifyToken = '';
-    }
-  }
+  // Webhook Verify Token: store vault -> legacy platform vault -> env
+  const storeVerify = safeDecrypt(stored.encryptedWebhookVerifyToken);
+  const legacyVerify = safeDecrypt(legacy.encryptedWebhookVerifyToken);
   const envVerifyToken = process.env['META_WEBHOOK_VERIFY_TOKEN']?.trim() || '';
-  const webhookVerifyToken = vaultVerifyToken || envVerifyToken;
-  const webhookVerifyTokenSource: MetaConfigFieldSource = vaultVerifyToken
-    ? 'vault'
-    : envVerifyToken
-    ? 'env'
-    : 'none';
+  const webhookVerifyToken = storeVerify || legacyVerify || envVerifyToken;
+  const webhookVerifyTokenSource: MetaConfigFieldSource =
+    storeVerify || legacyVerify ? 'vault' : envVerifyToken ? 'env' : 'none';
 
-  // Graph API Version: vault overrides env, defaults to v21.0
-  const vaultVersion = stored.graphApiVersion?.trim() || '';
+  // Graph API Version: store vault -> legacy platform vault -> env -> default
+  const storeVersion = stored.graphApiVersion?.trim() || '';
+  const legacyVersion = legacy.graphApiVersion?.trim() || '';
   const envVersion = process.env['META_GRAPH_API_VERSION']?.trim() || '';
-  const graphApiVersion = vaultVersion
-    ? normalizeGraphApiVersion(vaultVersion)
-    : envVersion
-    ? normalizeGraphApiVersion(envVersion)
+  const chosenVersion = storeVersion || legacyVersion || envVersion;
+  const graphApiVersion = chosenVersion
+    ? normalizeGraphApiVersion(chosenVersion)
     : DEFAULT_GRAPH_API_VERSION;
-  const graphApiVersionSource: MetaConfigFieldSource = vaultVersion
-    ? 'vault'
-    : envVersion
-    ? 'env'
-    : 'default';
+  const graphApiVersionSource: MetaConfigFieldSource =
+    storeVersion || legacyVersion ? 'vault' : envVersion ? 'env' : 'default';
 
   return {
     appId,
@@ -149,9 +207,30 @@ export function getEffectiveMetaCredentials(): EffectiveMetaCredentials {
   };
 }
 
-export function getSanitizedMetaConfig(): MetaPlatformConfigStatus {
-  const stored = readStoredConfig();
-  const effective = getEffectiveMetaCredentials();
+function defaultDiagnostics(diag?: Partial<MetaWebhookDiagnostics>): MetaWebhookDiagnostics {
+  return {
+    lastVerifyAt: diag?.lastVerifyAt,
+    lastVerifyOk: diag?.lastVerifyOk,
+    lastWebhookAt: diag?.lastWebhookAt,
+    lastWebhookPageId: diag?.lastWebhookPageId,
+    lastWebhookSenderId: diag?.lastWebhookSenderId,
+    lastWebhookPreview: diag?.lastWebhookPreview,
+    lastSignatureValid: diag?.lastSignatureValid,
+    lastAiReplyAt: diag?.lastAiReplyAt,
+    lastAiReplyOk: diag?.lastAiReplyOk,
+    lastAiReplyError: diag?.lastAiReplyError,
+    totalWebhooksReceived: diag?.totalWebhooksReceived ?? 0,
+    totalAiRepliesSent: diag?.totalAiRepliesSent ?? 0,
+  };
+}
+
+export function getSanitizedMetaConfig(
+  businessId?: string,
+  originOverride?: string
+): MetaPlatformConfigStatus {
+  const cleanBiz = businessId?.trim();
+  const stored = getStoredEntry(cleanBiz);
+  const effective = getEffectiveMetaCredentials(cleanBiz);
 
   const hasAppSecret = Boolean(effective.appSecret);
   const hasWebhookVerifyToken = Boolean(effective.webhookVerifyToken);
@@ -180,7 +259,14 @@ export function getSanitizedMetaConfig(): MetaPlatformConfigStatus {
     configStatus = 'partial';
   }
 
+  const baseUrl = (originOverride || getAppUrl()).replace(/\/+$/, '');
+  const oauthRedirectUri = originOverride ? `${baseUrl}/auth/callback` : getRedirectUri('/auth/callback');
+  const webhookCallbackUrl = cleanBiz
+    ? `${baseUrl}/api/webhooks/messenger?businessId=${encodeURIComponent(cleanBiz)}`
+    : `${baseUrl}/api/webhooks/messenger`;
+
   return {
+    businessId: cleanBiz,
     appId: effective.appId,
     appIdSource: effective.appIdSource,
     hasAppSecret,
@@ -191,31 +277,29 @@ export function getSanitizedMetaConfig(): MetaPlatformConfigStatus {
     webhookVerifyTokenSource: effective.webhookVerifyTokenSource,
     graphApiVersion: effective.graphApiVersion,
     graphApiVersionSource: effective.graphApiVersionSource,
-    oauthRedirectUri: getRedirectUri('/auth/callback'),
-    webhookCallbackUrl: `${getAppUrl()}/api/webhooks/messenger`,
+    oauthRedirectUri,
+    webhookCallbackUrl,
     configStatus,
     lastTestAt: stored.lastTestAt,
     lastTestOk: stored.lastTestOk,
     lastTestMessage: stored.lastTestMessage,
     lastTestAppName: stored.lastTestAppName,
+    webhookDiagnostics: defaultDiagnostics(stored.webhookDiagnostics),
     updatedAt: stored.updatedAt,
     updatedBy: stored.updatedBy,
   };
 }
 
-export function saveMetaPlatformConfig(params: {
+export function saveMetaBusinessConfig(params: {
+  businessId?: string;
   appId?: string;
   appSecret?: string;
   webhookVerifyToken?: string;
   graphApiVersion?: string;
   clearAppSecret?: boolean;
   clearWebhookVerifyToken?: boolean;
-  adminEmail: string;
-  adminUid: string;
+  actorEmail: string;
 }): { ok: boolean; config?: MetaPlatformConfigStatus; error?: string } {
-  const current = readStoredConfig();
-  const next: StoredMetaPlatformConfig = { ...current };
-
   if (typeof params.appId === 'string') {
     const cleanId = params.appId.trim();
     if (cleanId && !/^[a-zA-Z0-9_-]{5,64}$/.test(cleanId)) {
@@ -224,7 +308,6 @@ export function saveMetaPlatformConfig(params: {
         error: 'Meta App ID must be 5–64 alphanumeric characters with no spaces.',
       };
     }
-    next.appId = cleanId || undefined;
   }
 
   if (typeof params.graphApiVersion === 'string' && params.graphApiVersion.trim()) {
@@ -234,99 +317,102 @@ export function saveMetaPlatformConfig(params: {
         error: 'Meta Graph API Version must follow the format vXX.X (for example: v21.0 or v22.0).',
       };
     }
-    next.graphApiVersion = normalizeGraphApiVersion(params.graphApiVersion);
-  } else if (!next.graphApiVersion) {
-    next.graphApiVersion = DEFAULT_GRAPH_API_VERSION;
   }
 
-  if (params.clearAppSecret) {
-    next.encryptedAppSecret = undefined;
-  } else if (typeof params.appSecret === 'string' && params.appSecret.trim().length > 0) {
-    const cleanSecret = params.appSecret.trim();
-    if (cleanSecret.length < 8) {
+  if (!params.clearAppSecret && typeof params.appSecret === 'string' && params.appSecret.trim().length > 0) {
+    if (params.appSecret.trim().length < 8) {
       return {
         ok: false,
         error: 'Meta App Secret appears too short. Please enter the full App Secret from Meta Developers.',
       };
     }
-    next.encryptedAppSecret = encryptSecret(cleanSecret);
   }
 
-  if (params.clearWebhookVerifyToken) {
-    next.encryptedWebhookVerifyToken = undefined;
-  } else if (
+  if (
+    !params.clearWebhookVerifyToken &&
     typeof params.webhookVerifyToken === 'string' &&
     params.webhookVerifyToken.trim().length > 0
   ) {
-    const cleanToken = params.webhookVerifyToken.trim();
-    if (cleanToken.length < 6) {
+    if (params.webhookVerifyToken.trim().length < 6) {
       return {
         ok: false,
         error: 'Meta Webhook Verify Token must be at least 6 characters long.',
       };
     }
-    next.encryptedWebhookVerifyToken = encryptSecret(cleanToken);
   }
 
-  // Clear stale error test indicator when credentials are updated
-  if (
-    typeof params.appId === 'string' ||
-    (typeof params.appSecret === 'string' && params.appSecret.trim().length > 0)
-  ) {
-    next.lastTestOk = undefined;
-    next.lastTestMessage = undefined;
-    next.lastTestAppName = undefined;
-  }
+  updateStoredEntry(params.businessId, (current) => {
+    const next: StoredMetaConfigEntry = { ...current };
 
-  next.updatedAt = new Date().toISOString();
-  next.updatedBy = params.adminEmail;
+    if (typeof params.appId === 'string') {
+      next.appId = params.appId.trim() || undefined;
+    }
 
-  writeStoredConfig(next);
+    if (typeof params.graphApiVersion === 'string' && params.graphApiVersion.trim()) {
+      next.graphApiVersion = normalizeGraphApiVersion(params.graphApiVersion);
+    } else if (!next.graphApiVersion) {
+      next.graphApiVersion = DEFAULT_GRAPH_API_VERSION;
+    }
 
-  const sanitized = getSanitizedMetaConfig();
-  recordAuditLog({
-    adminEmail: params.adminEmail,
-    adminUid: params.adminUid,
-    action: 'UPDATE_META_CONFIG',
-    targetType: 'meta_config',
-    targetId: 'meta_platform',
-    targetName: 'Meta & Facebook API Settings',
-    details: `Updated Meta API settings (App ID: ${
-      sanitized.appId || 'unset'
-    }, Graph API: ${sanitized.graphApiVersion}, App Secret: ${
-      sanitized.hasAppSecret ? 'configured' : 'unset'
-    }, Verify Token: ${sanitized.hasWebhookVerifyToken ? 'configured' : 'unset'}).`,
+    if (params.clearAppSecret) {
+      next.encryptedAppSecret = undefined;
+    } else if (typeof params.appSecret === 'string' && params.appSecret.trim().length > 0) {
+      next.encryptedAppSecret = encryptSecret(params.appSecret.trim());
+    }
+
+    if (params.clearWebhookVerifyToken) {
+      next.encryptedWebhookVerifyToken = undefined;
+    } else if (
+      typeof params.webhookVerifyToken === 'string' &&
+      params.webhookVerifyToken.trim().length > 0
+    ) {
+      next.encryptedWebhookVerifyToken = encryptSecret(params.webhookVerifyToken.trim());
+    }
+
+    if (
+      typeof params.appId === 'string' ||
+      (typeof params.appSecret === 'string' && params.appSecret.trim().length > 0)
+    ) {
+      next.lastTestOk = undefined;
+      next.lastTestMessage = undefined;
+      next.lastTestAppName = undefined;
+    }
+
+    next.updatedAt = new Date().toISOString();
+    next.updatedBy = params.actorEmail;
+    return next;
   });
 
-  return { ok: true, config: sanitized };
+  return { ok: true, config: getSanitizedMetaConfig(params.businessId) };
 }
 
-export async function testMetaPlatformConnection(params: {
-  adminEmail: string;
-  adminUid: string;
+export async function testMetaBusinessConnection(params: {
+  businessId?: string;
+  actorEmail: string;
 }): Promise<{
   ok: boolean;
   appName?: string;
   config: MetaPlatformConfigStatus;
   error?: string;
 }> {
-  const effective = getEffectiveMetaCredentials();
-  const stored = readStoredConfig();
+  const effective = getEffectiveMetaCredentials(params.businessId);
   const nowIso = new Date().toISOString();
 
   if (!effective.appId || !effective.appSecret) {
     const errMsg = !effective.appId
       ? 'Meta App ID is missing. Enter and save your Meta App ID before testing.'
       : 'Meta App Secret is missing. Enter and save your Meta App Secret before testing.';
-    stored.lastTestAt = nowIso;
-    stored.lastTestOk = false;
-    stored.lastTestMessage = errMsg;
-    stored.lastTestAppName = undefined;
-    writeStoredConfig(stored);
+    updateStoredEntry(params.businessId, (curr) => ({
+      ...curr,
+      lastTestAt: nowIso,
+      lastTestOk: false,
+      lastTestMessage: errMsg,
+      lastTestAppName: undefined,
+    }));
     return {
       ok: false,
       error: errMsg,
-      config: getSanitizedMetaConfig(),
+      config: getSanitizedMetaConfig(params.businessId),
     };
   }
 
@@ -357,30 +443,21 @@ export async function testMetaPlatformConnection(params: {
         ? `Meta Graph API rejected credentials (${tokenBody.error.code || tokenResp.status}): ${tokenBody.error.message}`
         : `Meta Graph API returned HTTP ${tokenResp.status}. Verify Meta App ID and App Secret.`;
 
-      stored.lastTestAt = nowIso;
-      stored.lastTestOk = false;
-      stored.lastTestMessage = metaErr;
-      stored.lastTestAppName = undefined;
-      writeStoredConfig(stored);
-
-      recordAuditLog({
-        adminEmail: params.adminEmail,
-        adminUid: params.adminUid,
-        action: 'TEST_META_CONFIG',
-        targetType: 'meta_config',
-        targetId: 'meta_platform',
-        targetName: 'Meta & Facebook API Settings',
-        details: `Meta API connection test failed: ${metaErr}`,
-      });
+      updateStoredEntry(params.businessId, (curr) => ({
+        ...curr,
+        lastTestAt: nowIso,
+        lastTestOk: false,
+        lastTestMessage: metaErr,
+        lastTestAppName: undefined,
+      }));
 
       return {
         ok: false,
         error: metaErr,
-        config: getSanitizedMetaConfig(),
+        config: getSanitizedMetaConfig(params.businessId),
       };
     }
 
-    // Verify App metadata with the issued App Access Token (never persisted or returned)
     let appName = `Meta App ${effective.appId}`;
     try {
       const appController = new AbortController();
@@ -408,30 +485,23 @@ export async function testMetaPlatformConnection(params: {
         clearTimeout(appTimer);
       }
     } catch {
-      // Non-fatal: client_credentials token verification already succeeded
+      // Non-fatal
     }
 
     const successMsg = `Verified connection to "${appName}" via Meta Graph ${effective.graphApiVersion}.`;
-    stored.lastTestAt = nowIso;
-    stored.lastTestOk = true;
-    stored.lastTestMessage = successMsg;
-    stored.lastTestAppName = appName;
-    writeStoredConfig(stored);
-
-    recordAuditLog({
-      adminEmail: params.adminEmail,
-      adminUid: params.adminUid,
-      action: 'TEST_META_CONFIG',
-      targetType: 'meta_config',
-      targetId: 'meta_platform',
-      targetName: 'Meta & Facebook API Settings',
-      details: successMsg,
-    });
+    updateStoredEntry(params.businessId, (curr) => ({
+      ...curr,
+      lastTestAt: nowIso,
+      lastTestOk: true,
+      lastTestMessage: successMsg,
+      lastTestAppName: appName,
+      updatedBy: params.actorEmail,
+    }));
 
     return {
       ok: true,
       appName,
-      config: getSanitizedMetaConfig(),
+      config: getSanitizedMetaConfig(params.businessId),
     };
   } catch (err) {
     const errMsg =
@@ -441,26 +511,85 @@ export async function testMetaPlatformConnection(params: {
         ? `Network error contacting Meta Graph API: ${err.message}`
         : 'Unable to reach Meta Graph API.';
 
-    stored.lastTestAt = nowIso;
-    stored.lastTestOk = false;
-    stored.lastTestMessage = errMsg;
-    stored.lastTestAppName = undefined;
-    writeStoredConfig(stored);
-
-    recordAuditLog({
-      adminEmail: params.adminEmail,
-      adminUid: params.adminUid,
-      action: 'TEST_META_CONFIG',
-      targetType: 'meta_config',
-      targetId: 'meta_platform',
-      targetName: 'Meta & Facebook API Settings',
-      details: `Meta API connection test failed: ${errMsg}`,
-    });
+    updateStoredEntry(params.businessId, (curr) => ({
+      ...curr,
+      lastTestAt: nowIso,
+      lastTestOk: false,
+      lastTestMessage: errMsg,
+      lastTestAppName: undefined,
+    }));
 
     return {
       ok: false,
       error: errMsg,
-      config: getSanitizedMetaConfig(),
+      config: getSanitizedMetaConfig(params.businessId),
     };
   }
+}
+
+export function findBusinessIdsByVerifyToken(token: string): string[] {
+  const clean = token.trim();
+  if (!clean) return [];
+  const all = readAllBusinessConfigs();
+  const matched: string[] = [];
+  for (const [bizId, entry] of Object.entries(all)) {
+    const decrypted = safeDecrypt(entry?.encryptedWebhookVerifyToken);
+    if (decrypted && decrypted === clean) {
+      matched.push(bizId);
+    }
+  }
+  return matched;
+}
+
+export function recordMetaWebhookVerify(businessId: string | undefined, ok: boolean): void {
+  const biz = businessId?.trim();
+  if (!biz) return;
+  updateStoredEntry(biz, (curr) => {
+    const diag = defaultDiagnostics(curr.webhookDiagnostics);
+    diag.lastVerifyAt = new Date().toISOString();
+    diag.lastVerifyOk = ok;
+    return { ...curr, webhookDiagnostics: diag };
+  });
+}
+
+export function recordMetaWebhookEvent(params: {
+  businessId: string;
+  pageId?: string;
+  senderId?: string;
+  preview?: string;
+  signatureValid: boolean;
+}): void {
+  const biz = params.businessId.trim();
+  if (!biz) return;
+  updateStoredEntry(biz, (curr) => {
+    const diag = defaultDiagnostics(curr.webhookDiagnostics);
+    diag.lastWebhookAt = new Date().toISOString();
+    diag.lastSignatureValid = params.signatureValid;
+    if (params.pageId) diag.lastWebhookPageId = params.pageId;
+    if (params.senderId) diag.lastWebhookSenderId = params.senderId;
+    if (params.preview) diag.lastWebhookPreview = params.preview.slice(0, 120);
+    if (params.signatureValid) {
+      diag.totalWebhooksReceived += 1;
+    }
+    return { ...curr, webhookDiagnostics: diag };
+  });
+}
+
+export function recordMetaAiReplyResult(params: {
+  businessId: string;
+  ok: boolean;
+  error?: string;
+}): void {
+  const biz = params.businessId.trim();
+  if (!biz) return;
+  updateStoredEntry(biz, (curr) => {
+    const diag = defaultDiagnostics(curr.webhookDiagnostics);
+    diag.lastAiReplyAt = new Date().toISOString();
+    diag.lastAiReplyOk = params.ok;
+    diag.lastAiReplyError = params.ok ? undefined : params.error?.slice(0, 220);
+    if (params.ok) {
+      diag.totalAiRepliesSent += 1;
+    }
+    return { ...curr, webhookDiagnostics: diag };
+  });
 }

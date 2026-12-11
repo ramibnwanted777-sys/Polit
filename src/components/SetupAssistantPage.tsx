@@ -153,7 +153,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
       subtitle: 'شغّل الموظف الذكي بدون مفاتيح API واربط قنوات متجرك بخطوات واضحة',
       aiSectionTitle: '1. الموظف الذكي الجاهز بدون إعداد تقني (Zero-Config AI)',
       aiSectionDesc:
-        'تتولى المنصة إدارة الاتصال والنماذج المجانية تلقائياً وبأمان. لن تحتاج أبداً لإنشاء حسابات أو نسخ مفاتيح API.',
+        'تتولى المنصة إدارة الاتصال ونماذج الذكاء الاصطناعي تلقائياً وبأمان. لن تحتاج أبداً لإنشاء حسابات أو نسخ مفاتيح API.',
       activateNowBtn: 'الانتقال لتفعيل موظفي الذكي',
       recheckBtn: 'فحص جاهزية الخدمة',
       channelSectionTitle: '2. ربط قنوات الرسائل (واتساب، إنستغرام، مسنجر)',
@@ -169,7 +169,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
       subtitle: 'Activez votre employé IA sans clé API et connectez vos canaux officiels simplement',
       aiSectionTitle: '1. Employé IA sans configuration technique (Zero-Config AI)',
       aiSectionDesc:
-        'OrderPilot gère automatiquement les fournisseurs IA gratuits côté serveur. Vous n’avez jamais besoin de créer ou copier de clé API.',
+        'OrderPilot gère automatiquement les fournisseurs IA côté serveur. Vous n’avez jamais besoin de créer ou copier de clé API.',
       activateNowBtn: 'Activer mon employé IA',
       recheckBtn: 'Vérifier la disponibilité',
       channelSectionTitle: '2. Connecter vos canaux (WhatsApp, Instagram, Messenger)',
@@ -185,7 +185,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
       subtitle: 'Activate zero-config AI and connect your official store channels step by step',
       aiSectionTitle: '1. Zero-Configuration Managed AI Employee',
       aiSectionDesc:
-        'OrderPilot securely manages free AI providers and automatic fallback on the backend. Store owners never need API keys or model setup.',
+        'OrderPilot securely manages AI providers and automatic fallback on the backend. Store owners never need manual API setup.',
       activateNowBtn: 'Go to Activate My AI Employee',
       recheckBtn: 'Check Service Readiness',
       channelSectionTitle: '2. Connect Your Messaging Channels',
@@ -371,12 +371,12 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
           <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-[#FF7A36]" />
-              <span>{language === 'ar' ? 'تبديل مجاني تلقائي' : 'Automatic Free Fallback'}</span>
+              <span>{language === 'ar' ? 'تبديل تلقائي بين المزودين' : 'Automatic Provider Failover'}</span>
             </div>
             <p className="text-[#667085] dark:text-[#A8B3C7]">
               {language === 'ar'
-                ? 'تبديل تلقائي بين المزودين المجانيين بدون ترقية مدفوعة أبداً.'
-                : 'Switches across free providers automatically with zero paid billing.'}
+                ? 'تحويل تلقائي بين مزودي المنصة المعتمدين لضمان استمرارية الردود.'
+                : 'Switches across platform AI providers automatically to keep replies online.'}
             </p>
           </div>
           <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-1">
@@ -440,8 +440,6 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                       label={
                         intg.status === 'connected'
                           ? t.statuses.connected
-                          : intg.status === 'demo'
-                          ? t.common.demoTag
                           : intg.status === 'error'
                           ? t.statuses.error
                           : t.statuses.not_configured
@@ -449,8 +447,6 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                       tone={
                         intg.status === 'connected'
                           ? 'success'
-                          : intg.status === 'demo'
-                          ? 'warning'
                           : intg.status === 'error'
                           ? 'danger'
                           : 'neutral'

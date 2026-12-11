@@ -50,6 +50,7 @@ export interface PendingOAuthState {
   nonceHash: string;
   businessId: string;
   ownerUid: string;
+  redirectUri?: string;
   expiresAt: number;
 }
 
@@ -74,15 +75,22 @@ export interface PendingOAuthLaunch {
   expiresAt: number;
 }
 
+export interface RecentOAuthErrorEntry {
+  error: string;
+  expiresAt: number;
+}
+
 const globalStore = globalThis as typeof globalThis & {
   __metaOAuthPendingStates?: Map<string, PendingOAuthState>;
   __metaOAuthPageSessions?: Map<string, PendingPageSelectionSession>;
   __metaOAuthLaunches?: Map<string, PendingOAuthLaunch>;
+  __metaOAuthRecentErrors?: Map<string, RecentOAuthErrorEntry>;
 };
 
 const pendingStates = (globalStore.__metaOAuthPendingStates ??= new Map());
 const pendingPageSessions = (globalStore.__metaOAuthPageSessions ??= readSessionsFromDisk());
 const pendingLaunches = (globalStore.__metaOAuthLaunches ??= new Map());
+const recentOAuthErrors = (globalStore.__metaOAuthRecentErrors ??= new Map());
 
 export function getAppUrl(): string {
   const raw = process.env['APP_URL'] || 'http://localhost:3000';
@@ -168,6 +176,7 @@ export function consumeOAuthLaunchToken(
 export function createOAuthState(params: {
   businessId: string;
   ownerUid: string;
+  redirectUri?: string;
 }): { state: string; nonce: string } {
   const now = Date.now();
   for (const [key, entry] of pendingStates.entries()) {
@@ -179,12 +188,15 @@ export function createOAuthState(params: {
     pendingStates.delete(oldestKey);
   }
 
+  recentOAuthErrors.delete(`${params.businessId}:${params.ownerUid}`);
+
   const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
   pendingStates.set(state, {
     nonceHash: sha256Hex(nonce),
     businessId: params.businessId,
     ownerUid: params.ownerUid,
+    redirectUri: params.redirectUri,
     expiresAt: now + STATE_TTL_MS,
   });
   return { state, nonce };
@@ -194,7 +206,7 @@ export function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
 ):
-  | { valid: true; businessId: string; ownerUid: string }
+  | { valid: true; businessId: string; ownerUid: string; redirectUri?: string }
   | { valid: false } {
   if (!incomingState || !cookieNonce) return { valid: false };
   const entry = pendingStates.get(incomingState);
@@ -215,7 +227,33 @@ export function consumeOAuthState(
     valid: true,
     businessId: entry.businessId,
     ownerUid: entry.ownerUid,
+    redirectUri: entry.redirectUri,
   };
+}
+
+export function recordRecentOAuthError(
+  businessId: string,
+  ownerUid: string,
+  error: string
+): void {
+  const clean = String(error || '').trim();
+  if (!businessId || !ownerUid || !clean) return;
+  recentOAuthErrors.set(`${businessId}:${ownerUid}`, {
+    error: clean,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  });
+}
+
+export function consumeRecentOAuthError(
+  businessId: string,
+  ownerUid: string
+): string | null {
+  const key = `${businessId}:${ownerUid}`;
+  const entry = recentOAuthErrors.get(key);
+  if (!entry) return null;
+  recentOAuthErrors.delete(key);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry.error;
 }
 
 export function createPendingPageSession(params: {
@@ -232,6 +270,8 @@ export function createPendingPageSession(params: {
     if (!oldestKey) break;
     pendingPageSessions.delete(oldestKey);
   }
+
+  recentOAuthErrors.delete(`${params.businessId}:${params.ownerUid}`);
 
   const sessionId = crypto.randomBytes(32).toString('hex');
   pendingPageSessions.set(sessionId, {
@@ -298,26 +338,51 @@ export function deletePendingPageSession(sessionId: string | undefined): void {
   }
 }
 
+function escapeHtmlText(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string,
   sessionId?: string
 ): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS', sessionId }
-    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Meta authentication failed' };
+    ? { type: 'OAUTH_AUTH_SUCCESS', sessionId, ts: Date.now() }
+    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Meta authentication failed', ts: Date.now() };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
-    ? 'Facebook authentication successful. Returning to OrderPilot AI...'
-    : 'Facebook authentication could not be completed. You may close this window and try again.';
+    ? 'تمت المصادقة مع فيسبوك بنجاح. جاري العودة إلى OrderPilot AI... / Facebook authentication successful.'
+    : `تعذر إتمام ربط فيسبوك: ${escapeHtmlText(errorMessage || 'Meta authentication failed')}`;
 
   return `<!doctype html>
-<html>
+<html dir="auto">
   <head><meta charset="utf-8" /><title>Meta OAuth Callback</title></head>
-  <body style="font-family: system-ui, sans-serif; padding: 24px; color: #172033; text-align: center;">
+  <body style="font-family: system-ui, -apple-system, sans-serif; padding: 32px 24px; color: #172033; text-align: center; background: #F5F7FB;">
+    <div style="max-width: 460px; margin: 24px auto; background: #fff; border: 1px solid #E5E7EB; border-radius: 16px; padding: 24px;">
+      <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px; color: ${success ? '#16A36A' : '#E5484D'}; font-weight: 600;">${statusText}</p>
+      <button type="button" onclick="window.close()" style="padding: 10px 18px; border-radius: 10px; border: 1px solid #CBD5E1; background: #172033; color: #fff; font-size: 13px; cursor: pointer;">إغلاق النافذة · Close Window</button>
+    </div>
     <script>
       (function () {
         var msg = ${safeJson};
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var bc = new BroadcastChannel('orderpilot_meta_oauth');
+            bc.postMessage(msg);
+            bc.close();
+          }
+        } catch (e) {}
+        try {
+          if (window.localStorage) {
+            window.localStorage.setItem('orderpilot_meta_oauth_event', JSON.stringify(msg));
+          }
+        } catch (e) {}
         if (window.opener) {
           try {
             if (msg.sessionId && window.opener.sessionStorage) {
@@ -327,17 +392,14 @@ export function renderOAuthCallbackHtml(
           try {
             window.opener.postMessage(msg, '*');
           } catch (err) {
-            window.opener.postMessage(msg, window.location.origin);
+            try {
+              window.opener.postMessage(msg, window.location.origin);
+            } catch (err2) {}
           }
-          setTimeout(function() {
-            window.close();
-          }, 600);
-        } else {
-          window.location.href = '/';
         }
+        ${success ? 'setTimeout(function() { try { window.close(); } catch (e) {} }, 600);' : ''}
       })();
     </script>
-    <p>${statusText}</p>
   </body>
 </html>`;
 }

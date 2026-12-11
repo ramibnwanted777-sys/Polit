@@ -20,7 +20,7 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
+  CreditCard,
   Search,
   Settings,
   ShieldCheck,
@@ -77,6 +77,7 @@ import { IntegrationsPage } from './components/IntegrationsPage';
 import { AiProvidersPage } from './components/AiProvidersPage';
 import { AdminAiControlPage } from './components/AdminAiControlPage';
 import { SuperAdminPage } from './components/SuperAdminPage';
+import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { SetupAssistantPage } from './components/SetupAssistantPage';
 import { AcademyPage } from './components/AcademyPage';
 import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
@@ -84,7 +85,6 @@ import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { Button } from './components/ui/Primitives';
 
-const STORAGE_DEMO_KEY = 'orderpilot_demo_v1';
 const STORAGE_LANG_KEY = 'orderpilot_lang';
 const STORAGE_THEME_KEY = 'orderpilot_theme';
 
@@ -123,7 +123,6 @@ class ErrorBoundary extends React.Component<
               <Button
                 variant="outline"
                 onClick={() => {
-                  localStorage.removeItem(STORAGE_DEMO_KEY);
                   window.location.href = '/';
                 }}
               >
@@ -138,34 +137,27 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-function loadDemoFromStorage(): WorkspaceState {
-  try {
-    const raw = localStorage.getItem(STORAGE_DEMO_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as WorkspaceState;
-      if (parsed && parsed.business && Array.isArray(parsed.products)) {
-        return {
-          ...parsed,
-          business: {
-            ...parsed.business,
-            uiMode: parsed.business.uiMode || 'simple',
-            offersDelivery:
-              parsed.business.offersDelivery ?? parsed.business.deliveryAreas.length > 0,
-          },
-        };
-      }
-    }
-  } catch {
-    // Fallback to clean seed
-  }
+function createInitialWorkspace(): WorkspaceState {
   const seeded = createDemoWorkspace();
   return {
     ...seeded,
     business: {
       ...seeded.business,
+      isDemo: false,
       uiMode: 'simple',
       offersDelivery: seeded.business.deliveryAreas.length > 0,
     },
+    customers: [],
+    conversations: [],
+    orders: [],
+    notifications: [],
+    aiUsageRecords: [],
+    integrations: seeded.integrations.map((i) => ({
+      ...i,
+      status: 'disconnected',
+      accountName: '',
+      webhookVerified: false,
+    })),
   };
 }
 
@@ -276,12 +268,9 @@ export function AppContent() {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  const [mode, setMode] = useState<'auth' | 'demo' | 'cloud'>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('autostart') === '1' ? 'demo' : 'auth';
-  });
+  const [mode, setMode] = useState<'auth' | 'cloud'>('auth');
 
-  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadDemoFromStorage());
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => createInitialWorkspace());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
@@ -316,16 +305,6 @@ export function AppContent() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem(STORAGE_THEME_KEY, theme);
   }, [theme]);
-
-  useEffect(() => {
-    if (mode === 'demo') {
-      try {
-        localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(workspace));
-      } catch {
-        // Ignore quota exceeded
-      }
-    }
-  }, [mode, workspace]);
 
   const showToast = useCallback(
     (msg: string, tone: 'success' | 'error' | 'info' = 'info') => {
@@ -429,8 +408,8 @@ export function AppContent() {
       const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
       if (raw.includes('auth/unauthorized-domain')) {
         return language === 'ar'
-          ? 'هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع الحالي. يرجى تحديث ربط Firebase أو استخدام الوضع التجريبي.'
-          : 'This domain is not authorized in the current Firebase Auth settings. Please re-link Firebase or use Demo Mode.';
+          ? 'هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع الحالي.'
+          : 'This domain is not authorized in the current Firebase Auth settings.';
       }
       if (raw.includes('auth/popup-blocked')) {
         return language === 'ar'
@@ -691,7 +670,7 @@ export function AppContent() {
     return () => window.clearInterval(interval);
   }, [mode, firebaseUser, workspace?.business?.id, refreshMessengerLiveState]);
 
-  // Check subscription & suspension status (Firestore in cloud mode, server registry in demo)
+  // Check subscription & suspension status (Firestore primary, server registry fallback)
   useEffect(() => {
     if (!workspace?.business?.id) return;
     void (async () => {
@@ -739,25 +718,6 @@ export function AppContent() {
     }
   };
 
-  const handleLaunchDemo = () => {
-    setWorkspace(loadDemoFromStorage());
-    setShowOnboarding(false);
-    setMode('demo');
-    setActiveSection('overview');
-  };
-
-  const handleResetDemo = () => {
-    const fresh = createDemoWorkspace();
-    setWorkspace(fresh);
-    localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(fresh));
-    showToast(
-      language === 'ar'
-        ? 'تمت إعادة ضبط البيانات التجريبية.'
-        : 'Demo data has been reset.',
-      'info'
-    );
-  };
-
   const handleLogout = async () => {
     if (mode === 'cloud' && firebaseUser) {
       await logoutFirebaseUser();
@@ -782,6 +742,7 @@ export function AppContent() {
     'inbox',
     'orders',
     'products',
+    'subscriptions',
     'ai_employee',
     'integrations',
     'settings',
@@ -810,6 +771,7 @@ export function AppContent() {
       { id: 'inbox', label: t.nav.inbox, icon: <Inbox className="w-[18px] h-[18px]" />, badge: unreadInbox },
       { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
       { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
+      { id: 'subscriptions', label: t.nav.subscriptions, icon: <CreditCard className="w-[18px] h-[18px]" /> },
       { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
       { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
       { id: 'automations', label: t.nav.automations, icon: <Workflow className="w-[18px] h-[18px]" /> },
@@ -832,7 +794,7 @@ export function AppContent() {
       });
     }
     return items;
-  }, [t.nav, workspace.conversations, workspace.notifications, workspace.orders, isPlatformAdmin, mode]);
+  }, [t.nav, workspace.conversations, workspace.notifications, workspace.orders, isPlatformAdmin]);
 
   const navItems = useMemo(() => {
     if (uiMode === 'simple') {
@@ -844,7 +806,7 @@ export function AppContent() {
       );
     }
     return allNavItems;
-  }, [allNavItems, uiMode, isPlatformAdmin, mode]);
+  }, [allNavItems, uiMode, isPlatformAdmin]);
 
   const handleToggleUiMode = () => {
     const next: UiMode = uiMode === 'simple' ? 'advanced' : 'simple';
@@ -909,7 +871,6 @@ export function AppContent() {
         onChangeLanguage={setLanguage}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onGoogleSignIn={handleGoogleSignIn}
-        onLaunchDemo={handleLaunchDemo}
         authError={authError}
         authLoading={authLoading}
       />
@@ -1024,9 +985,7 @@ export function AppContent() {
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            {!sidebarCollapsed && (
-              <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
-            )}
+            {!sidebarCollapsed && <span>{t.topbar.logout}</span>}
           </button>
         </div>
       </aside>
@@ -1099,7 +1058,7 @@ export function AppContent() {
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
+                <span>{t.topbar.logout}</span>
               </button>
             </div>
           </aside>
@@ -1108,26 +1067,6 @@ export function AppContent() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clearly-labeled Demo Mode Banner */}
-        {mode === 'demo' && (
-          <div className="bg-[#FFF0E8] dark:bg-[#1E293B] border-b border-[#FF7A36]/30 px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
-              <span className="inline-block w-2 h-2 rounded-full bg-[#FF7A36] shrink-0" />
-              <span>{t.demoBanner}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {t.resetDemo}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Top Bar (68px) */}
         <header className="h-[64px] sm:h-[68px] bg-white dark:bg-[#111C2E] border-b border-[#E5E7EB] dark:border-[#263247] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -1140,8 +1079,11 @@ export function AppContent() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="lg:hidden truncate text-sm font-bold text-[#172033] dark:text-[#F8FAFC] sm:hidden">
-              {navItems.find((n) => n.id === activeSection)?.label || 'OrderPilot AI'}
+            <div className="lg:hidden flex items-center gap-2 min-w-0">
+              <OrderPilotLogo
+                variant="mobile"
+                tone={theme === 'dark' ? 'dark' : 'light'}
+              />
             </div>
 
             <div className="relative flex-1 max-w-md hidden sm:block">
@@ -1340,7 +1282,7 @@ export function AppContent() {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setActiveSection('settings');
+                  setActiveSection('subscriptions');
                   setShowOnboarding(false);
                 }}
               >
@@ -1371,7 +1313,7 @@ export function AppContent() {
                 size="sm"
                 variant="primary"
                 onClick={() => {
-                  setActiveSection('settings');
+                  setActiveSection('subscriptions');
                   setShowOnboarding(false);
                 }}
               >
@@ -1477,6 +1419,16 @@ export function AppContent() {
                   onToast={showToast}
                 />
               )}
+              {activeSection === 'subscriptions' && (
+                <SubscriptionsPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
               {activeSection === 'customers' && (
                 <CustomersPage
                   workspace={workspace}
@@ -1563,6 +1515,7 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   theme={theme}
+                  isCloudAuth={mode === 'cloud'}
                   onChangeLanguage={setLanguage}
                   onToggleTheme={() =>
                     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
@@ -1570,7 +1523,6 @@ export function AppContent() {
                   onUpdateWorkspace={updateWorkspace}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
-                  onResetDemo={handleResetDemo}
                   onToast={showToast}
                 />
               )}

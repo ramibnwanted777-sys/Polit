@@ -1,9 +1,18 @@
-import React, { useState } from 'react';
-import { Globe, Moon, Play, ShieldCheck, Sun } from 'lucide-react';
+import React from 'react';
+import {
+  CheckCircle2,
+  CreditCard,
+  Globe,
+  MessageSquare,
+  Moon,
+  ShieldCheck,
+  ShoppingBag,
+  Sun,
+} from 'lucide-react';
 import type { Language, ThemeMode } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
 import { OrderPilotLogo } from './Logo';
-import { Button, Card, InputField } from './ui/Primitives';
+import { Button, Card } from './ui/Primitives';
 
 interface AuthScreenProps {
   language: Language;
@@ -11,7 +20,6 @@ interface AuthScreenProps {
   onChangeLanguage: (lang: Language) => void;
   onToggleTheme: () => void;
   onGoogleSignIn: () => Promise<void>;
-  onLaunchDemo: () => void;
   authError: string | null;
   authLoading: boolean;
 }
@@ -22,37 +30,91 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onChangeLanguage,
   onToggleTheme,
   onGoogleSignIn,
-  onLaunchDemo,
   authError,
   authLoading,
 }) => {
   const t = getTranslations(language);
-  const [tab, setTab] = useState<'login' | 'register' | 'forgot'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
 
-  const handleEmailForm = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (tab === 'forgot') {
-      setNotice(
+  const features = [
+    {
+      icon: <MessageSquare className="w-4 h-4 text-[#FF7A36]" />,
+      title:
         language === 'ar'
-          ? 'تتم استعادة الحساب والمصادقة مباشرة عبر حساب Google المرتبط بـ Firebase Auth. يمكنك استخدام زر المتابعة بحساب Google أو دخول الوضع التجريبي.'
+          ? 'ربط مباشر لقنوات متجرك'
           : language === 'fr'
-          ? 'L’authentification est gérée via Google Sign-In (Firebase Auth). Utilisez le bouton Google ou lancez le Mode Démo.'
-          : 'Account authentication is secured via Google Sign-In (Firebase Auth). Please use Continue with Google or launch Demo Mode.'
-      );
-      return;
-    }
-    setNotice(
-      language === 'ar'
-        ? 'تم تفعيل تسجيل الدخول الآمن عبر Google في Firebase Auth. اضغط على «المتابعة بحساب Google» لإنشاء متجرك السحابي أو جرّب الوضع التجريبي.'
-        : language === 'fr'
-        ? 'La connexion sécurisée est configurée via Google (Firebase Auth). Cliquez sur « Continuer avec Google » ou utilisez le Mode Démo.'
-        : 'Secure cloud authentication uses Google Sign-In via Firebase Auth. Click "Continue with Google" to open your cloud workspace, or launch Demo Mode.'
-    );
-  };
+          ? 'Connexion directe des canaux Meta'
+          : 'Direct Store Channel Integration',
+      desc:
+        language === 'ar'
+          ? 'أعدّ مفاتيح Meta و Facebook و Webhooks لكل متجر واستقبل رسائل العملاء لحظياً في صندوق موحد.'
+          : language === 'fr'
+          ? 'Configurez vos identifiants Meta et webhooks par boutique et centralisez vos conversations en direct.'
+          : 'Configure per-store Meta credentials and webhooks to receive and reply to Messenger, WhatsApp, and Instagram chats live.',
+    },
+    {
+      icon: <ShoppingBag className="w-4 h-4 text-[#16A36A]" />,
+      title:
+        language === 'ar'
+          ? 'اعتماد بشري كامل للطلبات'
+          : language === 'fr'
+          ? 'Validation humaine des commandes'
+          : 'Owner-Controlled Order Approval',
+      desc:
+        language === 'ar'
+          ? 'يستخرج المساعد الذكي مسودات الطلبات بدقة من الكتالوج وتبقى الموافقة والشحن بيد مالك المتجر فقط.'
+          : language === 'fr'
+          ? 'L’IA prépare les brouillons d’après le catalogue réel ; seule la validation du propriétaire confirme l’expédition.'
+          : 'AI drafts orders grounded in real catalog stock while store owners retain final approval control.',
+    },
+    {
+      icon: <CreditCard className="w-4 h-4 text-[#3485E4]" />,
+      title:
+        language === 'ar'
+          ? 'اشتراكات مرنة وتفعيل مُدار'
+          : language === 'fr'
+          ? 'Abonnements flexibles & validation rapide'
+          : 'Structured SaaS Plans & Billing',
+      desc:
+        language === 'ar'
+          ? 'اختر الباقة المناسبة لحجم متجرك وأرسل وصل التحويل لتفعيل اشتراكك وحدود الاستخدام فوراً.'
+          : language === 'fr'
+          ? 'Choisissez la formule adaptée à votre boutique et activez votre abonnement simplement.'
+          : 'Select plans tailored to your store volume with clear monthly quotas and instant activation workflow.',
+    },
+  ];
+
+  const signInHeading =
+    language === 'ar'
+      ? 'تسجيل الدخول إلى مساحة متجرك'
+      : language === 'fr'
+      ? 'Accédez à votre espace boutique'
+      : 'Sign in to your store workspace';
+
+  const signInSubheading =
+    language === 'ar'
+      ? 'استخدم حساب Google الخاص بك لإنشاء متجر جديد أو متابعة إدارة متاجرك الحالية بأمان.'
+      : language === 'fr'
+      ? 'Connectez-vous avec votre compte Google pour accéder à vos boutiques et conversations.'
+      : 'Use your verified Google account to manage your store inbox, channels, products, and subscriptions.';
+
+  const trustPoints =
+    language === 'ar'
+      ? [
+          'عزل كامل لبيانات كل متجر وتشفير AES-256-GCM لمفاتيح Meta',
+          'فحص مباشر لحالة Webhook والرد التلقائي من لوحة القنوات',
+          'إدارة مركزية للباقات والحصص من لوحة الإدارة الرئيسية',
+        ]
+      : language === 'fr'
+      ? [
+          'Données isolées par boutique et chiffrement AES-256-GCM',
+          'Diagnostic en direct des webhooks et réponses IA',
+          'Gestion centralisée des offres et quotas SaaS',
+        ]
+      : [
+          'Tenant-isolated store workspaces with AES-256-GCM credential vault',
+          'Live per-store webhook and AI auto-reply health diagnostics',
+          'Centralized plan pricing, billing proofs, and quota enforcement',
+        ];
 
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex flex-col">
@@ -88,112 +150,57 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
       </header>
 
-      {/* Main Split Grid */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        <div className="lg:col-span-6 space-y-6">
-          <div className="text-xs font-semibold text-[#FF7A36] tracking-wide">
-            OrderPilot AI · Instagram · WhatsApp · Messenger
+      {/* Main Split Layout */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-14 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+        <div className="lg:col-span-7 space-y-6">
+          <div className="text-xs font-bold text-[#FF7A36] tracking-wide">
+            OrderPilot AI · Messenger · WhatsApp · Instagram
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold text-[#172033] dark:text-[#F8FAFC] leading-tight [text-wrap:balance]">
             {t.auth.title}
           </h1>
-          <p className="text-base text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+          <p className="text-sm sm:text-base text-[#667085] dark:text-[#A8B3C7] leading-relaxed max-w-2xl">
             {t.auth.subtitle}
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            <Card padding="sm">
-              <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                {language === 'ar'
-                  ? 'ذكاء اصطناعي مجاني أولاً'
-                  : language === 'fr'
-                  ? 'Moteur IA Gratuit en Priorité'
-                  : 'Free-First AI Provider Engine'}
-              </div>
-              <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
-                {language === 'ar'
-                  ? 'يدعم OpenRouter المجاني و Gemini Free Tier و Groq و Ollama بدون ترقية مدفوعة تلقائياً.'
-                  : language === 'fr'
-                  ? 'OpenRouter gratuit, Gemini Free Tier, Groq et Ollama local sans passage payant silencieux.'
-                  : 'OpenRouter :free, Gemini Free Tier, Groq, and local Ollama with zero silent paid fallback.'}
-              </p>
-            </Card>
-            <Card padding="sm">
-              <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                {language === 'ar'
-                  ? 'اعتماد بشري إلزامي للطلبات'
-                  : language === 'fr'
-                  ? 'Validation Humaine Obligatoire'
-                  : 'Human Approval Control'}
-              </div>
-              <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
-                {language === 'ar'
-                  ? 'يستخرج الذكاء الاصطناعي مسودة الطلب ويبقى الاعتماد والإرسال للتوصيل بيد المالك فقط.'
-                  : language === 'fr'
-                  ? 'L’IA prépare les brouillons, mais seul le propriétaire approuve et expédie.'
-                  : 'AI prepares order drafts from chat; only the store owner approves and submits delivery.'}
-              </p>
-            </Card>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
+            {features.map((feat) => (
+              <Card key={feat.title} padding="md" className="space-y-2">
+                <div className="w-8 h-8 rounded-lg bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center">
+                  {feat.icon}
+                </div>
+                <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {feat.title}
+                </div>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                  {feat.desc}
+                </p>
+              </Card>
+            ))}
           </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <Button
-              size="lg"
-              variant="primary"
-              className="w-full sm:w-auto"
-              icon={<Play className="w-4 h-4" />}
-              onClick={onLaunchDemo}
-            >
-              {t.auth.launchDemo}
-            </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              className="w-full sm:w-auto"
-              loading={authLoading}
-              icon={<ShieldCheck className="w-4 h-4 text-[#16A36A]" />}
-              onClick={onGoogleSignIn}
-            >
-              {t.auth.signInGoogle}
-            </Button>
-          </div>
-          <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">{t.auth.demoNote}</p>
         </div>
 
-        <div className="lg:col-span-6">
-          <Card padding="lg" className="max-w-md mx-auto w-full">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0B1220] mb-5">
-              {(
-                [
-                  { id: 'login', label: t.auth.emailTab },
-                  { id: 'register', label: t.auth.registerTab },
-                  { id: 'forgot', label: t.auth.forgotTab },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setTab(item.id);
-                    setNotice(null);
-                  }}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    tab === item.id
-                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC] shadow-xs'
-                      : 'text-[#667085] dark:text-[#A8B3C7]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+        <div className="lg:col-span-5">
+          <Card padding="lg" className="max-w-md mx-auto w-full space-y-6">
+            <div className="space-y-2 text-center">
+              <div className="flex justify-center pb-1">
+                <OrderPilotLogo variant="full" tone={theme === 'dark' ? 'dark' : 'light'} />
+              </div>
+              <h2 className="text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {signInHeading}
+              </h2>
+              <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                {signInSubheading}
+              </p>
             </div>
 
-            <div className="space-y-3 mb-5">
+            <div className="space-y-3">
               <Button
-                variant="secondary"
+                variant="primary"
                 size="lg"
                 className="w-full"
                 loading={authLoading}
+                icon={<ShieldCheck className="w-4 h-4" />}
                 onClick={onGoogleSignIn}
               >
                 {t.auth.signInGoogle}
@@ -203,55 +210,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </p>
             </div>
 
-            <div className="relative my-4 border-t border-[#E5E7EB] dark:border-[#263247]" />
-
-            <form onSubmit={handleEmailForm} className="space-y-3.5">
-              {tab === 'register' && (
-                <InputField
-                  label={t.auth.nameLabel}
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Rami Benali"
-                  required
-                />
-              )}
-              <InputField
-                label={t.auth.emailLabel}
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@store.dz"
-                required
-              />
-              {tab !== 'forgot' && (
-                <InputField
-                  label={t.auth.passwordLabel}
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                />
-              )}
-              <Button type="submit" variant="outline" className="w-full">
-                {tab === 'login'
-                  ? t.auth.submitSignIn
-                  : tab === 'register'
-                  ? t.auth.submitRegister
-                  : t.auth.submitReset}
-              </Button>
-            </form>
-
-            {notice && (
-              <div className="mt-4 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 text-xs text-[#172033] dark:text-[#F8FAFC] border border-[#FF7A36]/30">
-                {notice}
-              </div>
-            )}
             {authError && (
-              <div className="mt-4 p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 text-xs text-[#E5484D] border border-[#E5484D]/30">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 text-xs text-[#E5484D] border border-[#E5484D]/30"
+              >
                 {authError}
               </div>
             )}
+
+            <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
+              {trustPoints.map((pt) => (
+                <div
+                  key={pt}
+                  className="flex items-start gap-2 text-xs text-[#667085] dark:text-[#A8B3C7]"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[#16A36A] shrink-0 mt-0.5" />
+                  <span>{pt}</span>
+                </div>
+              ))}
+            </div>
           </Card>
         </div>
       </main>

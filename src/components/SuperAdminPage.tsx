@@ -18,7 +18,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Facebook,
   FileCheck,
   FileText,
   Filter,
@@ -53,7 +52,6 @@ import type {
   BusinessSubscriptionRecord,
   Currency,
   Language,
-  MetaPlatformConfigStatus,
   NavSectionId,
   PaymentRequest,
   SubscriptionPlan,
@@ -165,19 +163,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   // Action busy states
   const [actionBusy, setActionBusy] = useState(false);
 
-  // Meta & Facebook API Settings (Super Admin only)
-  const [metaConfig, setMetaConfig] = useState<MetaPlatformConfigStatus | null>(null);
-  const [metaAppIdInput, setMetaAppIdInput] = useState('');
-  const [metaAppSecretInput, setMetaAppSecretInput] = useState('');
-  const [metaVerifyTokenInput, setMetaVerifyTokenInput] = useState('');
-  const [metaGraphVersionInput, setMetaGraphVersionInput] = useState('v21.0');
-  const [showMetaAppSecret, setShowMetaAppSecret] = useState(false);
-  const [showMetaVerifyToken, setShowMetaVerifyToken] = useState(false);
-  const [metaSaving, setMetaSaving] = useState(false);
-  const [metaTesting, setMetaTesting] = useState(false);
-  const [metaError, setMetaError] = useState<string | null>(null);
-  const [metaSuccess, setMetaSuccess] = useState<string | null>(null);
-
   const getIdTokenRef = React.useRef(getIdToken);
   useEffect(() => {
     getIdTokenRef.current = getIdToken;
@@ -193,35 +178,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     },
     []
   );
-
-  const loadMetaAdminConfig = useCallback(async () => {
-    try {
-      const res = await authFetch('/api/admin/meta/config');
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        config?: MetaPlatformConfigStatus;
-        error?: string;
-        errorAr?: string;
-      };
-      if (res.ok && data.ok && data.config) {
-        setMetaConfig(data.config);
-        setMetaAppIdInput(data.config.appId || '');
-        setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
-        setMetaError(null);
-      } else if (data.error) {
-        const localized =
-          language === 'ar'
-            ? data.errorAr ||
-              (data.error.includes('Rate limit exceeded')
-                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
-                : data.error)
-            : data.error;
-        setMetaError(localized);
-      }
-    } catch {
-      // Non-blocking if backend unavailable during initial mount
-    }
-  }, [authFetch, language]);
 
   const refreshDashboard = useCallback(async () => {
     setLoading(true);
@@ -293,10 +249,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setAuditLogs(mergedAuditLogs);
 
       if (isSuper) {
-        const [rolesList] = await Promise.all([
-          loadAdminRolesFromFirestore().catch(() => []),
-          loadMetaAdminConfig(),
-        ]);
+        const rolesList = await loadAdminRolesFromFirestore().catch(() => []);
         setAdminRoles(rolesList);
       }
     } catch {
@@ -309,7 +262,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [authFetch, language, loadMetaAdminConfig, onToast]);
+  }, [authFetch, language, onToast]);
 
   useEffect(() => {
     void refreshDashboard();
@@ -400,12 +353,25 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
     setActionBusy(true);
     try {
-      const saved = await upsertSubscriptionPlanInFirestore(editingPlan as SubscriptionPlan);
-      void authFetch('/api/admin/plans', {
-        method: 'POST',
-        body: JSON.stringify(saved),
-      }).catch(() => {});
-      onToast(language === 'ar' ? 'تم حفظ الخطة في Firebase بنجاح.' : 'Subscription plan saved successfully.', 'success');
+      const normalizedPlan = {
+        ...(editingPlan as SubscriptionPlan),
+        currency: editingPlan.currency || 'DZD',
+      };
+      const saved = await upsertSubscriptionPlanInFirestore(normalizedPlan);
+      try {
+        await authFetch('/api/admin/plans', {
+          method: 'POST',
+          body: JSON.stringify(saved),
+        });
+      } catch {
+        // Firestore record updated; backend cache sync will retry cleanly
+      }
+      onToast(
+        language === 'ar'
+          ? 'تم حفظ الباقة ومزامنة الأسعار مع جميع المتاجر.'
+          : 'Subscription plan saved and synced across stores.',
+        'success'
+      );
       setPlanModalOpen(false);
       setEditingPlan(null);
       void refreshDashboard();
@@ -424,7 +390,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         onToast(res.error || 'Failed to delete plan.', 'error');
         return;
       }
-      void authFetch(`/api/admin/plans/${planId}`, { method: 'DELETE' }).catch(() => {});
+      try {
+        await authFetch(`/api/admin/plans/${encodeURIComponent(planId)}`, { method: 'DELETE' });
+      } catch {
+        // Ignore transient server sync error
+      }
       onToast(language === 'ar' ? 'تم حذف الخطة.' : 'Plan deleted.', 'success');
       void refreshDashboard();
     } catch {
@@ -601,196 +571,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
-  const handleCopyMetaUrl = async (val: string) => {
-    try {
-      await navigator.clipboard.writeText(val);
-      onToast(language === 'ar' ? 'تم نسخ الرابط.' : 'Copied to clipboard.', 'success');
-    } catch {
-      onToast(val, 'info');
-    }
-  };
-
-  const handleGenerateVerifyToken = () => {
-    const bytes = new Uint8Array(24);
-    window.crypto.getRandomValues(bytes);
-    const token =
-      'op_meta_wh_' +
-      Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    setMetaVerifyTokenInput(token);
-    setShowMetaVerifyToken(true);
-  };
-
-  const handleSaveMetaConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMetaError(null);
-    setMetaSuccess(null);
-    setMetaSaving(true);
-    try {
-      const res = await authFetch('/api/admin/meta/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          appId: metaAppIdInput.trim(),
-          appSecret: metaAppSecretInput.trim() || undefined,
-          webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
-          graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        config?: MetaPlatformConfigStatus;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.config) {
-        const rawErr = data.error || 'Failed to save Meta API settings.';
-        const msg =
-          language === 'ar'
-            ? (data as any).errorAr ||
-              (rawErr.includes('Rate limit exceeded')
-                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
-                : rawErr)
-            : rawErr;
-        setMetaError(msg);
-        onToast(msg, 'error');
-        return;
-      }
-      setMetaConfig(data.config);
-      setMetaAppIdInput(data.config.appId || '');
-      setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
-      setMetaAppSecretInput('');
-      setMetaVerifyTokenInput('');
-      const okMsg =
-        language === 'ar'
-          ? 'تم تشفير وحفظ إعدادات Meta & Facebook API بأمان على الخادم.'
-          : 'Meta & Facebook API settings encrypted and saved securely on server.';
-      setMetaSuccess(okMsg);
-      onToast(okMsg, 'success');
-      void refreshDashboard();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Network error saving Meta API configuration.';
-      setMetaError(msg);
-      onToast(msg, 'error');
-    } finally {
-      setMetaSaving(false);
-    }
-  };
-
-  const handleClearMetaSecret = async (field: 'appSecret' | 'webhookVerifyToken') => {
-    setMetaError(null);
-    setMetaSuccess(null);
-    setMetaSaving(true);
-    try {
-      const res = await authFetch('/api/admin/meta/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          clearAppSecret: field === 'appSecret',
-          clearWebhookVerifyToken: field === 'webhookVerifyToken',
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        config?: MetaPlatformConfigStatus;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.config) {
-        setMetaError(data.error || 'Failed to clear secret from vault.');
-        return;
-      }
-      setMetaConfig(data.config);
-      if (field === 'appSecret') setMetaAppSecretInput('');
-      else setMetaVerifyTokenInput('');
-      onToast(
-        language === 'ar'
-          ? 'تم مسح القيمة المخزنة من الخزنة المشفرة.'
-          : 'Stored vault secret cleared.',
-        'info'
-      );
-    } finally {
-      setMetaSaving(false);
-    }
-  };
-
-  const handleTestMetaConnection = async () => {
-    setMetaError(null);
-    setMetaSuccess(null);
-    setMetaTesting(true);
-    try {
-      // Save any typed credentials first so "Test Connection" tests the administrator's current inputs
-      if (
-        metaAppSecretInput.trim() ||
-        metaVerifyTokenInput.trim() ||
-        (metaConfig &&
-          (metaAppIdInput.trim() !== metaConfig.appId ||
-            metaGraphVersionInput.trim() !== metaConfig.graphApiVersion))
-      ) {
-        const saveRes = await authFetch('/api/admin/meta/config', {
-          method: 'POST',
-          body: JSON.stringify({
-            appId: metaAppIdInput.trim(),
-            appSecret: metaAppSecretInput.trim() || undefined,
-            webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
-            graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
-          }),
-        });
-        const saveData = (await saveRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          config?: MetaPlatformConfigStatus;
-          error?: string;
-        };
-        if (!saveRes.ok || !saveData.ok) {
-          const errMsg = saveData.error || 'Invalid Meta settings cannot be tested.';
-          setMetaError(errMsg);
-          onToast(errMsg, 'error');
-          return;
-        }
-        if (saveData.config) {
-          setMetaConfig(saveData.config);
-        }
-        setMetaAppSecretInput('');
-        setMetaVerifyTokenInput('');
-      }
-
-      const res = await authFetch('/api/admin/meta/test', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        appName?: string;
-        config?: MetaPlatformConfigStatus;
-        error?: string;
-      };
-      if (data.config) {
-        setMetaConfig(data.config);
-      }
-      if (!res.ok || !data.ok) {
-        const rawErr = data.error || 'Meta Graph API connection test failed.';
-        const errMsg =
-          language === 'ar'
-            ? (data as any).errorAr ||
-              (rawErr.includes('Rate limit exceeded')
-                ? 'تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة.'
-                : rawErr)
-            : rawErr;
-        setMetaError(errMsg);
-        onToast(errMsg, 'error');
-        return;
-      }
-      const successMsg =
-        language === 'ar'
-          ? `تم التحقق بنجاح من اتصال Meta Graph API (${data.appName || metaAppIdInput}).`
-          : `Verified live Meta Graph API connection (${data.appName || metaAppIdInput}).`;
-      setMetaSuccess(successMsg);
-      onToast(successMsg, 'success');
-      void refreshDashboard();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to run Meta API connection test.';
-      setMetaError(msg);
-      onToast(msg, 'error');
-    } finally {
-      setMetaTesting(false);
-    }
-  };
-
   if (accessDenied) {
     return (
       <div className="min-h-[500px] flex items-center justify-center p-6">
@@ -845,16 +625,12 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       <div className="bg-gradient-to-r from-[#101828] via-[#172033] to-[#1F2937] text-white rounded-2xl p-5 md:p-6 shadow-sm border border-[#263247]">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FF7A36] text-white">
-                SUPER ADMIN
-              </span>
-              <span className="text-xs text-white/70 font-mono-num">
-                {adminProfile?.email}
-              </span>
-              <span className="text-[11px] px-2 py-0.5 rounded bg-white/10 text-white/90">
-                {adminProfile?.role}
-              </span>
+            <div className="text-xs font-medium text-white/75 flex flex-wrap items-center gap-2">
+              <span className="font-bold text-[#FF7A36]">Super Admin</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num">{adminProfile?.email}</span>
+              <span aria-hidden="true">·</span>
+              <span>{adminProfile?.role}</span>
             </div>
             <h1 className="text-xl md:text-2xl font-bold tracking-tight">
               {language === 'ar'
@@ -899,18 +675,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             { id: 'plans' as SuperAdminTab, label: language === 'ar' ? 'باقات الاشتراك' : 'Plans', icon: Layers, count: plans.length },
             { id: 'payment_requests' as SuperAdminTab, label: language === 'ar' ? 'طلبات الدفع' : 'Payment Requests', icon: FileCheck, count: stats?.pendingPaymentRequests },
             { id: 'ai_providers' as SuperAdminTab, label: language === 'ar' ? 'مزودي الذكاء الاصطناعي' : 'AI Providers', icon: Cpu },
-            ...(adminProfile?.isSuperAdmin
-              ? [
-                  {
-                    id: 'meta_settings' as SuperAdminTab,
-                    label:
-                      language === 'ar'
-                        ? 'إعدادات Meta و Facebook'
-                        : 'Meta & Facebook API Settings',
-                    icon: Facebook,
-                  },
-                ]
-              : []),
             { id: 'usage_limits' as SuperAdminTab, label: language === 'ar' ? 'حدود الاستهلاك' : 'Usage & Limits', icon: Sliders },
             { id: 'system_health' as SuperAdminTab, label: language === 'ar' ? 'صحة النظام' : 'System Health', icon: Server },
             { id: 'audit_logs' as SuperAdminTab, label: language === 'ar' ? 'سجلات التدقيق' : 'Audit Logs', icon: FileText },
@@ -1043,8 +807,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </div>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
                 {language === 'ar'
-                  ? 'خدمة الذكاء الاصطناعي مدارة مركزياً للمتاجر مع التحويل التلقائي بين الموديلات المجانية لضمان استمرارية الخدمة دون تكليف أصحاب المتاجر بمفاتيح API.'
-                  : 'Zero-config AI employee pool for all tenant stores with automatic failover across free provider candidates.'}
+                  ? 'خدمة الذكاء الاصطناعي مدارة مركزياً للمتاجر مع التحويل التلقائي بين المزودين المعتمدين لضمان استمرارية الخدمة.'
+                  : 'Centrally managed AI employee pool for tenant stores with automatic provider failover.'}
               </p>
               <div className="pt-2 flex flex-wrap gap-2">
                 <Button size="sm" variant="secondary" icon={<Cpu className="w-4 h-4" />} onClick={() => setActiveTab('ai_providers')}>
@@ -1684,499 +1448,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         </div>
       )}
 
-      {/* ── TAB 7B: META & FACEBOOK API SETTINGS (SUPER ADMIN ONLY) ────────────── */}
-      {activeTab === 'meta_settings' && adminProfile?.isSuperAdmin && (
-        <div className="space-y-5">
-          {/* Status & Last Connection Test Header */}
-          <Card padding="lg" className="space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Facebook className="w-5 h-5 text-[#1877F2]" />
-                  <h2 className="text-base md:text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
-                    Meta & Facebook API Settings
-                  </h2>
-                  <StatusLabel
-                    label={
-                      metaConfig?.configStatus === 'configured'
-                        ? language === 'ar'
-                          ? 'مكتمل ومهيأ'
-                          : 'Configured'
-                        : metaConfig?.configStatus === 'error'
-                        ? language === 'ar'
-                          ? 'خطأ في الاختبار'
-                          : 'Test Failed'
-                        : metaConfig?.configStatus === 'partial'
-                        ? language === 'ar'
-                          ? 'إعداد جزئي'
-                          : 'Partial Config'
-                        : language === 'ar'
-                        ? 'غير مهيأ'
-                        : 'Not Configured'
-                    }
-                    tone={
-                      metaConfig?.configStatus === 'configured'
-                        ? 'success'
-                        : metaConfig?.configStatus === 'error'
-                        ? 'danger'
-                        : metaConfig?.configStatus === 'partial'
-                        ? 'warning'
-                        : 'neutral'
-                    }
-                  />
-                </div>
-                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                  {language === 'ar'
-                    ? 'إعداد مركزي مشفر لربط تطبيق Meta الرسمي عبر المنصة. لا يتم كشف Meta App Secret أو Webhook Verify Token لأصحاب المتاجر العاديين أبداً.'
-                    : 'Central platform Meta Developers configuration encrypted at rest with AES-256-GCM. Secrets are strictly restricted to Super Admin and never exposed to store owners.'}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  icon={<RefreshCw className="w-3.5 h-3.5" />}
-                  onClick={() => void loadMetaAdminConfig()}
-                >
-                  {language === 'ar' ? 'تحديث الحالة' : 'Refresh Status'}
-                </Button>
-              </div>
-            </div>
-
-            {metaConfig?.lastTestAt && (
-              <div
-                className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                  metaConfig.lastTestOk
-                    ? 'border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-[#15803D] dark:text-[#4ADE80]'
-                    : 'border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-[#B91C1C] dark:text-[#FCA5A5]'
-                }`}
-              >
-                <div className="flex items-start gap-2">
-                  {metaConfig.lastTestOk ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  )}
-                  <div>
-                    <div className="font-bold">
-                      {language === 'ar' ? 'آخر اختبار اتصال بـ Meta API:' : 'Last Connection Test:'}{' '}
-                      {metaConfig.lastTestAppName || (metaConfig.lastTestOk ? 'Passed' : 'Failed')}
-                    </div>
-                    <div className="opacity-90 mt-0.5">{metaConfig.lastTestMessage}</div>
-                  </div>
-                </div>
-                <div className="text-[11px] font-mono-num opacity-80 shrink-0">
-                  {new Date(metaConfig.lastTestAt).toLocaleString()}
-                </div>
-              </div>
-            )}
-
-            {metaError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-xs text-[#E5484D] flex items-start justify-between gap-2"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{metaError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMetaError(null)}
-                  className="text-[#E5484D] hover:opacity-75 p-0.5 cursor-pointer shrink-0"
-                  aria-label="إغلاق"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {metaSuccess && (
-              <div
-                role="status"
-                className="p-3 rounded-xl border border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-xs text-[#16A36A] flex items-start gap-2"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{metaSuccess}</span>
-              </div>
-            )}
-          </Card>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {/* Configuration Form */}
-            <Card padding="lg" className="lg:col-span-2 space-y-4">
-              <form onSubmit={handleSaveMetaConfig} className="space-y-4">
-                <div className="flex items-center justify-between border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-[#FF7A36]" />
-                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-                      {language === 'ar' ? 'بيانات اعتماد تطبيق Meta' : 'Meta App Credentials'}
-                    </h3>
-                  </div>
-                  {metaConfig?.updatedAt && (
-                    <span className="text-[11px] text-[#667085] font-mono-num">
-                      Updated {new Date(metaConfig.updatedAt).toLocaleDateString()}
-                    </span>
-                  )}
-                </div>
-
-                {/* Meta App ID */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                      Meta App ID
-                    </label>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[#667085] dark:text-[#A8B3C7] font-mono-num">
-                      {metaConfig?.appIdSource === 'vault'
-                        ? 'Encrypted Vault'
-                        : metaConfig?.appIdSource === 'env'
-                        ? 'Env (META_APP_ID)'
-                        : 'Not Set'}
-                    </span>
-                  </div>
-                  <InputField
-                    placeholder="e.g. 1234567890123456"
-                    value={metaAppIdInput}
-                    onChange={(e) => setMetaAppIdInput(e.target.value)}
-                    dir="ltr"
-                  />
-                </div>
-
-                {/* Meta App Secret */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                      Meta App Secret
-                    </label>
-                    <div className="flex items-center gap-2">
-                      {metaConfig?.hasAppSecret && (
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-[#ECFDF3] dark:bg-[#0D2618] text-[#16A36A] font-mono-num">
-                          Stored ({metaConfig.appSecretSource === 'vault' ? 'Vault' : 'Env'}):{' '}
-                          {metaConfig.maskedAppSecret}
-                        </span>
-                      )}
-                      {metaConfig?.appSecretSource === 'vault' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleClearMetaSecret('appSecret')}
-                          className="text-[10px] text-[#E5484D] hover:underline cursor-pointer"
-                        >
-                          {language === 'ar' ? 'مسح' : 'Clear'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="relative">
-                    <input
-                      type={showMetaAppSecret ? 'text' : 'password'}
-                      value={metaAppSecretInput}
-                      onChange={(e) => setMetaAppSecretInput(e.target.value)}
-                      dir="ltr"
-                      autoComplete="new-password"
-                      placeholder={
-                        metaConfig?.hasAppSecret
-                          ? 'Leave blank to keep stored App Secret, or enter new secret to rotate'
-                          : 'Enter Meta App Secret from App Settings > Basic'
-                      }
-                      className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowMetaAppSecret((v) => !v)}
-                      aria-label={showMetaAppSecret ? 'Hide Meta App Secret' : 'Show Meta App Secret'}
-                      className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#172033] dark:hover:text-white cursor-pointer"
-                    >
-                      {showMetaAppSecret ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Meta Webhook Verify Token */}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                      Meta Webhook Verify Token
-                    </label>
-                    <div className="flex items-center gap-2">
-                      {metaConfig?.hasWebhookVerifyToken && (
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-[#ECFDF3] dark:bg-[#0D2618] text-[#16A36A] font-mono-num">
-                          Stored ({metaConfig.webhookVerifyTokenSource === 'vault' ? 'Vault' : 'Env'}):{' '}
-                          {metaConfig.maskedWebhookVerifyToken}
-                        </span>
-                      )}
-                      {metaConfig?.webhookVerifyTokenSource === 'vault' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleClearMetaSecret('webhookVerifyToken')}
-                          className="text-[10px] text-[#E5484D] hover:underline cursor-pointer"
-                        >
-                          {language === 'ar' ? 'مسح' : 'Clear'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleGenerateVerifyToken}
-                        className="text-[11px] font-semibold text-[#FF7A36] hover:underline cursor-pointer"
-                      >
-                        {language === 'ar' ? 'توليد رمز عشوائي' : 'Generate Token'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <input
-                        type={showMetaVerifyToken ? 'text' : 'password'}
-                        value={metaVerifyTokenInput}
-                        onChange={(e) => setMetaVerifyTokenInput(e.target.value)}
-                        dir="ltr"
-                        autoComplete="new-password"
-                        placeholder={
-                          metaConfig?.hasWebhookVerifyToken
-                            ? 'Leave blank to keep stored Verify Token, or enter new token'
-                            : 'Enter or generate a secret Verify Token to paste into Meta Webhooks'
-                        }
-                        className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowMetaVerifyToken((v) => !v)}
-                        aria-label={
-                          showMetaVerifyToken
-                            ? 'Hide Meta Webhook Verify Token'
-                            : 'Show Meta Webhook Verify Token'
-                        }
-                        className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#172033] dark:hover:text-white cursor-pointer"
-                      >
-                        {showMetaVerifyToken ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                    {metaVerifyTokenInput.trim() && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        icon={<Copy className="w-3.5 h-3.5" />}
-                        onClick={() => void handleCopyMetaUrl(metaVerifyTokenInput.trim())}
-                      >
-                        {language === 'ar' ? 'نسخ' : 'Copy'}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Meta Graph API Version */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                      Meta Graph API Version
-                    </label>
-                    <input
-                      list="meta-graph-versions"
-                      value={metaGraphVersionInput}
-                      onChange={(e) => setMetaGraphVersionInput(e.target.value)}
-                      dir="ltr"
-                      placeholder="v21.0"
-                      className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
-                    />
-                    <datalist id="meta-graph-versions">
-                      <option value="v22.0" />
-                      <option value="v21.0" />
-                      <option value="v20.0" />
-                      <option value="v19.0" />
-                    </datalist>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex flex-col justify-center text-[11px] text-[#667085] dark:text-[#A8B3C7]">
-                    <div>
-                      <strong>{language === 'ar' ? 'الإصدار النشط:' : 'Active Version:'}</strong>{' '}
-                      <code className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
-                        {metaConfig?.graphApiVersion || 'v21.0'}
-                      </code>
-                    </div>
-                    <div className="mt-0.5">
-                      {language === 'ar'
-                        ? 'يُستخدم في OAuth و Webhooks و Messenger Send API.'
-                        : 'Applied across OAuth, Webhooks, and Messenger Send API.'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Generated Endpoint URLs */}
-                <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                    <Link2 className="w-4 h-4 text-[#3485E4]" />
-                    <span>
-                      {language === 'ar'
-                        ? 'روابط Callback الفعلية المطلوبة في Meta Developers'
-                        : 'Generated Callback URLs for Meta Developers Portal'}
-                    </span>
-                  </div>
-
-                  {(() => {
-                    const browserOrigin =
-                      typeof window !== 'undefined' ? window.location.origin : '';
-                    const oauthUrl = browserOrigin
-                      ? `${browserOrigin}/auth/callback`
-                      : metaConfig?.oauthRedirectUri || '/auth/callback';
-                    const webhookUrl = browserOrigin
-                      ? `${browserOrigin}/api/webhooks/messenger`
-                      : metaConfig?.webhookCallbackUrl || '/api/webhooks/messenger';
-                    const serverOauthUrl = metaConfig?.oauthRedirectUri;
-                    const serverWebhookUrl = metaConfig?.webhookCallbackUrl;
-
-                    return (
-                      <div className="space-y-3 text-xs">
-                        <div>
-                          <div className="font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
-                            OAuth Redirect URI
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <code
-                              dir="ltr"
-                              className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] font-mono-num text-[11px] break-all"
-                            >
-                              {oauthUrl}
-                            </code>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              icon={<Copy className="w-3.5 h-3.5" />}
-                              onClick={() => void handleCopyMetaUrl(oauthUrl)}
-                            >
-                              {language === 'ar' ? 'نسخ' : 'Copy'}
-                            </Button>
-                          </div>
-                          {serverOauthUrl && serverOauthUrl !== oauthUrl && (
-                            <div className="mt-1 text-[11px] text-[#667085] break-all">
-                              APP_URL OAuth URI: <code className="font-mono-num">{serverOauthUrl}</code>
-                            </div>
-                          )}
-                        </div>
-
-                        <div>
-                          <div className="font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
-                            Webhook Callback URL
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <code
-                              dir="ltr"
-                              className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] font-mono-num text-[11px] break-all"
-                            >
-                              {webhookUrl}
-                            </code>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              icon={<Copy className="w-3.5 h-3.5" />}
-                              onClick={() => void handleCopyMetaUrl(webhookUrl)}
-                            >
-                              {language === 'ar' ? 'نسخ' : 'Copy'}
-                            </Button>
-                          </div>
-                          {serverWebhookUrl && serverWebhookUrl !== webhookUrl && (
-                            <div className="mt-1 text-[11px] text-[#667085] break-all">
-                              APP_URL Webhook URL: <code className="font-mono-num">{serverWebhookUrl}</code>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    loading={metaTesting}
-                    disabled={metaSaving}
-                    icon={<Activity className="w-4 h-4" />}
-                    onClick={() => void handleTestMetaConnection()}
-                  >
-                    {language === 'ar' ? 'اختبار اتصال Meta API' : 'Test Meta API Connection'}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    loading={metaSaving}
-                    disabled={metaTesting}
-                    icon={<ShieldCheck className="w-4 h-4" />}
-                  >
-                    {language === 'ar' ? 'حفظ الإعدادات المشفرة' : 'Save Configuration'}
-                  </Button>
-                </div>
-              </form>
-            </Card>
-
-            {/* Instructions Panel */}
-            <Card padding="lg" className="space-y-4">
-              <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
-                <HelpCircle className="w-4 h-4 text-[#1877F2]" />
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-                  {language === 'ar'
-                    ? 'دليل استخراج إعدادات Meta Developers'
-                    : 'Where to Obtain Meta Credentials'}
-                </h3>
-              </div>
-
-              <ol className="space-y-3 text-xs text-[#667085] dark:text-[#A8B3C7] list-decimal list-inside leading-relaxed">
-                <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                    Meta App ID & App Secret:
-                  </strong>{' '}
-                  {language === 'ar'
-                    ? 'افتح لوحة تطبيقك في developers.facebook.com ← App Settings ← Basic ← انسخ App ID و App Secret.'
-                    : 'Open your app in developers.facebook.com > App Settings > Basic and copy App ID and App Secret.'}
-                </li>
-                <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                    Valid OAuth Redirect URIs:
-                  </strong>{' '}
-                  {language === 'ar'
-                    ? 'أضف منتج Facebook Login for Business ← Settings ← الصق رابط OAuth Redirect URI المعروض هنا في Valid OAuth Redirect URIs.'
-                    : 'Under Facebook Login for Business > Settings, add the OAuth Redirect URI shown on the left to Valid OAuth Redirect URIs.'}
-                </li>
-                <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                    Messenger Webhooks:
-                  </strong>{' '}
-                  {language === 'ar'
-                    ? 'من Messenger ← Messenger API Settings ← Webhooks أدخل Webhook Callback URL ونفس Meta Webhook Verify Token الذي حفظته هنا، ثم اشترك في حقول messages و messaging_postbacks.'
-                    : 'In Messenger > Messenger API Settings > Webhooks, enter the Webhook Callback URL and the exact Webhook Verify Token saved here, then subscribe to messages and messaging_postbacks.'}
-                </li>
-                <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
-                    {language === 'ar' ? 'وضع الاختبار مقابل النشر العام:' : 'Dev Testers vs App Review:'}
-                  </strong>{' '}
-                  {language === 'ar'
-                    ? 'في وضع Development يمكنك الربط والاختبار فوراً لحسابات المشرفين/المختبرين (App Roles). لاستخدام جميع المتاجر العامة في Live Mode يلزم اجتياز Meta App Review لصلاحيات pages_show_list و pages_messaging و pages_manage_metadata.'
-                    : 'In Development Mode, app admins/testers can connect immediately. Public store owners in Live Mode require Meta App Review approval for pages_show_list, pages_messaging, and pages_manage_metadata.'}
-                </li>
-              </ol>
-
-              <a
-                href="https://developers.facebook.com/apps/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1877F2] hover:underline pt-1"
-              >
-                <span>developers.facebook.com/apps</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </Card>
-          </div>
-        </div>
-      )}
-
       {/* ── TAB 8: USAGE & LIMITS ────────────────────────────────────────────── */}
       {activeTab === 'usage_limits' && (
         <Card padding="lg" className="space-y-4">
@@ -2185,7 +1456,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           </h2>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {language === 'ar'
-              ? 'يتم تطبيق حدود الاستهلاك مباشرة على الخادم الخلفي لمنع التجاوزات وحماية حصص الذكاء المجاني للمنصة.'
+              ? 'يتم تطبيق حدود الاستهلاك مباشرة على الخادم الخلفي لمنع التجاوزات وحماية حصص المنصة والباقات.'
               : 'Backend-enforced token and message quotas per business based on their active plan.'}
           </p>
 
@@ -2548,19 +1819,30 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               onChange={(e) => setEditingPlan({ ...editingPlan, description: e.target.value })}
             />
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <InputField
-                label="Monthly Price (DZD)"
+                label={`Monthly Price (${editingPlan.currency || 'DZD'})`}
                 type="number"
                 value={editingPlan.priceMonthly ?? 0}
                 onChange={(e) => setEditingPlan({ ...editingPlan, priceMonthly: Number(e.target.value) })}
               />
               <InputField
-                label="Yearly Price (DZD)"
+                label={`Yearly Price (${editingPlan.currency || 'DZD'})`}
                 type="number"
                 value={editingPlan.priceYearly ?? 0}
                 onChange={(e) => setEditingPlan({ ...editingPlan, priceYearly: Number(e.target.value) })}
               />
+              <SelectField
+                label={language === 'ar' ? 'العملة' : 'Currency'}
+                value={editingPlan.currency || 'DZD'}
+                onChange={(e) => setEditingPlan({ ...editingPlan, currency: e.target.value as Currency })}
+              >
+                <option value="DZD">DZD</option>
+                <option value="EUR">EUR</option>
+                <option value="USD">USD</option>
+                <option value="MAD">MAD</option>
+                <option value="TND">TND</option>
+              </SelectField>
               <InputField
                 label="Duration (Days)"
                 type="number"
@@ -2692,7 +1974,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             >
               {plans.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.priceMonthly} DZD/mo)
+                  {p.name} ({p.priceMonthly} {p.currency || 'DZD'}/mo)
                 </option>
               ))}
             </SelectField>

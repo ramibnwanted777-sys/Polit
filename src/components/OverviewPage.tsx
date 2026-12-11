@@ -247,12 +247,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 ? 'الوضع المتقدم'
                 : 'Advanced Mode'}
             </span>
-            {workspace.business.isDemo && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#FF7A36] font-semibold">{t.common.demoTag}</span>
-              </>
-            )}
           </div>
           <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
             {labels.title}
@@ -323,10 +317,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     ? language === 'ar'
                       ? 'جاهز للتفعيل'
                       : 'Ready to Activate'
-                    : workspace.business.isDemo
-                    ? language === 'ar'
-                      ? 'تجريبي جاهز'
-                      : 'Demo Ready'
                     : language === 'ar'
                     ? 'جاهز للإعداد'
                     : 'Ready for Setup'}
@@ -339,11 +329,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     <>
                       <span dir="ltr" className="font-mono-num">{stats.connectedChannels}</span>{' '}
                       {language === 'ar' ? 'متصلة' : 'live'}
-                    </>
-                  ) : stats.demoChannels > 0 ? (
-                    <>
-                      <span dir="ltr" className="font-mono-num">{stats.demoChannels}</span>{' '}
-                      {t.common.demoTag}
                     </>
                   ) : language === 'ar' ? (
                     <>

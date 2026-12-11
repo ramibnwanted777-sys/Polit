@@ -407,9 +407,9 @@ export function getDefaultSubscriptionPlans(): SubscriptionPlan[] {
   return [
     {
       id: 'free',
-      name: 'Free Starter',
+      name: 'Starter Trial',
       tier: 'free',
-      description: 'تجربة مجانية للمتاجر الناشئة لتجربة الموظف الذكي',
+      description: 'الباقة التمهيدية لبدء تشغيل الموظف الذكي واستقبال الطلبات',
       priceMonthly: 0,
       priceYearly: 0,
       currency: 'DZD',

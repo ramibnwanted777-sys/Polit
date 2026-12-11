@@ -777,7 +777,7 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail:
         language === 'ar'
-          ? 'لا يوجد مزود ذكاء اصطناعي مجاني مُعد حالياً من طرف إدارة المنصة.'
+          ? 'لا يوجد مزود ذكاء اصطناعي مُعد حالياً من طرف إدارة المنصة.'
           : 'No platform AI provider is currently configured by the administrator.',
     });
     return {
@@ -806,8 +806,8 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail:
         language === 'ar'
-          ? 'جميع النماذج المجانية وصلت للحد المؤقت أو متوقفة حالياً.'
-          : 'No compatible free model is currently within rate limits.',
+          ? 'جميع النماذج وصلت للحد المؤقت أو متوقفة حالياً.'
+          : 'No compatible model is currently within rate limits.',
     });
     return {
       ok: false,
@@ -823,8 +823,8 @@ export async function runPlatformActivationFlow(params: {
     status: 'passed',
     detail:
       language === 'ar'
-        ? 'تم التحقق من توفر نماذج مجانية متوافقة بدون رسوم إضافية.'
-        : 'Verified eligible free-tier model availability.',
+        ? 'تم التحقق من توفر نماذج الذكاء الاصطناعي النشطة.'
+        : 'Verified eligible model availability.',
   });
 
   // 3. Verify backend credentials
@@ -912,8 +912,8 @@ export async function runPlatformActivationFlow(params: {
       status: 'failed',
       detail: isQuotaOrRate
         ? language === 'ar'
-          ? 'وصلت الخدمة المجانية حالياً إلى حد الاستخدام المؤقت. تم إيقاف الردود التلقائية بأمان مع إمكانية الرد يدوياً أو المحاولة لاحقاً.'
-          : 'The shared free AI allowance is temporarily busy. Automatic replies remain safely paused while manual replies stay available.'
+          ? 'وصلت الخدمة حالياً إلى حد الاستخدام المؤقت. تم إيقاف الردود التلقائية بأمان مع إمكانية الرد يدوياً أو المحاولة لاحقاً.'
+          : 'The platform AI allowance is temporarily busy. Automatic replies remain safely paused while manual replies stay available.'
         : language === 'ar'
         ? 'تعذر التحقق من الاتصال الحي بخدمة الذكاء حالياً. يرجى المحاولة بعد قليل.'
         : 'Could not reach a live platform AI provider right now. Please try again shortly.',

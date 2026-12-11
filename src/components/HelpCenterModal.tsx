@@ -404,8 +404,8 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
               </div>
               <p className="text-[#667085] dark:text-[#A8B3C7]">
                 {language === 'ar'
-                  ? 'هل تحتاج مساعدة في ربط القنوات الرسمية أو مزود الذكاء المجاني؟ راسل فريق الإعداد:'
-                  : 'Need help connecting official channels or your free AI key? Contact onboarding support:'}
+                  ? 'هل تحتاج مساعدة في ربط القنوات الرسمية أو إعدادات الذكاء الاصطناعي؟ راسل فريق الإعداد:'
+                  : 'Need help connecting official channels or AI settings? Contact onboarding support:'}
               </p>
               <div className="font-mono-num font-semibold text-[#FF7A36]">
                 support@orderpilot.local

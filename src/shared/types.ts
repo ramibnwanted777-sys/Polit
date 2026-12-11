@@ -54,6 +54,7 @@ export type NavSectionId =
   | 'automations'
   | 'analytics'
   | 'integrations'
+  | 'subscriptions'
   | 'ai_providers'
   | 'admin_ai_control'
   | 'academy'
@@ -450,7 +451,6 @@ export type SuperAdminTab =
   | 'plans'
   | 'payment_requests'
   | 'ai_providers'
-  | 'meta_settings'
   | 'usage_limits'
   | 'system_health'
   | 'audit_logs'
@@ -600,7 +600,23 @@ export interface AdminAuditLog {
 
 export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
 
+export interface MetaWebhookDiagnostics {
+  lastVerifyAt?: string;
+  lastVerifyOk?: boolean;
+  lastWebhookAt?: string;
+  lastWebhookPageId?: string;
+  lastWebhookSenderId?: string;
+  lastWebhookPreview?: string;
+  lastSignatureValid?: boolean;
+  lastAiReplyAt?: string;
+  lastAiReplyOk?: boolean;
+  lastAiReplyError?: string;
+  totalWebhooksReceived: number;
+  totalAiRepliesSent: number;
+}
+
 export interface MetaPlatformConfigStatus {
+  businessId?: string;
   appId: string;
   appIdSource: MetaConfigFieldSource;
   hasAppSecret: boolean;
@@ -618,6 +634,7 @@ export interface MetaPlatformConfigStatus {
   lastTestOk?: boolean;
   lastTestMessage?: string;
   lastTestAppName?: string;
+  webhookDiagnostics?: MetaWebhookDiagnostics;
   updatedAt?: string;
   updatedBy?: string;
 }

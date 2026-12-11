@@ -11,96 +11,75 @@ export const OrderPilotLogo: React.FC<LogoProps> = ({
   tone = 'light',
   className = '',
 }) => {
-  const textColor = tone === 'dark' ? '#FFFFFF' : '#101828';
-  const circleStroke = '#FF7A36';
-  const arrowStroke = tone === 'dark' ? '#FFFFFF' : '#101828';
+  const isDarkSurface = tone === 'dark';
 
-  if (variant === 'icon' || variant === 'mobile') {
-    const size = variant === 'mobile' ? 36 : 40;
+  const emblem = (size: number) => (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 40 40"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect
+        width="40"
+        height="40"
+        rx="10"
+        fill={isDarkSurface ? '#1E293B' : '#101828'}
+      />
+      <path
+        d="M20 8C13.37 8 8 13.37 8 20C8 22.84 8.99 25.45 10.64 27.51L8.92 31.8L13.43 30.18C15.36 31.34 17.6 32 20 32C26.63 32 32 26.63 32 20C32 13.37 26.63 8 20 8Z"
+        stroke="#FF7A36"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.2 20H24.8M24.8 20L21 16.2M24.8 20L21 23.8"
+        stroke="#FFFFFF"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+
+  if (variant === 'icon') {
     return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 40 40"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className={className}
+      <span
+        dir="ltr"
+        className={`inline-flex items-center justify-center shrink-0 ${className}`}
         aria-label="OrderPilot AI"
       >
-        <rect
-          width="40"
-          height="40"
-          rx="10"
-          fill={tone === 'dark' ? '#172033' : '#101828'}
-        />
-        <path
-          d="M20 7.5C13.1 7.5 7.5 13.1 7.5 20C7.5 22.9 8.5 25.6 10.2 27.7L8.4 32.2L13.2 30.5C15.2 31.8 17.5 32.5 20 32.5C26.9 32.5 32.5 26.9 32.5 20C32.5 13.1 26.9 7.5 20 7.5Z"
-          stroke={circleStroke}
-          strokeWidth="2.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M15.5 20H24.5M24.5 20L20.8 16.3M24.5 20L20.8 23.7"
-          stroke="#FFFFFF"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+        {emblem(36)}
+      </span>
     );
   }
 
-  const width = variant === 'sidebar' ? 160 : 190;
-  const height = variant === 'sidebar' ? 36 : 42;
+  const iconSize = variant === 'mobile' ? 28 : variant === 'sidebar' ? 32 : 38;
+  const wordSizeClass =
+    variant === 'mobile'
+      ? 'text-[15px]'
+      : variant === 'sidebar'
+      ? 'text-[16px]'
+      : 'text-[19px]';
 
   return (
-    <span dir="ltr" className={`inline-flex items-center ${className}`}>
-      <svg
-        width={width}
-        height={height}
-        viewBox="0 0 190 42"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-label="OrderPilot AI"
+    <span
+      dir="ltr"
+      className={`inline-flex items-center gap-2.5 shrink-0 select-none ${className}`}
+      aria-label="OrderPilot AI"
+    >
+      {emblem(iconSize)}
+      <span
+        className={`font-bold tracking-tight whitespace-nowrap leading-none ${wordSizeClass} ${
+          isDarkSurface ? 'text-white' : 'text-[#101828]'
+        }`}
       >
-        {/* Stylized O + speech bubble tail + forward order arrow */}
-        <path
-          d="M21 5C12.16 5 5 12.16 5 21C5 24.72 6.27 28.14 8.4 30.86L6.2 36.5L12.1 34.4C14.7 36.04 17.74 37 21 37C29.84 37 37 29.84 37 21C37 12.16 29.84 5 21 5Z"
-          stroke={circleStroke}
-          strokeWidth="3.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M15.2 21H26.8M26.8 21L22.2 16.4M26.8 21L22.2 25.6"
-          stroke={arrowStroke}
-          strokeWidth="2.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <text
-          x="48"
-          y="27"
-          fill={textColor}
-          fontFamily="Plus Jakarta Sans, sans-serif"
-          fontWeight="700"
-          fontSize="18"
-          letterSpacing="-0.02em"
-        >
-          OrderPilot
-        </text>
-        <text
-          x="144"
-          y="27"
-          fill="#FF7A36"
-          fontFamily="Plus Jakarta Sans, sans-serif"
-          fontWeight="700"
-          fontSize="18"
-        >
-          AI
-        </text>
-      </svg>
+        OrderPilot <span className="text-[#FF7A36]">AI</span>
+      </span>
     </span>
   );
 };
