@@ -12,10 +12,11 @@ import type {
   BusinessSubscriptionRecord,
   Language,
   NavSectionId,
+  PaymentInstructionsConfig,
   PaymentRequest,
   SubscriptionPlan,
 } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import {
   auth,
@@ -66,6 +67,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   language,
   isCloudAuth = false,
   embedded = false,
+  onNavigate,
   onStartTour,
   onToast,
 }) => {
@@ -76,6 +78,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const [liveSub, setLiveSub] = useState<BusinessSubscriptionRecord | null>(null);
   const [daysRemaining, setDaysRemaining] = useState<number | null>(null);
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
+  const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructionsConfig | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
 
   const [displayCycle, setDisplayCycle] = useState<'monthly' | 'yearly'>('monthly');
@@ -92,12 +97,20 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     setLoading(true);
     try {
       const currentUser = auth.currentUser;
-      const [apiPlansRes, fsPlans] = await Promise.all([
+      const authHeaders = await getFirebaseAuthHeaders();
+      const [apiPlansRes, fsPlans, instrRes] = await Promise.all([
         fetch('/api/plans')
           .then((r) => (r.ok ? r.json().catch(() => null) : null))
           .catch(() => null),
         currentUser ? loadSubscriptionPlansFromFirestore(true).catch(() => []) : Promise.resolve([]),
+        fetch('/api/payment-instructions', { headers: authHeaders })
+          .then((r) => (r.ok ? r.json().catch(() => null) : null))
+          .catch(() => null),
       ]);
+
+      if (instrRes?.instructions) {
+        setPaymentInstructions(instrRes.instructions as PaymentInstructionsConfig);
+      }
 
       const serverPlans = Array.isArray(apiPlansRes?.plans)
         ? (apiPlansRes.plans as SubscriptionPlan[])
@@ -125,7 +138,6 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         }
         setPaymentRequests(reqsList);
       } else {
-        const authHeaders = await getFirebaseAuthHeaders();
         const [subRes, reqsRes] = await Promise.all([
           fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`, {
             headers: authHeaders,
@@ -371,7 +383,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       )}
 
       {/* Current Subscription Card */}
-      <Card padding="md">
+      <Card padding="md" data-tour-id="subscription-status">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#FF7A36]/10 text-[#FF7A36] flex items-center justify-center shrink-0">
@@ -404,25 +416,25 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 ) : (
                   <span>
                     {language === 'ar'
-                      ? 'اختر إحدى الباقات أدناه لتفعيل جميع صلاحيات الموظف الذكي والطلبات.'
-                      : 'Choose a plan below to activate full store automation and AI usage quotas.'}
+                      ? 'اختر إحدى الباقات أدناه وأرسل إثبات التحويل. تتم المراجعة اليدوية خلال 24 إلى 48 ساعة.'
+                      : 'Choose a plan below and submit payment proof. Manual verification takes 24–48 hours.'}
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
-                isExpired || subStatus === 'suspended'
+                isExpired || subStatus === 'suspended' || subStatus === 'rejected'
                   ? 'bg-[#E5484D]/10 text-[#E5484D]'
                   : subStatus === 'active'
                   ? 'bg-[#16A36A]/10 text-[#16A36A]'
                   : 'bg-[#F5A623]/10 text-[#B45309] dark:text-[#FBBF24]'
               }`}
             >
-              {isExpired || subStatus === 'suspended' ? (
+              {isExpired || subStatus === 'suspended' || subStatus === 'rejected' ? (
                 <AlertTriangle className="w-3.5 h-3.5" />
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -432,9 +444,18 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   ? language === 'ar'
                     ? 'منتهي الصلاحية'
                     : 'EXPIRED'
-                  : subStatus.toUpperCase()}
+                  : subStatus.replace(/_/g, ' ').toUpperCase()}
               </span>
             </span>
+            {onNavigate && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onNavigate('support')}
+              >
+                {language === 'ar' ? 'تواصل مع الدعم' : 'Support'}
+              </Button>
+            )}
             <Button
               size="sm"
               variant="primary"
@@ -722,26 +743,91 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               </span>
             </div>
 
-            <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-1.5 text-[#172033] dark:text-[#F8FAFC]">
-              <div className="font-bold flex items-center gap-1.5 text-[#3485E4]">
-                <CreditCard className="w-4 h-4" />
-                <span>
-                  {language === 'ar'
-                    ? 'بيانات التحويل البنكي و CCP / بريدي موب'
-                    : 'Bank & BaridiMob Transfer Details'}
+            <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-2 text-[#172033] dark:text-[#F8FAFC]">
+              <div className="font-bold flex items-center justify-between gap-2 text-[#3485E4]">
+                <span className="flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4" />
+                  <span>
+                    {language === 'ar'
+                      ? 'بيانات الدفع الرسمية المعتمدة من الإدارة'
+                      : language === 'fr'
+                      ? 'Coordonnées officielles de paiement'
+                      : 'Official Admin Payment Instructions'}
+                  </span>
+                </span>
+                <span className="text-[10px] font-mono-num px-2 py-0.5 rounded bg-[#3485E4]/15">
+                  {paymentInstructions?.reviewTimeNotice || '24-48h'}
                 </span>
               </div>
-              <div className="text-[#667085] dark:text-[#A8B3C7] space-y-0.5 font-mono-num">
-                <div>
-                  RIP BaridiMob: <strong>00799999000123456789</strong>
+
+              {paymentInstructions?.configured ? (
+                <div className="text-[#667085] dark:text-[#A8B3C7] space-y-1">
+                  {paymentInstructions.beneficiaryName && (
+                    <div>
+                      {language === 'ar' ? 'المستفيد:' : 'Beneficiary:'}{' '}
+                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                        {paymentInstructions.beneficiaryName}
+                      </strong>
+                    </div>
+                  )}
+                  {paymentInstructions.ripBaridiMob && (
+                    <div className="font-mono-num">
+                      RIP BaridiMob:{' '}
+                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                        {paymentInstructions.ripBaridiMob}
+                      </strong>
+                    </div>
+                  )}
+                  {paymentInstructions.ccpAccount && (
+                    <div className="font-mono-num">
+                      CCP:{' '}
+                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                        {paymentInstructions.ccpAccount}
+                        {paymentInstructions.ccpKey ? ` · Clé ${paymentInstructions.ccpKey}` : ''}
+                      </strong>
+                    </div>
+                  )}
+                  {paymentInstructions.bankDetails && (
+                    <div className="whitespace-pre-wrap">{paymentInstructions.bankDetails}</div>
+                  )}
+                  {(paymentInstructions.contactPhone || paymentInstructions.contactEmail) && (
+                    <div className="text-[11px] font-mono-num">
+                      {paymentInstructions.contactPhone}
+                      {paymentInstructions.contactPhone && paymentInstructions.contactEmail
+                        ? ' · '
+                        : ''}
+                      {paymentInstructions.contactEmail}
+                    </div>
+                  )}
+                  <p className="pt-1 text-[11px] leading-relaxed text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar'
+                      ? paymentInstructions.instructionsAr
+                      : language === 'fr'
+                      ? paymentInstructions.instructionsFr
+                      : paymentInstructions.instructionsEn}
+                  </p>
                 </div>
-                <div>
-                  CCP: <strong>12345678 Clé 99</strong>
+              ) : (
+                <div className="text-[11px] text-[#B45309] dark:text-[#FBBF24] space-y-1">
+                  <p>
+                    {language === 'ar'
+                      ? 'لم يقم مدير المنصة بنشر إحداثيات الدفع الرسمية بعد. يرجى التواصل مع الدعم الفني للحصول على بيانات التحويل الرسمية.'
+                      : language === 'fr'
+                      ? 'Les coordonnées de paiement n’ont pas encore été publiées par l’administration. Veuillez contacter le support.'
+                      : 'Official payment coordinates have not been published by platform administration yet. Please contact Support before sending funds.'}
+                  </p>
+                  <p className="text-[#667085] dark:text-[#A8B3C7]">
+                    {language === 'ar'
+                      ? paymentInstructions?.instructionsAr ||
+                        'تتم مراجعة وتفعيل طلبات الدفع يدوياً خلال 24 إلى 48 ساعة.'
+                      : language === 'fr'
+                      ? paymentInstructions?.instructionsFr ||
+                        'Vérification et activation manuelles sous 24 à 48 heures.'
+                      : paymentInstructions?.instructionsEn ||
+                        'Manual verification and activation take 24 to 48 hours.'}
+                  </p>
                 </div>
-                <div>
-                  Titulaire: <strong>OrderPilot AI Platform</strong>
-                </div>
-              </div>
+              )}
             </div>
 
             <InputField

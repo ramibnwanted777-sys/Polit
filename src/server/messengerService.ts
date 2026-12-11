@@ -25,6 +25,8 @@ import { enforceBusinessSubscription } from './superAdminSystem';
 
 const STORE_CONTEXTS_COLLECTION = 'storeContexts';
 const MESSENGER_INBOXES_COLLECTION = 'messengerInboxes';
+const CONTEXT_CACHE_TTL_MS = 30_000;
+const storeContextCache = new Map<string, { expiresAt: number; data: SyncedStoreContext }>();
 
 export interface SyncedStoreContext {
   businessId: string;
@@ -65,6 +67,7 @@ async function sha1HexShort(input: string): Promise<string> {
 }
 
 export function resetMessengerServiceForTest(): void {
+  storeContextCache.clear();
   resetInMemoryServerStoreForTest();
 }
 
@@ -74,11 +77,23 @@ export async function upsertStoreContext(ctx: SyncedStoreContext): Promise<void>
     updatedAt: new Date().toISOString(),
   };
   await setServerDoc(STORE_CONTEXTS_COLLECTION, ctx.businessId, next);
+  storeContextCache.set(ctx.businessId, {
+    expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS,
+    data: next,
+  });
 }
 
 export async function getStoreContext(businessId: string): Promise<SyncedStoreContext | undefined> {
+  const cached = storeContextCache.get(businessId);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data;
+  }
   const doc = await getServerDoc<SyncedStoreContext>(STORE_CONTEXTS_COLLECTION, businessId);
   if (!doc || doc.businessId !== businessId) return undefined;
+  storeContextCache.set(businessId, {
+    expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS,
+    data: doc,
+  });
   return doc;
 }
 
@@ -434,8 +449,10 @@ export async function processMetaMessengerWebhookPayload(
       await saveBusinessMessengerInbox(inbox);
       summary.processedMessages += 1;
 
-      const latestConn = await getChannelConnectionRecord(businessId, 'messenger');
-      const storeCtx = await getStoreContext(businessId);
+      const [latestConn, storeCtx] = await Promise.all([
+        getChannelConnectionRecord(businessId, 'messenger'),
+        getStoreContext(businessId),
+      ]);
       const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
       const aiSettingsEnabled =
         !storeCtx?.aiSettings ||
@@ -462,12 +479,23 @@ export async function processMetaMessengerWebhookPayload(
         knowledge,
         aiSettings: storeCtx?.aiSettings,
         deliveryAreas: storeCtx?.deliveryAreas,
+        customerMessage: rawText,
       });
+
+      const recentHistory = conv.messages
+        .slice(0, -1)
+        .filter((m) => m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
+        .slice(-8)
+        .map((m) => ({
+          role: (m.senderType === 'customer' ? 'user' : 'model') as 'user' | 'model',
+          text: m.text,
+        }));
 
       const aiResult = await runPlatformAiChat({
         businessId,
         systemInstruction,
         userPrompt: rawText,
+        conversationHistory: recentHistory,
       });
 
       if (!aiResult.ok || !aiResult.text) {

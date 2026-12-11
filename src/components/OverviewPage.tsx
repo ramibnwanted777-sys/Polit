@@ -14,7 +14,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { Language, NavSectionId, PlatformAiStatusSummary } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { calculateRevenueBreakdown } from '../shared/orderLogic';
 import {
   applySmartAutoPilot,
@@ -81,7 +81,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     const humanReplies = allMessages.filter((m) => m.senderType === 'human').length;
     const lowStockProducts = workspace.products.filter((p) => p.stockQuantity <= 5);
     const connectedChannels = workspace.integrations.filter((i) => i.status === 'connected').length;
-    const demoChannels = workspace.integrations.filter((i) => i.status === 'demo').length;
     const connectedAi = workspace.aiProviders.filter((p) => p.enabled && p.status === 'connected').length;
     const aiActivated = Boolean(workspace.business.aiActivatedAt || workspace.academyProgress.aiActivated);
 
@@ -94,7 +93,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       lowStockProducts,
       totalOrders: workspace.orders.length,
       connectedChannels,
-      demoChannels,
       connectedAi,
       aiActivated,
     };
@@ -253,12 +251,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 ? 'الوضع المتقدم'
                 : 'Advanced Mode'}
             </span>
-            {workspace.business.isDemo && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#FF7A36] font-semibold">{t.common.demoTag}</span>
-              </>
-            )}
           </div>
           <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
             {labels.title}
@@ -329,10 +321,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     ? language === 'ar'
                       ? 'جاهز للتفعيل'
                       : 'Ready to Activate'
-                    : workspace.business.isDemo
-                    ? language === 'ar'
-                      ? 'تجريبي جاهز'
-                      : 'Demo Ready'
                     : language === 'ar'
                     ? 'جاهز للإعداد'
                     : 'Ready for Setup'}
@@ -345,11 +333,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     <>
                       <span dir="ltr" className="font-mono-num">{stats.connectedChannels}</span>{' '}
                       {language === 'ar' ? 'متصلة' : 'live'}
-                    </>
-                  ) : stats.demoChannels > 0 ? (
-                    <>
-                      <span dir="ltr" className="font-mono-num">{stats.demoChannels}</span>{' '}
-                      {t.common.demoTag}
                     </>
                   ) : language === 'ar' ? (
                     <>
@@ -404,10 +387,33 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </Card>
 
       {/* AREA A: BUSINESS STATUS */}
-      <section className="space-y-3" data-tour="overview-kpis">
+      <section className="space-y-3" data-tour-id="overview-kpis">
         <h2 className="text-xs font-bold tracking-wider text-[#667085] dark:text-[#A8B3C7]">
           {labels.areaA}
         </h2>
+        {platformStatus && (
+          <div className="p-3 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'حصة الذكاء اليومية:' : 'Daily AI Quota:'}
+              </span>
+              <span className="font-mono-num font-bold text-[#FF7A36]">
+                {platformStatus.businessDailyUsed} / {platformStatus.businessDailyLimit}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar' ? 'حالة الاشتراك:' : 'Subscription:'}{' '}
+                <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  {(workspace.subscription.status || 'pending').replace(/_/g, ' ').toUpperCase()}
+                </strong>
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('subscriptions')}>
+                {language === 'ar' ? 'إدارة الاشتراك' : 'Manage Plan'}
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <Card padding="md">
             <div className="text-xs font-medium text-[#667085] dark:text-[#A8B3C7]">
@@ -611,7 +617,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* AREA C: BUSINESS PERFORMANCE */}
-      <section className="space-y-3" data-tour="overview-pending-orders">
+      <section className="space-y-3" data-tour-id="overview-pending-orders">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-bold tracking-wider text-[#667085] dark:text-[#A8B3C7]">
             {labels.areaC}
@@ -632,37 +638,45 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 {labels.reviewOrdersAction}
               </Button>
             </div>
-            <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
-              {workspace.orders.slice(0, 4).map((ord) => (
-                <div key={ord.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
-                      <span className="font-mono-num">{ord.orderCode}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{ord.customerName}</span>
+            {workspace.orders.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'لا توجد طلبات مسجلة بعد. عند استلام رسائل العملاء، ستظهر مسودات الطلبات هنا للموافقة اليدوية.'
+                  : 'No orders yet. Customer drafts and manual orders will appear here for review.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+                {workspace.orders.slice(0, 4).map((ord) => (
+                  <div key={ord.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
+                        <span className="font-mono-num">{ord.orderCode}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{ord.customerName}</span>
+                      </div>
+                      <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                        {ord.wilaya || '—'} · {t.channels[ord.channel]}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
-                      {ord.wilaya} · {t.channels[ord.channel]}
+                    <div className="text-end">
+                      <div className="font-mono-num text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                        {formatMoney(ord.total)}
+                      </div>
+                      <StatusLabel
+                        label={t.statuses[ord.status] || ord.status}
+                        tone={
+                          ord.status === 'approved' || ord.status === 'confirmed' || ord.status === 'delivered'
+                            ? 'success'
+                            : ord.status === 'ready_for_approval' || ord.status === 'awaiting_confirmation'
+                            ? 'warning'
+                            : 'info'
+                        }
+                      />
                     </div>
                   </div>
-                  <div className="text-end">
-                    <div className="font-mono-num text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                      {formatMoney(ord.total)}
-                    </div>
-                    <StatusLabel
-                      label={t.statuses[ord.status] || ord.status}
-                      tone={
-                        ord.status === 'approved' || ord.status === 'delivered'
-                          ? 'success'
-                          : ord.status === 'ready_for_approval'
-                          ? 'warning'
-                          : 'info'
-                      }
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           <Card className="lg:col-span-6" padding="md">
@@ -674,28 +688,36 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 {language === 'ar' ? 'فتح الرسائل' : 'Open Messages'}
               </Button>
             </div>
-            <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
-              {workspace.conversations.slice(0, 4).map((c) => (
-                <div key={c.id} className="py-2.5 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
-                      <MessageSquare className="w-3.5 h-3.5 text-[#FF7A36] shrink-0" />
-                      <span className="truncate">{c.customerName}</span>
-                      <span className="text-[11px] font-normal text-[#667085] dark:text-[#A8B3C7]">
-                        · {t.channels[c.channel]}
-                      </span>
+            {workspace.conversations.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'لا توجد محادثات بعد. اربط صفحة Facebook Messenger لبدء استقبال الرسائل.'
+                  : 'No conversations yet. Connect Facebook Messenger to start receiving messages.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+                {workspace.conversations.slice(0, 4).map((c) => (
+                  <div key={c.id} className="py-2.5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
+                        <MessageSquare className="w-3.5 h-3.5 text-[#FF7A36] shrink-0" />
+                        <span className="truncate">{c.customerName}</span>
+                        <span className="text-[11px] font-normal text-[#667085] dark:text-[#A8B3C7]">
+                          · {t.channels[c.channel]}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] truncate mt-1">
+                        {c.lastMessage}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] truncate mt-1">
-                      {c.lastMessage}
-                    </p>
+                    <StatusLabel
+                      label={t.statuses[c.status]}
+                      tone={c.status === 'pending_human' ? 'warning' : c.status === 'resolved' ? 'success' : 'info'}
+                    />
                   </div>
-                  <StatusLabel
-                    label={t.statuses[c.status]}
-                    tone={c.status === 'pending_human' ? 'warning' : c.status === 'resolved' ? 'success' : 'info'}
-                  />
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </Card>
         </div>
       </section>

@@ -13,7 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Language, NavSectionId, Product } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { escapeCsvCell } from '../shared/security';
 import {
   autoDetectImportColumns,
@@ -247,7 +247,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
         : prev.products.map((item) => (item.id === product.id ? product : item)),
     }));
 
-    if (isCloudAuth && !workspace.business.isDemo) {
+    if (isCloudAuth) {
       if (isSupabaseConfigured()) {
         try {
           const res = await upsertProductInSupabase(workspace.business.id, product);
@@ -290,7 +290,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       ...prev,
       products: prev.products.filter((item) => item.id !== p.id),
     }));
-    if (isCloudAuth && !workspace.business.isDemo) {
+    if (isCloudAuth) {
       if (isSupabaseConfigured()) {
         await deleteProductFromSupabase(workspace.business.id, p.id);
       } else {
@@ -382,7 +382,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       products: [...newProducts, ...prev.products],
     }));
 
-    if (isCloudAuth && !workspace.business.isDemo) {
+    if (isCloudAuth) {
       for (const prod of newProducts) {
         try {
           await saveProductToFirestore(workspace.business.id, prod, true);
@@ -404,7 +404,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-tour-id="products-table">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">

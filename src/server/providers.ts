@@ -264,16 +264,94 @@ function createGeminiClient(overrideKey?: string): GoogleGenAI | null {
   });
 }
 
-export async function invokeProviderChat(params: {
+export type ProviderStreamChunk =
+  | { type: 'delta'; text: string }
+  | {
+      type: 'done';
+      text: string;
+      providerId: AiProviderId;
+      model: string;
+      totalTokens?: number;
+    }
+  | {
+      type: 'error';
+      providerId: AiProviderId;
+      model: string;
+      errorClass: ProviderErrorClass;
+      errorMessage: string;
+    };
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function shouldRetryProviderError(errorClass?: ProviderErrorClass): boolean {
+  return (
+    errorClass === 'RATE_LIMIT_OR_QUOTA' ||
+    errorClass === 'PROVIDER_SERVER_ERROR' ||
+    errorClass === 'NETWORK_ERROR'
+  );
+}
+
+function buildGeminiContents(
+  userPrompt: string,
+  history?: { role: 'user' | 'model'; text: string }[]
+) {
+  const safeHistory = (history ?? [])
+    .filter((t) => t && typeof t.text === 'string' && t.text.trim())
+    .slice(-10)
+    .map((t) => ({
+      role: t.role === 'model' ? ('model' as const) : ('user' as const),
+      parts: [{ text: t.text.trim().slice(0, 3000) }],
+    }));
+  return [
+    ...safeHistory,
+    {
+      role: 'user' as const,
+      parts: [{ text: userPrompt }],
+    },
+  ];
+}
+
+function buildOpenAiMessages(
+  systemInstruction: string,
+  userPrompt: string,
+  history?: { role: 'user' | 'model'; text: string }[]
+) {
+  const safeHistory = (history ?? [])
+    .filter((t) => t && typeof t.text === 'string' && t.text.trim())
+    .slice(-10)
+    .map((t) => ({
+      role: t.role === 'model' ? ('assistant' as const) : ('user' as const),
+      content: t.text.trim().slice(0, 3000),
+    }));
+  return [
+    { role: 'system' as const, content: systemInstruction },
+    ...safeHistory,
+    { role: 'user' as const, content: userPrompt },
+  ];
+}
+
+async function invokeProviderChatOnce(params: {
   businessId: string;
   providerId: AiProviderId;
   model: string;
   systemInstruction: string;
   userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
   ollamaEndpoint?: string;
   overrideApiKey?: string;
 }): Promise<ProviderChatResult> {
-  const { businessId, providerId, model, systemInstruction, userPrompt, ollamaEndpoint, overrideApiKey } = params;
+  const {
+    businessId,
+    providerId,
+    model,
+    systemInstruction,
+    userPrompt,
+    conversationHistory,
+    ollamaEndpoint,
+    overrideApiKey,
+  } = params;
 
   if (!isModelAllowedFree(providerId, model)) {
     return {
@@ -303,9 +381,13 @@ export async function invokeProviderChat(params: {
       };
     }
     try {
+      const contents =
+        conversationHistory && conversationHistory.length > 0
+          ? buildGeminiContents(userPrompt, conversationHistory)
+          : userPrompt;
       const response = await ai.models.generateContent({
         model,
-        contents: userPrompt,
+        contents,
         config: {
           systemInstruction,
         },
@@ -377,10 +459,7 @@ export async function invokeProviderChat(params: {
         },
         body: JSON.stringify({
           model,
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: userPrompt },
-          ],
+          messages: buildOpenAiMessages(systemInstruction, userPrompt, conversationHistory),
         }),
       });
 
@@ -459,10 +538,7 @@ export async function invokeProviderChat(params: {
         body: JSON.stringify({
           model,
           stream: false,
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: userPrompt },
-          ],
+          messages: buildOpenAiMessages(systemInstruction, userPrompt, conversationHistory),
         }),
       });
       if (!res.ok) {
@@ -524,4 +600,274 @@ export async function invokeProviderChat(params: {
     errorClass: 'PROVIDER_SERVER_ERROR',
     errorMessage: 'Unknown provider',
   };
+}
+
+export async function invokeProviderChat(params: {
+  businessId: string;
+  providerId: AiProviderId;
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
+  ollamaEndpoint?: string;
+  overrideApiKey?: string;
+  maxRetries?: number;
+}): Promise<ProviderChatResult> {
+  const maxRetries = typeof params.maxRetries === 'number' ? Math.max(0, Math.min(params.maxRetries, 2)) : 2;
+  let lastResult = await invokeProviderChatOnce(params);
+  let attempt = 0;
+  while (!lastResult.ok && attempt < maxRetries && shouldRetryProviderError(lastResult.errorClass)) {
+    attempt += 1;
+    await delayMs(attempt === 1 ? 300 : 800);
+    lastResult = await invokeProviderChatOnce(params);
+  }
+  return lastResult;
+}
+
+export async function* invokeProviderChatStream(params: {
+  businessId: string;
+  providerId: AiProviderId;
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
+  ollamaEndpoint?: string;
+  overrideApiKey?: string;
+}): AsyncGenerator<ProviderStreamChunk> {
+  const {
+    businessId,
+    providerId,
+    model,
+    systemInstruction,
+    userPrompt,
+    conversationHistory,
+    ollamaEndpoint,
+    overrideApiKey,
+  } = params;
+
+  if (!isModelAllowedFree(providerId, model)) {
+    yield {
+      type: 'error',
+      providerId,
+      model,
+      errorClass: 'PERMISSION_ERROR',
+      errorMessage: `Blocked non-free model "${model}" for provider "${providerId}".`,
+    };
+    return;
+  }
+
+  if (providerId === 'gemini') {
+    const ai = createGeminiClient(overrideApiKey);
+    if (!ai) {
+      yield {
+        type: 'error',
+        providerId,
+        model,
+        errorClass: 'AUTH_ERROR',
+        errorMessage: 'Gemini API key is not configured on the server.',
+      };
+      return;
+    }
+
+    try {
+      const contents =
+        conversationHistory && conversationHistory.length > 0
+          ? buildGeminiContents(userPrompt, conversationHistory)
+          : userPrompt;
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: { systemInstruction },
+      });
+
+      let fullText = '';
+      let totalTokens: number | undefined;
+      for await (const chunk of stream) {
+        const piece = chunk.text || '';
+        if (piece) {
+          fullText += piece;
+          yield { type: 'delta', text: piece };
+        }
+        if (chunk.usageMetadata?.totalTokenCount) {
+          totalTokens = chunk.usageMetadata.totalTokenCount;
+        }
+      }
+
+      if (!fullText.trim()) {
+        yield {
+          type: 'error',
+          providerId,
+          model,
+          errorClass: 'INVALID_RESPONSE',
+          errorMessage: 'Empty stream response from Gemini API.',
+        };
+        return;
+      }
+
+      yield {
+        type: 'done',
+        text: fullText.trim(),
+        providerId,
+        model,
+        totalTokens,
+      };
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gemini streaming failed';
+      const isQuota = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      yield {
+        type: 'error',
+        providerId,
+        model,
+        errorClass: isQuota ? 'RATE_LIMIT_OR_QUOTA' : 'PROVIDER_SERVER_ERROR',
+        errorMessage: msg,
+      };
+      return;
+    }
+  }
+
+  if (providerId === 'openrouter' || providerId === 'groq') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
+    if (!key) {
+      yield {
+        type: 'error',
+        providerId,
+        model,
+        errorClass: 'AUTH_ERROR',
+        errorMessage: `Missing API key for ${providerId}.`,
+      };
+      return;
+    }
+
+    const url =
+      providerId === 'openrouter'
+        ? 'https://openrouter.ai/api/v1/chat/completions'
+        : 'https://api.groq.com/openai/v1/chat/completions';
+
+    try {
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            model,
+            stream: true,
+            messages: buildOpenAiMessages(systemInstruction, userPrompt, conversationHistory),
+          }),
+        },
+        25000
+      );
+
+      if (!res.ok || !res.body) {
+        yield {
+          type: 'error',
+          providerId,
+          model,
+          errorClass: classifyProviderHttpError(res.status),
+          errorMessage: `${providerId} returned HTTP ${res.status}`,
+        };
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let fullText = '';
+      let totalTokens: number | undefined;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: { delta?: { content?: string } }[];
+              usage?: { total_tokens?: number };
+            };
+            const piece = parsed.choices?.[0]?.delta?.content || '';
+            if (piece) {
+              fullText += piece;
+              yield { type: 'delta', text: piece };
+            }
+            if (parsed.usage?.total_tokens) {
+              totalTokens = parsed.usage.total_tokens;
+            }
+          } catch {
+            // Ignore malformed SSE chunks
+          }
+        }
+      }
+
+      if (!fullText.trim()) {
+        yield {
+          type: 'error',
+          providerId,
+          model,
+          errorClass: 'INVALID_RESPONSE',
+          errorMessage: `Empty stream response from ${providerId}.`,
+        };
+        return;
+      }
+
+      yield {
+        type: 'done',
+        text: fullText.trim(),
+        providerId,
+        model,
+        totalTokens,
+      };
+      return;
+    } catch (err) {
+      yield {
+        type: 'error',
+        providerId,
+        model,
+        errorClass: 'NETWORK_ERROR',
+        errorMessage: err instanceof Error ? err.message : 'Streaming network error',
+      };
+      return;
+    }
+  }
+
+  // Fallback for Ollama or other providers
+  const single = await invokeProviderChat({
+    businessId,
+    providerId,
+    model,
+    systemInstruction,
+    userPrompt,
+    conversationHistory,
+    ollamaEndpoint,
+    overrideApiKey,
+    maxRetries: 0,
+  });
+  if (single.ok && single.text) {
+    yield { type: 'delta', text: single.text };
+    yield {
+      type: 'done',
+      text: single.text,
+      providerId: single.providerId,
+      model: single.model,
+      totalTokens: single.totalTokens,
+    };
+  } else {
+    yield {
+      type: 'error',
+      providerId,
+      model,
+      errorClass: single.errorClass || 'PROVIDER_SERVER_ERROR',
+      errorMessage: single.errorMessage || 'Streaming failed',
+    };
+  }
 }

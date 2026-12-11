@@ -177,7 +177,7 @@
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderType": { "type": "string", "enum": ["customer", "ai", "human", "internal_note"] },
         "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
-        "deliveryStatus": { "type": "string", "enum": ["pending", "sent", "delivered", "failed", "simulated"] },
+        "deliveryStatus": { "type": "string", "enum": ["pending", "sent", "delivered", "failed"] },
         "idempotencyKey": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -199,7 +199,7 @@
         "total": { "type": "number" },
         "status": {
           "type": "string",
-          "enum": ["new", "collecting_info", "ready_for_approval", "approved", "rejected", "preparing", "submitted_to_delivery", "delivered", "cancelled"]
+          "enum": ["new", "collecting_info", "awaiting_confirmation", "ready_for_approval", "confirmed", "approved", "rejected", "preparing", "ready", "submitted_to_delivery", "shipped", "delivered", "cancelled"]
         },
         "conversationId": { "type": "string", "maxLength": 128 },
         "aiExtracted": { "type": "boolean" },
@@ -235,7 +235,7 @@
         "autoReply": { "type": "boolean" },
         "suggestedReplies": { "type": "boolean" },
         "defaultLanguage": { "type": "string", "enum": ["ar", "fr", "en"] },
-        "tone": { "type": "string", "enum": ["professional", "friendly", "short_direct", "formal", "sales_oriented"] },
+        "tone": { "type": "string", "enum": ["professional", "friendly", "sales_expert", "short_direct", "formal", "sales_oriented"] },
         "maxResponseLength": { "type": "number" },
         "dailyMessageLimit": { "type": "number" },
         "maxTurns": { "type": "number" },
@@ -256,7 +256,7 @@
         "selectedModel": { "type": "string", "maxLength": 160 },
         "hasApiKey": { "type": "boolean" },
         "maskedKey": { "type": "string", "maxLength": 32 },
-        "status": { "type": "string", "enum": ["connected", "not_configured", "rate_limited", "quota_exhausted", "error"] },
+        "status": { "type": "string", "enum": ["connected", "not_configured", "rate_limited", "quota_exhausted", "error", "paused"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessId", "providerId", "enabled", "priorityRole", "hasApiKey", "status", "updatedAt"]
@@ -301,7 +301,7 @@
       "properties": {
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger"] },
-        "status": { "type": "string", "enum": ["disconnected", "connected", "demo", "error"] },
+        "status": { "type": "string", "enum": ["disconnected", "connected", "error"] },
         "accountName": { "type": "string", "maxLength": 140 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -437,7 +437,7 @@
         "ownerEmail": { "type": "string", "maxLength": 254 },
         "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "planName": { "type": "string", "maxLength": 120 },
-        "status": { "type": "string", "enum": ["trialing", "active", "expired", "suspended", "cancelled"] },
+        "status": { "type": "string", "enum": ["trialing", "pending_payment", "payment_submitted", "under_review", "active", "rejected", "expired", "suspended", "cancelled"] },
         "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
         "startDate": { "type": "string", "format": "date-time" },
         "expiresAt": { "type": "string", "format": "date-time" },
@@ -446,6 +446,7 @@
         "autoRenew": { "type": "boolean" },
         "suspendedReason": { "type": "string", "maxLength": 400 },
         "notes": { "type": "string", "maxLength": 600 },
+        "pendingPaymentRequestId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -466,7 +467,7 @@
         "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
         "amount": { "type": "number" },
         "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
-        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED"] },
+        "status": { "type": "string", "enum": ["PENDING", "PAYMENT_SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED"] },
         "proofData": { "type": "string", "maxLength": 150000 },
         "proofFileName": { "type": "string", "maxLength": 200 },
         "referenceNumber": { "type": "string", "maxLength": 120 },
@@ -496,6 +497,66 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "adminUid", "adminEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "PaymentInstructions": {
+      "title": "PaymentInstructions",
+      "description": "Admin-managed official payment coordinates and multi-language transfer instructions",
+      "type": "object",
+      "properties": {
+        "beneficiaryName": { "type": "string", "maxLength": 140 },
+        "ccpAccount": { "type": "string", "maxLength": 80 },
+        "ccpKey": { "type": "string", "maxLength": 20 },
+        "ripBaridiMob": { "type": "string", "maxLength": 80 },
+        "bankDetails": { "type": "string", "maxLength": 1000 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "contactEmail": { "type": "string", "maxLength": 254 },
+        "instructionsAr": { "type": "string", "maxLength": 2000 },
+        "instructionsFr": { "type": "string", "maxLength": 2000 },
+        "instructionsEn": { "type": "string", "maxLength": 2000 },
+        "reviewTimeNotice": { "type": "string", "maxLength": 80 },
+        "configured": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["beneficiaryName", "ccpAccount", "ccpKey", "ripBaridiMob", "bankDetails", "contactPhone", "contactEmail", "instructionsAr", "instructionsFr", "instructionsEn", "configured", "updatedAt"]
+    },
+    "SupportConversation": {
+      "title": "SupportConversation",
+      "description": "Customer-to-Admin direct support conversation accessible before and after activation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 254 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["activation", "payment", "technical", "billing", "general"] },
+        "status": { "type": "string", "enum": ["open", "waiting_admin", "waiting_user", "resolved", "closed"] },
+        "unreadByAdmin": { "type": "number" },
+        "unreadByUser": { "type": "number" },
+        "lastMessage": { "type": "string", "maxLength": 300 },
+        "lastSenderRole": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "userName", "subject", "category", "status", "unreadByAdmin", "unreadByUser", "lastMessage", "lastSenderRole", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message in a support conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["user", "admin"] },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderRole", "senderUid", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -614,6 +675,18 @@
     "/platformAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/PlatformAuditLog" },
       "description": "Immutable Super Admin audit trail"
+    },
+    "/platformConfig/{docId}": {
+      "schema": { "$ref": "#/entities/PaymentInstructions" },
+      "description": "Platform payment instructions document (bootstrapLock is server-only and denied to client)"
+    },
+    "/supportConversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/SupportConversation" },
+      "description": "User-to-Admin support threads scoped to userId or platform admins"
+    },
+    "/supportMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Support ticket messages isolated to conversation owner and platform admins"
     }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   Facebook,
   HelpCircle,
   Info,
+  Mic,
+  MicOff,
   Pause,
   Play,
   RefreshCw,
@@ -15,17 +17,29 @@ import {
   Send,
   ShoppingCart,
   Sparkles,
+  Square,
   UserCheck,
   UserCircle2,
+  Volume2,
 } from 'lucide-react';
 import type { ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import {
   extractOrderDraftFromConversation,
   type ExtractedOrderDraft,
 } from '../shared/autopilot';
+import { detectCustomerDialect } from '../shared/darijaEngine';
 import { validateOrderDraftForSave } from '../shared/aiRouter';
 import { getTranslations } from '../shared/i18n';
+import {
+  isVoiceRecordingSupported,
+  playTextToSpeech,
+  startVoiceRecorder,
+  streamSseEndpoint,
+  transcribeVoiceAudio,
+  type ActiveTtsPlayback,
+  type ActiveVoiceRecording,
+} from '../shared/voiceClient';
 import { Button, Card, EmptyState, StatusLabel } from './ui/Primitives';
 
 interface InboxPageProps {
@@ -59,7 +73,6 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [suggestedReply, setSuggestedReply] = useState<{
     text: string;
     explanation: string;
-    simulated: boolean;
     providerId: string;
   } | null>(null);
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -69,6 +82,22 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [lastExtraction, setLastExtraction] = useState<ExtractedOrderDraft | null>(null);
   const [refreshingInbox, setRefreshingInbox] = useState(false);
   const [togglingGlobalAi, setTogglingGlobalAi] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [voiceWarning, setVoiceWarning] = useState<string | null>(null);
+  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
+
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const recorderRef = useRef<ActiveVoiceRecording | null>(null);
+  const ttsRef = useRef<ActiveTtsPlayback | null>(null);
+
+  useEffect(() => {
+    return () => {
+      aiAbortRef.current?.abort();
+      recorderRef.current?.cancel();
+      ttsRef.current?.stop();
+    };
+  }, []);
 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const token = getIdToken ? await getIdToken() : null;
@@ -101,11 +130,20 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     (cust) => cust.id === activeConv?.customerId
   );
 
+  const activeDialect = useMemo(() => {
+    if (!activeConv) return null;
+    const customerText =
+      [...activeConv.messages].reverse().find((m) => m.senderType === 'customer')?.text ||
+      activeConv.lastMessage;
+    return customerText ? detectCustomerDialect(customerText) : null;
+  }, [activeConv]);
+
   const handleSelectConversation = (convId: string) => {
     setSelectedId(convId);
     setSuggestedReply(null);
     setShowExplanation(false);
     setLastExtraction(null);
+    setVoiceWarning(null);
     setMobilePane('chat');
     onUpdateWorkspace((prev) => ({
       ...prev,
@@ -164,18 +202,44 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     }
   };
 
+  const handleCancelAiSuggestion = () => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setGeneratingAi(false);
+  };
+
   const handleGenerateAiSuggestion = async () => {
     if (!activeConv) return;
     const lastCustomerMsg =
       [...activeConv.messages].reverse().find((m) => m.senderType === 'customer')?.text ||
       activeConv.lastMessage;
 
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
     setGeneratingAi(true);
+
     try {
-      const res = await fetch('/api/ai/reply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const headers = await authHeaders();
+      let metaExplanation = '';
+      let metaProviderId = 'platform_ai';
+
+      const result = await streamSseEndpoint<
+        { providerId?: string; explanation?: string },
+        {
+          ok?: boolean;
+          text?: string;
+          explanation?: string;
+          providerId?: string;
+          model?: string;
+          totalTokens?: number;
+          error?: string;
+        }
+      >({
+        url: '/api/ai/reply/stream',
+        headers,
+        signal: controller.signal,
+        body: {
           businessId: workspace.business.id,
           customerMessage: lastCustomerMsg,
           language,
@@ -185,13 +249,23 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
-          allowDemoFallback: Boolean(workspace.business.isDemo),
-        }),
+        },
+        onMeta: (meta) => {
+          if (meta.explanation) metaExplanation = meta.explanation;
+          if (meta.providerId) metaProviderId = meta.providerId;
+        },
+        onToken: (_delta, fullText) => {
+          setComposerText(fullText);
+        },
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+
+      if (controller.signal.aborted) return;
+
+      const replyText = (result.text || result.donePayload?.text || '').trim();
+      if (!result.ok || !replyText) {
         onToast(
-          data.error ||
+          result.error ||
+            result.donePayload?.error ||
             (language === 'ar'
               ? 'تم إيقاف الردود التلقائية مؤقتاً — يمكنك الرد يدوياً أدناه.'
               : 'AI service temporarily paused — manual replies remain available.'),
@@ -199,37 +273,131 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         );
         return;
       }
+
       setSuggestedReply({
-        text: data.text,
-        explanation: data.explanation || '',
-        simulated: Boolean(data.simulated),
-        providerId: data.providerId || 'platform_ai',
+        text: replyText,
+        explanation: result.donePayload?.explanation || metaExplanation,
+        providerId: result.donePayload?.providerId || metaProviderId,
       });
-      setComposerText(data.text);
+      setComposerText(replyText);
       onUpdateWorkspace((prev) => ({
         ...prev,
         aiUsageRecords: [
           {
             id: `use_${Date.now()}`,
             businessId: prev.business.id,
-            providerId: data.simulated ? 'demo_simulator' : 'platform_ai',
-            model: data.model || 'platform-managed',
+            providerId: result.donePayload?.providerId || metaProviderId,
+            model: result.donePayload?.model || 'platform-managed',
             requestType: 'suggested_reply',
             success: true,
             rateLimited: false,
-            totalTokens: data.totalTokens,
+            totalTokens: result.donePayload?.totalTokens,
             createdAt: new Date().toISOString(),
           },
           ...prev.aiUsageRecords,
         ],
       }));
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       onToast(
         language === 'ar' ? 'حدث خطأ في الاتصال بالخادم.' : 'Server connection error.',
         'error'
       );
     } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
       setGeneratingAi(false);
+    }
+  };
+
+  const handleToggleVoiceComposer = async () => {
+    if (recordingVoice) {
+      const rec = recorderRef.current;
+      recorderRef.current = null;
+      setRecordingVoice(false);
+      if (!rec) return;
+      setTranscribingVoice(true);
+      try {
+        const captured = await rec.stop();
+        const headers = await authHeaders();
+        const res = await transcribeVoiceAudio({
+          audioBase64: captured.audioBase64,
+          mimeType: captured.mimeType,
+          businessId: workspace.business.id,
+          languageHint: language,
+          headers,
+        });
+        if (!res.ok || !res.text) {
+          onToast(res.error || 'Voice transcription failed.', 'error');
+          return;
+        }
+        const appended = res.normalizedText || res.text;
+        setComposerText((prev) => (prev ? `${prev} ${appended}` : appended));
+        setVoiceWarning(
+          res.lowConfidence
+            ? language === 'ar'
+              ? 'يرجى مراجعة النص المستخرج من الصوت قبل الإرسال.'
+              : 'Low voice confidence — please review the text before sending.'
+            : null
+        );
+      } catch (err: unknown) {
+        onToast(err instanceof Error ? err.message : 'Microphone capture error.', 'error');
+      } finally {
+        setTranscribingVoice(false);
+      }
+      return;
+    }
+
+    if (!isVoiceRecordingSupported()) {
+      onToast(
+        language === 'ar'
+          ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.'
+          : 'Microphone recording is not supported in this browser.',
+        'error'
+      );
+      return;
+    }
+
+    try {
+      setVoiceWarning(null);
+      recorderRef.current = await startVoiceRecorder();
+      setRecordingVoice(true);
+    } catch (err: unknown) {
+      onToast(
+        err instanceof Error
+          ? err.message
+          : language === 'ar'
+          ? 'تعذر الوصول للميكروفون.'
+          : 'Microphone permission denied.',
+        'error'
+      );
+    }
+  };
+
+  const handlePlayMessageTts = async (msgId: string, text: string) => {
+    if (playingMessageId === msgId) {
+      ttsRef.current?.stop();
+      ttsRef.current = null;
+      setPlayingMessageId(null);
+      return;
+    }
+    ttsRef.current?.stop();
+    setPlayingMessageId(msgId);
+    try {
+      const headers = await authHeaders();
+      const handle = await playTextToSpeech({
+        text,
+        language,
+        headers,
+        onEnded: () => {
+          setPlayingMessageId((curr) => (curr === msgId ? null : curr));
+        },
+      });
+      ttsRef.current = handle;
+    } catch (err: unknown) {
+      setPlayingMessageId(null);
+      onToast(err instanceof Error ? err.message : 'Speech playback unavailable.', 'error');
     }
   };
 
@@ -245,13 +413,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         ? 'ai'
         : 'human';
 
-    let deliveryStatus: Message['deliveryStatus'] = workspace.business.isDemo ? 'simulated' : 'pending';
+    let deliveryStatus: Message['deliveryStatus'] = 'pending';
     let deliveryError: string | undefined;
     let serverReturnedMsg: Message | undefined;
 
     if (
       composerMode === 'reply' &&
-      !workspace.business.isDemo &&
       isCloudAuth &&
       (integration?.status === 'connected' || integration?.status === 'error')
     ) {
@@ -471,7 +638,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-tour-id="inbox-workspace">
       <div
         className={`flex-wrap items-center justify-between gap-3 ${
           mobilePane === 'list' ? 'flex' : 'hidden lg:flex'
@@ -691,7 +858,28 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       {activeConv.customerName}
                     </div>
                     <div className="text-xs text-[#667085] dark:text-[#A8B3C7] truncate">
-                      {t.channels[activeConv.channel]} ·{' '}
+                      {t.channels[activeConv.channel]}
+                      {activeDialect ? (
+                        <>
+                          {' · '}
+                          <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                            {activeDialect.dialect === 'darija'
+                              ? language === 'ar'
+                                ? 'دارجة جزائرية'
+                                : 'Algerian Darija'
+                              : activeDialect.dialect === 'arabizi'
+                              ? 'Arabizi'
+                              : activeDialect.dialect === 'arabic_msa'
+                              ? language === 'ar'
+                                ? 'عربية فصحى'
+                                : 'Arabic MSA'
+                              : activeDialect.dialect === 'french'
+                              ? 'Français'
+                              : 'English'}
+                          </span>
+                        </>
+                      ) : null}{' '}
+                      ·{' '}
                       {activeConv.aiPaused
                         ? language === 'ar'
                           ? 'الذكاء متوقف مؤقتاً'
@@ -789,6 +977,26 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         >
                           · {m.deliveryStatus}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => void handlePlayMessageTts(m.id, m.text)}
+                          className="inline-flex items-center gap-1 hover:text-[#FF7A36] cursor-pointer"
+                          title={
+                            playingMessageId === m.id
+                              ? language === 'ar'
+                                ? 'إيقاف الصوت'
+                                : 'Stop Audio'
+                              : language === 'ar'
+                              ? 'استماع'
+                              : 'Listen'
+                          }
+                        >
+                          {playingMessageId === m.id ? (
+                            <Square className="w-3 h-3 text-[#FF7A36]" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
+                        </button>
                       </div>
                       {m.deliveryError && (
                         <div className="text-[10px] text-[#E5484D] mt-0.5 px-1 max-w-[85%]">
@@ -805,15 +1013,31 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 border border-[#FF7A36]/30 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#FF7A36]">
-                      {suggestedReply.simulated
-                        ? language === 'ar'
-                          ? 'رد مقترح (وضع تجريبي)'
-                          : 'Suggested Reply (Demo Mode)'
-                        : language === 'ar'
+                      {language === 'ar'
                         ? 'رد مقترح من الموظف الذكي'
                         : 'Suggested AI Reply'}
                     </span>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handlePlayMessageTts('suggested_reply', suggestedReply.text)
+                        }
+                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                      >
+                        {playingMessageId === 'suggested_reply' ? (
+                          <Square className="w-3 h-3" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                        {playingMessageId === 'suggested_reply'
+                          ? language === 'ar'
+                            ? 'إيقاف'
+                            : 'Stop'
+                          : language === 'ar'
+                          ? 'استماع'
+                          : 'Listen'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setShowExplanation(!showExplanation)}
@@ -832,7 +1056,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       </button>
                     </div>
                   </div>
-                  {showExplanation && (
+                  {showExplanation && suggestedReply.explanation && (
                     <p className="text-[#667085] dark:text-[#A8B3C7]">
                       {suggestedReply.explanation}
                     </p>
@@ -867,16 +1091,34 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       {language === 'ar' ? 'ملاحظة داخلية' : 'Internal Note'}
                     </button>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    loading={generatingAi}
-                    icon={<Sparkles className="w-3.5 h-3.5 text-[#FF7A36]" />}
-                    onClick={handleGenerateAiSuggestion}
-                  >
-                    {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    {generatingAi && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<Square className="w-3.5 h-3.5 text-[#E5484D]" />}
+                        onClick={handleCancelAiSuggestion}
+                      >
+                        {t.common.cancel}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={generatingAi}
+                      icon={<Sparkles className="w-3.5 h-3.5 text-[#FF7A36]" />}
+                      onClick={handleGenerateAiSuggestion}
+                    >
+                      {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
+                    </Button>
+                  </div>
                 </div>
+
+                {voiceWarning && (
+                  <div className="px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#F5A623]/15 text-[#92400E] dark:text-[#FCD34D] text-[11px]">
+                    {voiceWarning}
+                  </div>
+                )}
 
                 <div className="flex flex-col sm:flex-row gap-2">
                   <textarea
@@ -894,16 +1136,38 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     }
                     className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
                   />
-                  <Button
-                    variant="primary"
-                    loading={sending}
-                    disabled={!composerText.trim()}
-                    onClick={handleSendMessage}
-                    className="w-full sm:w-auto sm:self-end"
-                    icon={<Send className="w-4 h-4" />}
-                  >
-                    {language === 'ar' ? 'إرسال' : 'Send'}
-                  </Button>
+                  <div className="flex sm:flex-col justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant={recordingVoice ? 'danger' : 'outline'}
+                      loading={transcribingVoice}
+                      onClick={() => void handleToggleVoiceComposer()}
+                      icon={
+                        recordingVoice ? (
+                          <MicOff className="w-4 h-4" />
+                        ) : (
+                          <Mic className="w-4 h-4" />
+                        )
+                      }
+                    >
+                      {recordingVoice
+                        ? language === 'ar'
+                          ? 'إيقاف'
+                          : 'Stop'
+                        : language === 'ar'
+                        ? 'صوت'
+                        : 'Voice'}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      loading={sending}
+                      disabled={!composerText.trim()}
+                      onClick={handleSendMessage}
+                      icon={<Send className="w-4 h-4" />}
+                    >
+                      {language === 'ar' ? 'إرسال' : 'Send'}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </>
@@ -1093,13 +1357,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               <div className="pt-2">
                 <StatusLabel
                   label={
-                    workspace.business.isDemo
-                      ? t.common.demoTag
+                    messengerIntegration?.status === 'connected'
+                      ? language === 'ar'
+                        ? 'متصل بالقناة الحية'
+                        : 'Live Channel Connected'
                       : language === 'ar'
-                      ? 'متصل'
-                      : 'Live'
+                      ? 'جاهز'
+                      : 'Active'
                   }
-                  tone="info"
+                  tone={messengerIntegration?.status === 'connected' ? 'success' : 'info'}
                 />
               </div>
             </div>

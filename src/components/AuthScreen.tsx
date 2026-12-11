@@ -9,7 +9,6 @@ import {
   Globe,
   KeyRound,
   Moon,
-  Play,
   ShieldCheck,
   Sun,
 } from 'lucide-react';
@@ -42,7 +41,6 @@ interface AuthScreenProps {
   onToggleTheme: () => void;
   onGoogleSignIn: () => Promise<void>;
   onSupabaseGoogleSignIn?: () => Promise<void>;
-  onLaunchDemo: () => void;
   onAuthSuccess?: () => Promise<void>;
   authError: string | null;
   authLoading: boolean;
@@ -56,7 +54,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onToggleTheme,
   onGoogleSignIn,
   onSupabaseGoogleSignIn,
-  onLaunchDemo,
   onAuthSuccess,
   authError,
   authLoading,
@@ -353,15 +350,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
-            <Button
-              size="lg"
-              variant="primary"
-              className="w-full sm:w-auto"
-              icon={<Play className="w-4 h-4" />}
-              onClick={onLaunchDemo}
-            >
-              {t.auth.launchDemo}
-            </Button>
             <Button
               size="lg"
               variant="outline"

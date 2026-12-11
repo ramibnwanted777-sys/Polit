@@ -186,7 +186,7 @@ service cloud.firestore {
         data.conversationId == conversationId &&
         data.senderType in ['customer', 'ai', 'human', 'internal_note'] &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
-        data.deliveryStatus in ['pending', 'sent', 'delivered', 'failed', 'simulated'] &&
+        data.deliveryStatus in ['pending', 'sent', 'delivered', 'failed'] &&
         (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128)) &&
         data.createdAt is timestamp;
     }
@@ -201,7 +201,7 @@ service cloud.firestore {
         data.channel in ['instagram', 'whatsapp', 'messenger', 'manual'] &&
         data.deliveryFee is number && data.deliveryFee >= 0 &&
         data.total is number && data.total >= 0 &&
-        data.status in ['new', 'collecting_info', 'ready_for_approval', 'approved', 'rejected', 'preparing', 'submitted_to_delivery', 'delivered', 'cancelled'] &&
+        data.status in ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval', 'confirmed', 'approved', 'rejected', 'preparing', 'ready', 'submitted_to_delivery', 'shipped', 'delivered', 'cancelled'] &&
         (!('conversationId' in data) || (data.conversationId is string && data.conversationId.size() <= 128)) &&
         (!('aiExtracted' in data) || data.aiExtracted is bool) &&
         data.createdAt is timestamp &&
@@ -272,7 +272,7 @@ service cloud.firestore {
     function isValidIntegration(data, businessId) {
       return data.businessId == businessId &&
         data.channel in ['instagram', 'whatsapp', 'messenger'] &&
-        data.status in ['disconnected', 'connected', 'demo', 'error'] &&
+        data.status in ['disconnected', 'connected', 'error'] &&
         (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 140)) &&
         data.updatedAt is timestamp;
     }
@@ -352,7 +352,7 @@ service cloud.firestore {
         (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 254)) &&
         data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128 &&
         data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 120 &&
-        data.status in ['trialing', 'active', 'expired', 'suspended', 'cancelled'] &&
+        data.status in ['trialing', 'pending_payment', 'payment_submitted', 'under_review', 'active', 'rejected', 'expired', 'suspended', 'cancelled'] &&
         data.billingCycle in ['monthly', 'yearly'] &&
         data.startDate is timestamp &&
         data.expiresAt is timestamp &&
@@ -361,6 +361,7 @@ service cloud.firestore {
         data.autoRenew is bool &&
         (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400)) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        (!('pendingPaymentRequestId' in data) || (data.pendingPaymentRequestId is string && data.pendingPaymentRequestId.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -376,7 +377,7 @@ service cloud.firestore {
         data.billingCycle in ['monthly', 'yearly'] &&
         data.amount is number && data.amount >= 0 &&
         data.currency in ['DZD', 'EUR', 'USD', 'MAD', 'TND', 'SAR', 'AED'] &&
-        data.status in ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CANCELLED'] &&
+        data.status in ['PENDING', 'PAYMENT_SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'EXPIRED', 'CANCELLED'] &&
         (!('proofData' in data) || (data.proofData is string && data.proofData.size() <= 150000)) &&
         (!('proofFileName' in data) || (data.proofFileName is string && data.proofFileName.size() <= 200)) &&
         (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 120)) &&
@@ -399,6 +400,51 @@ service cloud.firestore {
         (!('targetName' in data) || (data.targetName is string && data.targetName.size() <= 160)) &&
         data.details is string && data.details.size() >= 1 && data.details.size() <= 1000 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidPaymentInstructions(data) {
+      return data.beneficiaryName is string && data.beneficiaryName.size() <= 140 &&
+        data.ccpAccount is string && data.ccpAccount.size() <= 80 &&
+        data.ccpKey is string && data.ccpKey.size() <= 20 &&
+        data.ripBaridiMob is string && data.ripBaridiMob.size() <= 80 &&
+        data.bankDetails is string && data.bankDetails.size() <= 1000 &&
+        data.contactPhone is string && data.contactPhone.size() <= 40 &&
+        data.contactEmail is string && data.contactEmail.size() <= 254 &&
+        data.instructionsAr is string && data.instructionsAr.size() <= 2000 &&
+        data.instructionsFr is string && data.instructionsFr.size() <= 2000 &&
+        data.instructionsEn is string && data.instructionsEn.size() <= 2000 &&
+        (!('reviewTimeNotice' in data) || (data.reviewTimeNotice is string && data.reviewTimeNotice.size() <= 80)) &&
+        data.configured is bool &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254)) &&
+        data.updatedAt is string;
+    }
+
+    function isValidSupportConversation(data, conversationId) {
+      return data.id is string && data.id == conversationId &&
+        data.userId is string && isValidId(data.userId) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 254 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 128)) &&
+        (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 140)) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 140 &&
+        data.category in ['activation', 'payment', 'technical', 'billing', 'general'] &&
+        data.status in ['open', 'waiting_admin', 'waiting_user', 'resolved', 'closed'] &&
+        data.unreadByAdmin is number && data.unreadByAdmin >= 0 &&
+        data.unreadByUser is number && data.unreadByUser >= 0 &&
+        data.lastMessage is string && data.lastMessage.size() <= 300 &&
+        data.lastSenderRole in ['user', 'admin'] &&
+        data.createdAt is string &&
+        data.updatedAt is string;
+    }
+
+    function isValidSupportMessage(data, messageId) {
+      return data.id is string && data.id == messageId &&
+        data.conversationId is string && isValidId(data.conversationId) &&
+        data.senderRole in ['user', 'admin'] &&
+        data.senderUid is string && isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+        data.createdAt is string;
     }
 
     // ── Health Check ────────────────────────────────────────────────────────
@@ -448,7 +494,7 @@ service cloud.firestore {
         isValidBusinessSubscription(incoming(), businessId) &&
         exists(/databases/$(database)/documents/businesses/$(businessId)) &&
         incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'pendingPaymentRequestId', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time &&
         (
           isPlatformAdmin() ||
@@ -461,7 +507,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'suspendedReason', 'notes', 'pendingPaymentRequestId', 'updatedAt']);
       allow delete: if isSuperAdmin() && isValidId(businessId);
     }
 
@@ -472,7 +518,7 @@ service cloud.firestore {
         isValidPaymentRequest(incoming(), requestId) &&
         incoming().ownerId == request.auth.uid &&
         isBusinessOwner(incoming().businessId) &&
-        incoming().status == 'PENDING' &&
+        incoming().status in ['PENDING', 'PAYMENT_SUBMITTED'] &&
         incoming().keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'proofData', 'proofFileName', 'referenceNumber', 'customerNotes', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -658,7 +704,7 @@ service cloud.firestore {
         allow create: if isVerified() && isValidId(businessId) && isValidId(orderId) &&
           isValidOrder(incoming(), businessId) &&
           canManageOrders(businessId) &&
-          incoming().status in ['new', 'collecting_info', 'ready_for_approval'] &&
+          incoming().status in ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval'] &&
           incoming().keys().hasAll(['businessId', 'orderCode', 'customerName', 'phone', 'channel', 'deliveryFee', 'total', 'status', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['businessId', 'orderCode', 'customerName', 'phone', 'address', 'wilaya', 'channel', 'deliveryFee', 'total', 'status', 'conversationId', 'aiExtracted', 'createdAt', 'updatedAt']) &&
           incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -674,7 +720,7 @@ service cloud.firestore {
               !(existing().status in ['delivered', 'cancelled', 'rejected']) &&
               (
                 (canApproveOrders(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'phone', 'address', 'wilaya', 'deliveryFee', 'total', 'status', 'updatedAt'])) ||
-                (canManageOrders(businessId) && incoming().status in ['new', 'collecting_info', 'ready_for_approval'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'phone', 'address', 'wilaya', 'status', 'updatedAt']))
+                (canManageOrders(businessId) && incoming().status in ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'phone', 'address', 'wilaya', 'status', 'updatedAt']))
               )
             )
           );
@@ -849,6 +895,73 @@ service cloud.firestore {
     match /videoLessons/{lessonId} {
       allow get, list: if isSignedIn();
       allow write: if isPlatformAdmin();
+    }
+
+    // ── Platform Config & Support Tickets ──────────────────────────────────
+    match /platformConfig/{docId} {
+      allow get: if docId == 'paymentInstructions' && isSignedIn();
+      allow create, update: if docId == 'paymentInstructions' &&
+        isPlatformAdmin() &&
+        isValidPaymentInstructions(incoming());
+    }
+
+    match /supportConversations/{conversationId} {
+      allow get: if isValidId(conversationId) &&
+        (isPlatformAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (isPlatformAdmin() || existing().userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(conversationId) &&
+        isValidSupportConversation(incoming(), conversationId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status in ['open', 'waiting_admin'] &&
+        incoming().lastSenderRole == 'user' &&
+        incoming().unreadByUser == 0;
+      allow update: if isValidId(conversationId) &&
+        isValidSupportConversation(incoming(), conversationId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isPlatformAdmin() ||
+          (
+            isSignedIn() &&
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'unreadByAdmin', 'unreadByUser', 'lastMessage', 'lastSenderRole', 'updatedAt']) &&
+            incoming().status in ['open', 'waiting_admin', 'waiting_user', 'resolved'] &&
+            (
+              incoming().lastSenderRole == 'user' ||
+              (incoming().unreadByUser == 0 && incoming().lastSenderRole == existing().lastSenderRole)
+            )
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(conversationId);
+    }
+
+    match /supportMessages/{messageId} {
+      allow get: if isValidId(messageId) && (
+        isPlatformAdmin() ||
+        (
+          isSignedIn() &&
+          exists(/databases/$(database)/documents/supportConversations/$(existing().conversationId)) &&
+          get(/databases/$(database)/documents/supportConversations/$(existing().conversationId)).data.userId == request.auth.uid
+        )
+      );
+      allow list: if isPlatformAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/supportConversations/$(existing().conversationId)) &&
+        get(/databases/$(database)/documents/supportConversations/$(existing().conversationId)).data.userId == request.auth.uid
+      );
+      allow create: if isValidId(messageId) &&
+        isValidSupportMessage(incoming(), messageId) &&
+        (
+          (isPlatformAdmin() && incoming().senderRole == 'admin') ||
+          (
+            isSignedIn() &&
+            incoming().senderRole == 'user' &&
+            incoming().senderUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/supportConversations/$(incoming().conversationId)) &&
+            get(/databases/$(database)/documents/supportConversations/$(incoming().conversationId)).data.userId == request.auth.uid
+          )
+        );
     }
   }
 }

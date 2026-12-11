@@ -4,6 +4,7 @@ import type {
   AdminUserRecord,
   BusinessSubscriptionRecord,
   Currency,
+  PaymentInstructionsConfig,
   PaymentRequest,
   SubscriptionPlan,
   SubscriptionStatus,
@@ -28,6 +29,16 @@ const USERS_COLLECTION = 'serverUsers';
 const BUSINESSES_COLLECTION = 'serverBusinesses';
 const AUDIT_LOGS_COLLECTION = 'serverAuditLogs';
 const ADMIN_ROLES_COLLECTION = 'serverAdminRoles';
+const PLATFORM_CONFIG_COLLECTION = 'platformConfig';
+const BOOTSTRAP_LOCK_DOC_ID = 'bootstrapLock';
+const PAYMENT_INSTRUCTIONS_DOC_ID = 'paymentInstructions';
+
+interface BootstrapLockDoc {
+  locked: boolean;
+  bootstrappedByEmail: string;
+  bootstrappedByUid: string;
+  lockedAt: string;
+}
 
 function randomHex(byteCount: number): string {
   const bytes = crypto.getRandomValues(new Uint8Array(byteCount));
@@ -388,6 +399,73 @@ export async function updateSubscriptionStatus(params: {
   return sub;
 }
 
+// ── Dynamic Payment Instructions (Admin-Configured, No Fake Accounts) ───────
+export async function getPaymentInstructions(): Promise<PaymentInstructionsConfig> {
+  const existing = await getServerDoc<PaymentInstructionsConfig>(
+    PLATFORM_CONFIG_COLLECTION,
+    PAYMENT_INSTRUCTIONS_DOC_ID
+  );
+  if (existing) {
+    return existing;
+  }
+  return {
+    beneficiaryName: '',
+    ccpAccount: '',
+    ccpKey: '',
+    ripBaridiMob: '',
+    bankDetails: '',
+    contactPhone: '',
+    contactEmail: '',
+    instructionsAr:
+      'يرجى تحويل مبلغ الخطة المختارة إلى بيانات الحساب الظاهرة أعلاه ثم رفع إثبات الدفع ورقم المرجع. تتم المراجعة والتفعيل يدوياً خلال 24 إلى 48 ساعة.',
+    instructionsFr:
+      'Veuillez effectuer le virement selon les coordonnées ci-dessus puis soumettre votre justificatif et référence. Vérification et activation manuelles sous 24 à 48 heures.',
+    instructionsEn:
+      'Please transfer the selected plan amount using the official details above, then submit your payment proof and reference number. Manual verification and activation take 24 to 48 hours.',
+    reviewTimeNotice: '24-48h',
+    configured: false,
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+export async function savePaymentInstructions(
+  input: Partial<PaymentInstructionsConfig>,
+  adminEmail: string,
+  adminUid: string
+): Promise<PaymentInstructionsConfig> {
+  const current = await getPaymentInstructions();
+  const next: PaymentInstructionsConfig = {
+    beneficiaryName: (input.beneficiaryName ?? current.beneficiaryName).trim(),
+    ccpAccount: (input.ccpAccount ?? current.ccpAccount).trim(),
+    ccpKey: (input.ccpKey ?? current.ccpKey).trim(),
+    ripBaridiMob: (input.ripBaridiMob ?? current.ripBaridiMob).trim(),
+    bankDetails: (input.bankDetails ?? current.bankDetails).trim(),
+    contactPhone: (input.contactPhone ?? current.contactPhone).trim(),
+    contactEmail: (input.contactEmail ?? current.contactEmail).trim(),
+    instructionsAr: (input.instructionsAr ?? current.instructionsAr).trim(),
+    instructionsFr: (input.instructionsFr ?? current.instructionsFr).trim(),
+    instructionsEn: (input.instructionsEn ?? current.instructionsEn).trim(),
+    reviewTimeNotice: (input.reviewTimeNotice ?? current.reviewTimeNotice ?? '24-48h').trim(),
+    configured: Boolean(
+      (input.ripBaridiMob ?? current.ripBaridiMob).trim() ||
+        (input.ccpAccount ?? current.ccpAccount).trim() ||
+        (input.bankDetails ?? current.bankDetails).trim()
+    ),
+    updatedAt: new Date().toISOString(),
+    updatedBy: adminEmail,
+  };
+  await setServerDoc(PLATFORM_CONFIG_COLLECTION, PAYMENT_INSTRUCTIONS_DOC_ID, next);
+  await recordAuditLog({
+    adminEmail,
+    adminUid,
+    action: 'UPDATE_PAYMENT_INSTRUCTIONS',
+    targetType: 'system',
+    targetId: PAYMENT_INSTRUCTIONS_DOC_ID,
+    details: `Updated platform manual payment instructions (configured=${next.configured}) by ${adminEmail}`,
+  });
+  return next;
+}
+
 // ── Payment Requests API ────────────────────────────────────────────────────
 export async function getAllPaymentRequests(): Promise<PaymentRequest[]> {
   const rows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
@@ -424,7 +502,7 @@ export async function createPaymentRequest(params: {
     billingCycle: params.billingCycle,
     amount,
     currency: plan.currency,
-    status: 'PENDING',
+    status: 'PAYMENT_SUBMITTED',
     proofData: params.proofData,
     proofFileName: params.proofFileName,
     referenceNumber: params.referenceNumber,
@@ -434,12 +512,25 @@ export async function createPaymentRequest(params: {
   };
 
   await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
+
+  const currentSub = await getBusinessSubscription(params.businessId);
+  if (currentSub.status !== 'active') {
+    currentSub.status = 'payment_submitted';
+    currentSub.pendingPaymentRequestId = req.id;
+    currentSub.updatedAt = now;
+    await updateSubscriptionRecord(currentSub);
+  } else {
+    currentSub.pendingPaymentRequestId = req.id;
+    currentSub.updatedAt = now;
+    await updateSubscriptionRecord(currentSub);
+  }
+
   return req;
 }
 
 export async function reviewPaymentRequest(params: {
   requestId: string;
-  status: 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
+  status: 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
   adminNotes?: string;
   durationDays?: number;
   adminEmail: string;
@@ -455,6 +546,14 @@ export async function reviewPaymentRequest(params: {
     return { ok: false, error: 'Payment request not found.' };
   }
 
+  if (req.status === 'APPROVED' && params.status === 'APPROVED') {
+    return {
+      ok: false,
+      error: 'Payment request has already been approved and cannot be approved twice.',
+    };
+  }
+
+  const previousStatus = req.status;
   const now = new Date().toISOString();
   req.status = params.status;
   req.adminNotes = params.adminNotes || '';
@@ -477,6 +576,23 @@ export async function reviewPaymentRequest(params: {
       notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${params.adminNotes || ''}`,
     });
     req.activatedSubscriptionId = activatedSub.id;
+  } else if (params.status === 'UNDER_REVIEW') {
+    const sub = await getBusinessSubscription(req.businessId);
+    if (sub.status !== 'active') {
+      sub.status = 'under_review';
+      sub.updatedAt = now;
+      await updateSubscriptionRecord(sub);
+    }
+    activatedSub = sub;
+  } else if (params.status === 'REJECTED') {
+    const sub = await getBusinessSubscription(req.businessId);
+    if (sub.status === 'payment_submitted' || sub.status === 'under_review') {
+      sub.status = 'pending_payment';
+      sub.notes = params.adminNotes || 'Payment proof rejected; please resubmit.';
+      sub.updatedAt = now;
+      await updateSubscriptionRecord(sub);
+    }
+    activatedSub = sub;
   }
 
   await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
@@ -488,7 +604,11 @@ export async function reviewPaymentRequest(params: {
     targetType: 'payment_request',
     targetId: req.id,
     targetName: req.businessName,
-    details: `${params.status} payment request for ${req.businessName} (${req.amount} ${req.currency}, plan: ${req.planName}). Notes: ${params.adminNotes || 'None'}`,
+    details: `${params.status} payment request ${req.id} (previousStatus=${previousStatus}, newStatus=${params.status}, adminUid=${params.adminUid}${
+      activatedSub ? `, activatedAt=${activatedSub.startDate}, expiresAt=${activatedSub.expiresAt}` : ''
+    }) for ${req.businessName} (${req.amount} ${req.currency}, plan: ${req.planName}). Notes: ${
+      params.adminNotes || 'None'
+    }`,
   });
 
   return { ok: true, request: req, subscription: activatedSub };
@@ -944,6 +1064,17 @@ export async function bootstrapSuperAdmin(params: {
   uid: string;
   bootstrapSecret?: string;
 }): Promise<{ ok: boolean; error?: string }> {
+  const existingLock = await getServerDoc<BootstrapLockDoc>(
+    PLATFORM_CONFIG_COLLECTION,
+    BOOTSTRAP_LOCK_DOC_ID
+  );
+  if (existingLock?.locked) {
+    return {
+      ok: false,
+      error: 'Super Admin bootstrap is permanently locked.',
+    };
+  }
+
   const cleanEmail = params.email.trim().toLowerCase();
   const configuredSuperEmail = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
   const configuredSecret = getEnvVar('SUPER_ADMIN_BOOTSTRAP_SECRET')?.trim();
@@ -970,6 +1101,13 @@ export async function bootstrapSuperAdmin(params: {
     role: 'super_admin',
     grantedByEmail: 'bootstrap_flow',
     grantedByUid: params.uid,
+  });
+
+  await setServerDoc<BootstrapLockDoc>(PLATFORM_CONFIG_COLLECTION, BOOTSTRAP_LOCK_DOC_ID, {
+    locked: true,
+    bootstrappedByEmail: cleanEmail,
+    bootstrappedByUid: params.uid,
+    lockedAt: new Date().toISOString(),
   });
 
   return { ok: true };
@@ -1055,7 +1193,11 @@ export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
   for (const p of paymentRequests) {
     if (p.status === 'APPROVED') {
       totalRevenue += p.amount;
-    } else if (p.status === 'PENDING') {
+    } else if (
+      p.status === 'PENDING' ||
+      p.status === 'PAYMENT_SUBMITTED' ||
+      p.status === 'UNDER_REVIEW'
+    ) {
       pendingPayments += 1;
     }
   }
@@ -1064,9 +1206,9 @@ export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
   const suspendedBiz = businesses.filter((b) => b.isSuspended).length;
 
   return {
-    totalUsers: Math.max(users.length, 1),
-    totalBusinesses: Math.max(businesses.length, 1),
-    activeBusinesses: Math.max(activeBiz, 1),
+    totalUsers: users.length,
+    totalBusinesses: businesses.length,
+    activeBusinesses: activeBiz,
     suspendedBusinesses: suspendedBiz,
     activeSubscriptions: activeSubs,
     expiredSubscriptions: expiredSubs,

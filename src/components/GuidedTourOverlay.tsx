@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import type { Language, NavSectionId } from '../shared/types';
 import { Button } from './ui/Primitives';
@@ -7,12 +7,14 @@ export interface TourStep {
   title: Record<Language, string>;
   body: Record<Language, string>;
   targetSection: NavSectionId;
+  targetSelector?: string;
 }
 
 export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
   overview: [
     {
       targetSection: 'overview',
+      targetSelector: '[data-tour-id="overview-kpis"]',
       title: {
         ar: 'مؤشرات الإيرادات الحقيقية',
         fr: 'Indicateurs de revenus réels',
@@ -26,51 +28,55 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
     },
     {
       targetSection: 'overview',
+      targetSelector: '[data-tour-id="nav-inbox"]',
       title: {
-        ar: 'مراجعة الطلبات السريعة',
-        fr: 'Validation rapide des commandes',
-        en: 'Pending Approval Queue',
+        ar: 'مراجعة المحادثات والطلبات السريعة',
+        fr: 'Navigation rapide vers les messages',
+        en: 'Quick Workspace Navigation',
       },
       body: {
-        ar: 'يمكنك متابعة الطلبات الجديدة والتنبيهات من هنا والانتقال مباشرة للاعتماد.',
-        fr: 'Suivez les commandes en attente et accédez directement à la validation.',
-        en: 'Monitor awaiting approvals and jump directly to review order drafts.',
+        ar: 'انتقل من هنا إلى صندوق الرسائل الموحّد أو قائمة الطلبات لاعتماد أي طلب جديد بسرعة.',
+        fr: 'Accédez rapidement à la boîte de réception unifiée ou aux commandes à valider.',
+        en: 'Jump directly to your Unified Inbox or Orders approval queue from the main navigation.',
       },
     },
   ],
   inbox: [
     {
       targetSection: 'inbox',
+      targetSelector: '[data-tour-id="inbox-workspace"]',
       title: {
-        ar: 'صندوق الرسائل الموحّد',
-        fr: 'Boîte unifiée multicanal',
-        en: 'Unified 3-Column Inbox',
+        ar: 'صندوق الرسائل الموحّد مع الدارجة والصوت',
+        fr: 'Boîte unifiée, Darija & Saisie Vocale',
+        en: 'Unified Inbox with Darija & Voice',
       },
       body: {
-        ar: 'تصفية محادثات إنستغرام وواتساب ومسنجر، مع إمكانية توليد رد مقترح بالذكاء أو إيقاف الذكاء يدوياً.',
-        fr: 'Filtrez par canal, générez des suggestions IA ou reprenez la main manuellement.',
-        en: 'Filter by channel, generate grounded AI suggestions, or pause AI to take over manually.',
+        ar: 'تصفية المحادثات، اكتشاف لهجة العميل تلقائياً، التوليد السريع للرد، والإدخال الصوتي والنطق.',
+        fr: 'Filtrez les discussions, détectez le dialecte et utilisez l’IA vocale en streaming.',
+        en: 'Detect customer dialects automatically, stream AI reply suggestions, and use voice dictation or audio playback.',
       },
     },
   ],
   ai_employee: [
     {
       targetSection: 'ai_employee',
+      targetSelector: '[data-tour-id="ai-employee-panel"]',
       title: {
         ar: 'تغذية الموظف الذكي بالحقائق',
         fr: 'Base de connaissances IA',
         en: 'Catalog & Knowledge Grounding',
       },
       body: {
-        ar: 'يعتمد الذكاء الاصطناعي على سياسات التوصيل والأسئلة الشائعة والأسعار الحقيقية لمنع أي اختلاق.',
-        fr: 'L’IA s’appuie sur vos politiques et prix réels sans jamais inventer d’informations.',
-        en: 'Your AI Employee strictly cites verified store policies, FAQs, and live stock.',
+        ar: 'يعتمد الذكاء الاصطناعي على سياسات التوصيل والأسئلة الشائعة والأسعار الحقيقية مع فهم الدارجة الجزائرية.',
+        fr: 'L’IA s’appuie sur vos politiques, prix réels et compréhension Darija sans jamais inventer.',
+        en: 'Your AI Employee strictly cites verified store policies, FAQs, and live stock while supporting Algerian Darija.',
       },
     },
   ],
   orders: [
     {
       targetSection: 'orders',
+      targetSelector: '[data-tour-id="orders-queue"]',
       title: {
         ar: 'الاعتماد البشري الإلزامي',
         fr: 'Validation humaine obligatoire',
@@ -86,6 +92,7 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
   products: [
     {
       targetSection: 'products',
+      targetSelector: '[data-tour-id="products-table"]',
       title: {
         ar: 'إدارة المنتجات والمخزون',
         fr: 'Catalogue et stocks',
@@ -101,6 +108,7 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
   customers: [
     {
       targetSection: 'customers',
+      targetSelector: '[data-tour-id="customers-list"]',
       title: {
         ar: 'سجل العملاء CRM',
         fr: 'CRM Clients',
@@ -137,9 +145,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Sales & Conversion Analytics',
       },
       body: {
-        ar: 'راقب متوسط قيمة الطلب ومعدل التحويل وأداء القنوات مع تصدير CSV.',
-        fr: 'Suivez le panier moyen, le taux de conversion et exportez vos rapports.',
-        en: 'Track AOV, conversion rate, and product performance with CSV exports.',
+        ar: 'راقب الإيرادات المؤكدة مقابل التقديرية ومتوسط قيمة الطلب حسب الفترة الزمنية.',
+        fr: 'Suivez les revenus confirmés vs estimés, le panier moyen et exportez vos rapports.',
+        en: 'Track confirmed vs. estimated revenue, AOV, and performance by date range.',
       },
     },
   ],
@@ -147,14 +155,14 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
     {
       targetSection: 'integrations',
       title: {
-        ar: 'ربط قنوات Meta الرسمية',
-        fr: 'API officielles Meta',
-        en: 'Official Meta Integrations',
+        ar: 'ربط فيسبوك مسنجر الرسمي',
+        fr: 'Intégration officielle Messenger',
+        en: 'Official Meta Messenger Connection',
       },
       body: {
-        ar: 'اربط إنستغرام وواتساب ومسنجر باستخدام Tokens رسمية واختبر الاتصال قبل التفعيل.',
-        fr: 'Connectez vos canaux via jetons officiels et testez la connexion avant activation.',
-        en: 'Connect official Meta tokens and verify connection health before activating.',
+        ar: 'اربط صفحتك عبر Meta OAuth واختبر Webhook، بينما ستصل قنوات إنستغرام وواتساب قريباً.',
+        fr: 'Connectez votre Page via Meta OAuth. Instagram et WhatsApp arriveront bientôt.',
+        en: 'Connect your official Facebook Page via Meta OAuth. Instagram & WhatsApp are coming soon.',
       },
     },
   ],
@@ -197,9 +205,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Beginner Zero-Config Assistant',
       },
       body: {
-        ar: 'تعمل خدمة الذكاء عبر المنصة تلقائياً بدون مفاتيح API، ويمكنك هنا ربط قنوات واتساب وإنستغرام ومسنجر بخطوات واضحة.',
-        fr: 'L’IA est gérée automatiquement par la plateforme sans clé API ; connectez ici WhatsApp, Instagram et Messenger.',
-        en: 'Platform AI runs automatically with zero API keys; use this assistant to activate AI and connect official Meta channels.',
+        ar: 'تعمل خدمة الذكاء عبر المنصة تلقائياً بدون مفاتيح API، ويمكنك هنا ربط صفحة فيسبوك مسنجر بخطوات واضحة.',
+        fr: 'L’IA est gérée automatiquement par la plateforme sans clé API ; connectez ici votre Page Messenger.',
+        en: 'Platform AI runs automatically with zero API keys; use this assistant to activate AI and connect Messenger.',
       },
     },
   ],
@@ -207,14 +215,30 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
     {
       targetSection: 'academy',
       title: {
-        ar: 'الأكاديمية ووضع التدريب الآمن',
-        fr: 'Académie et bac à sable',
-        en: 'Interactive Academy & Sandbox',
+        ar: 'الأكاديمية والتدريب المباشر',
+        fr: 'Académie et formation',
+        en: 'Interactive Academy & Training',
       },
       body: {
-        ar: 'تدرّب على المحادثات والطلبات في بيئة آمنة وتابع نسبة إنجاز دروسك.',
-        fr: 'Pratiquez sans risque dans le bac à sable et suivez votre progression.',
-        en: 'Practice in a safe sandbox and track your tour and lesson completion.',
+        ar: 'أكمل الدروس الـ 10 والجولات التفاعلية وتابع نسبة تقدمك المحفوظة لحساب متجرك.',
+        fr: 'Complétez les 10 leçons et visites guidées enregistrées pour votre boutique.',
+        en: 'Complete all 10 platform lessons and guided tours with persistent store progress.',
+      },
+    },
+  ],
+  support: [
+    {
+      targetSection: 'support',
+      targetSelector: '[data-tour-id="nav-support"]',
+      title: {
+        ar: 'الدعم الفني المباشر',
+        fr: 'Support direct',
+        en: 'Direct Support Messaging',
+      },
+      body: {
+        ar: 'تواصل مباشرة مع فريق المنصة حول تفعيل الحساب أو إيصالات الدفع أو ربط مسنجر.',
+        fr: 'Contactez directement l’équipe support au sujet de votre activation ou paiement.',
+        en: 'Message platform support directly about activation, payment verification, or Messenger setup.',
       },
     },
   ],
@@ -257,9 +281,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Subscriptions & Billing',
       },
       body: {
-        ar: 'إدارة باقة المتجر الحالي ورفع إيصالات الدفع لمراجعة الإدارة وتفعيل التجديد.',
-        fr: 'Gérez votre abonnement et téléchargez vos reçus de paiement.',
-        en: 'Manage your active subscription plan and submit payment proofs for review.',
+        ar: 'إدارة باقة المتجر الحالي ورفع إيصالات الدفع للمراجعة والتفعيل خلال 24–48 ساعة.',
+        fr: 'Gérez votre abonnement et envoyez vos justificatifs pour activation sous 24–48h.',
+        en: 'Manage your subscription plan and submit payment proofs for 24–48h verification.',
       },
     },
   ],
@@ -287,9 +311,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Gemini Chat Studio',
       },
       body: {
-        ar: 'محادثات ذكية متقدمة مع نماذج Gemini لمساعدة مالك المتجر في كتابة الأوصاف والاستراتيجيات.',
-        fr: 'Discussions avancées avec l’IA pour optimiser votre boutique.',
-        en: 'Advanced interactive sessions with Gemini models for business copywriting and strategy.',
+        ar: 'محادثات ذكية متقدمة مع البث السريع والإدخال الصوتي لمساعدة مالك المتجر.',
+        fr: 'Discussions avancées en streaming et saisie vocale pour votre boutique.',
+        en: 'Interactive sessions with live streaming and voice support for store copywriting and strategy.',
       },
     },
   ],
@@ -302,9 +326,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Super Admin Control Panel',
       },
       body: {
-        ar: 'تحكم كامل بالمستأجرين، خطط الاشتراك، مراجعة طلبات الدفع، وإعدادات مزودي الذكاء الاصطناعي.',
-        fr: 'Contrôle complet des tenants, abonnements, paiements et IA de plateforme.',
-        en: 'Full control over tenants, subscription plans, manual payment approvals, and AI providers.',
+        ar: 'تحكم كامل بالمستأجرين، طلبات الدفع، تعليمات التحويل، وتذاكر الدعم ومراقبة أداء الذكاء.',
+        fr: 'Contrôle complet des tenants, paiements, instructions CCP/RIP et support.',
+        en: 'Full control over tenants, payment reviews, transfer coordinates, support tickets, and AI latency.',
       },
     },
   ],
@@ -317,21 +341,70 @@ interface GuidedTourOverlayProps {
   onCompleteTour: (section: NavSectionId) => void;
 }
 
+interface SpotlightRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
 export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
   activeSection,
   language,
   onClose,
   onCompleteTour,
 }) => {
-  const [stepIdx, setStepIdx] = React.useState(0);
+  const [stepIdx, setStepIdx] = useState(0);
+  const [spotlightRect, setSpotlightRect] = useState<SpotlightRect | null>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setStepIdx(0);
   }, [activeSection]);
 
-  if (!activeSection) return null;
-  const steps = SECTION_TOURS[activeSection] || SECTION_TOURS.overview;
+  const steps = activeSection ? SECTION_TOURS[activeSection] || SECTION_TOURS.overview : [];
   const current = steps[stepIdx] || steps[0];
+
+  useEffect(() => {
+    if (!activeSection || !current?.targetSelector) {
+      setSpotlightRect(null);
+      return;
+    }
+
+    const updateRect = () => {
+      const el = document.querySelector(current.targetSelector!) as HTMLElement | null;
+      if (!el) {
+        setSpotlightRect(null);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) {
+        setSpotlightRect(null);
+        return;
+      }
+      setSpotlightRect({
+        top: Math.max(8, rect.top - 6),
+        left: Math.max(8, rect.left - 6),
+        width: Math.min(window.innerWidth - 16, rect.width + 12),
+        height: Math.min(window.innerHeight - 16, rect.height + 12),
+      });
+    };
+
+    const el = document.querySelector(current.targetSelector) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const timer = window.setTimeout(updateRect, 140);
+    window.addEventListener('resize', updateRect);
+    window.addEventListener('scroll', updateRect, true);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', updateRect);
+      window.removeEventListener('scroll', updateRect, true);
+    };
+  }, [activeSection, current]);
+
+  if (!activeSection || !current) return null;
   const isLast = stepIdx >= steps.length - 1;
 
   return (
@@ -341,7 +414,20 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
       aria-modal="true"
       aria-label="Guided Tour"
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#FF7A36] rounded-[18px] p-5 shadow-2xl space-y-4">
+      {spotlightRect && (
+        <div
+          aria-hidden="true"
+          className="fixed pointer-events-none rounded-2xl border-2 border-[#FF7A36] shadow-[0_0_0_9999px_rgba(16,24,40,0.35)] transition-all duration-200"
+          style={{
+            top: `${spotlightRect.top}px`,
+            left: `${spotlightRect.left}px`,
+            width: `${spotlightRect.width}px`,
+            height: `${spotlightRect.height}px`,
+          }}
+        />
+      )}
+
+      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#FF7A36] rounded-[18px] p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
           <span className="font-mono-num text-xs font-bold text-[#FF7A36]">
             {language === 'ar'
@@ -384,7 +470,13 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
                 size="sm"
                 variant="outline"
                 onClick={() => setStepIdx(stepIdx - 1)}
-                icon={language === 'ar' ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                icon={
+                  language === 'ar' ? (
+                    <ChevronRight className="w-4 h-4" />
+                  ) : (
+                    <ChevronLeft className="w-4 h-4" />
+                  )
+                }
               >
                 {language === 'ar' ? 'السابق' : 'Previous'}
               </Button>

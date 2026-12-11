@@ -155,6 +155,157 @@ export async function invokeGeminiChatTurn(params: {
   }
 }
 
+export type GeminiChatStreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'done'; text: string; model: GeminiChatModelId; totalTokens?: number; latencyMs: number }
+  | { type: 'error'; status: number; model: GeminiChatModelId; error: string };
+
+export async function* invokeGeminiChatTurnStream(params: {
+  model: GeminiChatModelId;
+  systemInstruction?: string;
+  history?: ChatTurnPayload[];
+  message: string;
+}): AsyncGenerator<GeminiChatStreamEvent> {
+  if (!isAllowedFreeChatModel(params.model)) {
+    yield {
+      type: 'error',
+      status: 400,
+      model: 'gemini-4-hydrogen',
+      error: `Model "${String(params.model)}" is not enabled. Only free models gemini-4-hydrogen and gemini-3.5-flash-lite are active.`,
+    };
+    return;
+  }
+
+  const apiKey = getServerGeminiApiKey();
+  if (!apiKey) {
+    yield {
+      type: 'error',
+      status: 503,
+      model: params.model,
+      error: 'GEMINI_API_KEY is not configured on the server.',
+    };
+    return;
+  }
+
+  const cleanHistory = normalizeChatHistory(params.history);
+  const contents = [
+    ...cleanHistory.map((turn) => ({
+      role: turn.role,
+      parts: [{ text: turn.text }],
+    })),
+    {
+      role: 'user',
+      parts: [{ text: params.message.trim().slice(0, 6000) }],
+    },
+  ];
+  const systemInstruction = (params.systemInstruction || '').trim().slice(0, 4000);
+  const startedAt = Date.now();
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    let resp: Response;
+    try {
+      resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          params.model
+        )}:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+            contents,
+          }),
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!resp.ok || !resp.body) {
+      const body = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
+      const classified = classifyGeminiHttpStatus(
+        resp.status,
+        body.error?.message || `Gemini API returned HTTP ${resp.status}`
+      );
+      yield {
+        type: 'error',
+        status: classified.status,
+        model: params.model,
+        error: classified.message,
+      };
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+    let totalTokens: number | undefined;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload) as {
+            candidates?: { content?: { parts?: { text?: string }[] } }[];
+            usageMetadata?: { totalTokenCount?: number };
+          };
+          const piece = parsed.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+          if (piece) {
+            fullText += piece;
+            yield { type: 'delta', text: piece };
+          }
+          if (parsed.usageMetadata?.totalTokenCount) {
+            totalTokens = parsed.usageMetadata.totalTokenCount;
+          }
+        } catch {
+          // Ignore malformed SSE line
+        }
+      }
+    }
+
+    if (!fullText.trim()) {
+      yield {
+        type: 'error',
+        status: 502,
+        model: params.model,
+        error: 'Gemini stream returned an empty response.',
+      };
+      return;
+    }
+
+    yield {
+      type: 'done',
+      text: fullText.trim(),
+      model: params.model,
+      totalTokens,
+      latencyMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    yield {
+      type: 'error',
+      status: 503,
+      model: params.model,
+      error: err instanceof Error ? err.message : 'Gemini streaming request failed',
+    };
+  }
+}
+
 const ASPECT_VIEWBOX: Record<string, string> = {
   '16:9': '0 0 960 540',
   '1:1': '0 0 600 600',

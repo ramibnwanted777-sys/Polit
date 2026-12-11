@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, HelpCircle, Plus, Search, Trash2 } from 'lucide-react';
 import type { Customer, Language, NavSectionId, OrderChannel } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField, Modal, SelectField } from './ui/Primitives';
@@ -98,7 +98,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-tour-id="customers-list">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">

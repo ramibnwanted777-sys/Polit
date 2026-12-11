@@ -5,12 +5,17 @@ import {
   selectPlatformProviderRoute,
   type PlatformProviderCandidate,
 } from '../shared/aiRouter';
+import {
+  analyzeCustomerIntentAndEntities,
+  buildDarijaLanguageInstruction,
+} from '../shared/darijaEngine';
 import { getSupabaseAdmin } from './supabaseAdmin';
 import { sanitizeCustomerMessage } from '../shared/security';
 import type {
   ActivationStepLog,
   ActivationTestTranscript,
   AdminPlatformProvider,
+  AiLatencyMetric,
   AiProviderId,
   AiProviderModel,
   AiSettings,
@@ -29,14 +34,21 @@ import {
   resetInMemoryServerStoreForTest,
   setServerDoc,
 } from './firestoreRest';
-import { discoverFreeModels, invokeProviderChat, isGeminiConfiguredOnServer } from './providers';
+import {
+  discoverFreeModels,
+  invokeProviderChat,
+  invokeProviderChatStream,
+  isGeminiConfiguredOnServer,
+} from './providers';
 import { getEnvVar } from './runtimeEnv';
 
 const PLATFORM_PROVIDERS_COLLECTION = 'platformAiProviders';
 const PLATFORM_META_COLLECTION = 'platformConfig';
 const AI_META_DOC_ID = 'aiMeta';
 const AI_QUOTAS_COLLECTION = 'aiDailyQuotas';
+const AI_LATENCY_COLLECTION = 'aiLatencyMetrics';
 const PER_MINUTE_LIMIT = 15;
+const CACHE_TTL_MS = 30_000;
 
 interface StoredPlatformProvider {
   id: string;
@@ -75,9 +87,19 @@ interface AiMetaDoc {
 }
 
 const minuteWindowByBusiness = new Map<string, number[]>();
+const latencyRingBuffer: AiLatencyMetric[] = [];
+let providersCache: { expiresAt: number; data: StoredPlatformProvider[] } | null = null;
+let metaCache: { expiresAt: number; lastHealthCheckAt?: string } | null = null;
+
+function invalidatePlatformAiCaches(): void {
+  providersCache = null;
+  metaCache = null;
+}
 
 export function resetPlatformAiForTest(): void {
   minuteWindowByBusiness.clear();
+  latencyRingBuffer.length = 0;
+  invalidatePlatformAiCaches();
   resetInMemoryServerStoreForTest();
 }
 
@@ -152,23 +174,34 @@ function defaultProviders(): StoredPlatformProvider[] {
 }
 
 async function loadPlatformProviders(): Promise<StoredPlatformProvider[]> {
+  if (providersCache && Date.now() < providersCache.expiresAt) {
+    return providersCache.data.map((p) => ({ ...p }));
+  }
   const rows = await listServerCollection<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION);
   if (rows.length > 0) {
-    return rows.map((r) => r.data).sort((a, b) => a.priority - b.priority);
+    const sorted = rows.map((r) => r.data).sort((a, b) => a.priority - b.priority);
+    providersCache = { expiresAt: Date.now() + CACHE_TTL_MS, data: sorted };
+    return sorted.map((p) => ({ ...p }));
   }
   const seeded = defaultProviders();
   await Promise.all(
     seeded.map((p) => setServerDoc(PLATFORM_PROVIDERS_COLLECTION, p.id, p))
   );
-  return seeded;
+  providersCache = { expiresAt: Date.now() + CACHE_TTL_MS, data: seeded };
+  return seeded.map((p) => ({ ...p }));
 }
 
 async function savePlatformProvider(provider: StoredPlatformProvider): Promise<void> {
   await setServerDoc(PLATFORM_PROVIDERS_COLLECTION, provider.id, provider);
+  providersCache = null;
 }
 
 async function getLastGlobalHealthCheckAt(): Promise<string | undefined> {
+  if (metaCache && Date.now() < metaCache.expiresAt) {
+    return metaCache.lastHealthCheckAt;
+  }
   const meta = await getServerDoc<AiMetaDoc>(PLATFORM_META_COLLECTION, AI_META_DOC_ID);
+  metaCache = { expiresAt: Date.now() + CACHE_TTL_MS, lastHealthCheckAt: meta?.lastHealthCheckAt };
   return meta?.lastHealthCheckAt;
 }
 
@@ -176,6 +209,7 @@ async function setLastGlobalHealthCheckAt(timestampIso: string): Promise<void> {
   await setServerDoc<AiMetaDoc>(PLATFORM_META_COLLECTION, AI_META_DOC_ID, {
     lastHealthCheckAt: timestampIso,
   });
+  metaCache = { expiresAt: Date.now() + CACHE_TTL_MS, lastHealthCheckAt: timestampIso };
 }
 
 async function hasValidCredentials(p: StoredPlatformProvider): Promise<boolean> {
@@ -357,6 +391,92 @@ async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<
   }
 }
 
+export async function resetBusinessAiQuota(businessId: string): Promise<{
+  ok: boolean;
+  businessId: string;
+  dayKey: string;
+}> {
+  const cleanId = businessId.trim();
+  const today = new Date().toISOString().slice(0, 10);
+  const docId = quotaDocId(cleanId, today);
+  await setServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId, {
+    businessId: cleanId,
+    dayKey: today,
+    dailyCount: 0,
+    updatedAt: new Date().toISOString(),
+  });
+  minuteWindowByBusiness.delete(cleanId);
+  return { ok: true, businessId: cleanId, dayKey: today };
+}
+
+export async function recordAiLatencyMetric(input: {
+  providerId: string;
+  model: string;
+  endpoint: AiLatencyMetric['endpoint'];
+  latencyMs: number;
+  success: boolean;
+  businessId?: string;
+}): Promise<void> {
+  const metric: AiLatencyMetric = {
+    id: `lat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    providerId: input.providerId,
+    model: input.model,
+    endpoint: input.endpoint,
+    latencyMs: Math.max(0, Math.round(input.latencyMs)),
+    success: input.success,
+    businessId: input.businessId,
+    createdAt: new Date().toISOString(),
+  };
+  latencyRingBuffer.unshift(metric);
+  if (latencyRingBuffer.length > 100) {
+    latencyRingBuffer.length = 100;
+  }
+  try {
+    await setServerDoc(AI_LATENCY_COLLECTION, metric.id, metric);
+  } catch {
+    // Non-fatal telemetry write
+  }
+}
+
+export async function getAdminAiLatencyStats(): Promise<{
+  recent: AiLatencyMetric[];
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  successRate: number;
+  totalRecorded: number;
+}> {
+  const rows = await listServerCollection<AiLatencyMetric>(AI_LATENCY_COLLECTION);
+  const combined = rows.length > 0 ? rows.map((r) => r.data) : [...latencyRingBuffer];
+  const sorted = combined
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 50);
+
+  if (sorted.length === 0) {
+    return {
+      recent: [],
+      avgLatencyMs: 0,
+      p95LatencyMs: 0,
+      successRate: 100,
+      totalRecorded: 0,
+    };
+  }
+
+  const latencies = sorted.map((m) => m.latencyMs).sort((a, b) => a - b);
+  const avgLatencyMs = Math.round(latencies.reduce((sum, n) => sum + n, 0) / latencies.length);
+  const p95Idx = Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95));
+  const p95LatencyMs = latencies[p95Idx];
+  const successCount = sorted.filter((m) => m.success).length;
+  const successRate = Math.round((successCount / sorted.length) * 100);
+
+  return {
+    recent: sorted.slice(0, 20),
+    avgLatencyMs,
+    p95LatencyMs,
+    successRate,
+    totalRecorded: sorted.length,
+  };
+}
+
 export async function getStorePlatformAiStatus(businessId: string): Promise<PlatformAiStatusSummary> {
   const [quota, providers, lastHealthCheckAt] = await Promise.all([
     checkBusinessQuota(businessId),
@@ -532,6 +652,7 @@ export async function deleteAdminPlatformProvider(id: string): Promise<boolean> 
   const existing = await getServerDoc<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION, id);
   if (!existing) return false;
   await deleteServerDoc(PLATFORM_PROVIDERS_COLLECTION, id);
+  providersCache = null;
   return true;
 }
 
@@ -673,8 +794,9 @@ export function buildGroundedSystemInstruction(params: {
   knowledge: BusinessKnowledge;
   aiSettings?: AiSettings;
   deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+  customerMessage?: string;
 }): string {
-  const { language, products, knowledge, aiSettings, deliveryAreas } = params;
+  const { language, products, knowledge, aiSettings, deliveryAreas, customerMessage } = params;
 
   const catalogSummary = products
     .slice(0, 30)
@@ -699,12 +821,29 @@ export function buildGroundedSystemInstruction(params: {
 
   const autoDetect = aiSettings?.autoDetectCustomerLanguage !== false;
   const fallbackLang = language || aiSettings?.defaultLanguage || 'ar';
+  const analysis = customerMessage ? analyzeCustomerIntentAndEntities(customerMessage) : null;
+  const dialectInstruction = analysis
+    ? buildDarijaLanguageInstruction(analysis.dialect, fallbackLang)
+    : '';
+  const entityHints = analysis
+    ? [
+        analysis.detectedWilaya ? `Customer mentioned wilaya: ${analysis.detectedWilaya.nameAr} (${analysis.detectedWilaya.code}).` : '',
+        analysis.detectedPhone ? `Customer provided phone: ${analysis.detectedPhone}.` : '',
+        analysis.needsClarification && analysis.clarificationHint
+          ? `Clarification rule: ${analysis.clarificationHint}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : '';
 
   return [
     `You are the AI Sales & Support Employee for "${knowledge.businessName}".`,
     autoDetect
-      ? `Language: Automatically detect the customer's language (Arabic, Algerian Darija, French, or English) and reply naturally in the customer's language; if unclear, default to ${fallbackLang}.`
-      : `Language: Respond primarily in ${fallbackLang} while understanding Arabic, Algerian Darija, French, and English.`,
+      ? `Language: Automatically detect the customer's language (Arabic, Algerian Darija / Arabizi, French, or English) and reply naturally in the customer's exact dialect/language; if unclear, default to ${fallbackLang}.`
+      : `Language: Respond primarily in ${fallbackLang} while understanding Arabic, Algerian Darija (Arabic script & Arabizi), French, and English.`,
+    dialectInstruction,
+    entityHints,
     `Personality & Tone: ${buildToneInstruction(aiSettings?.tone)} Max length: ~${
       aiSettings?.maxResponseLength || 450
     } characters.`,
@@ -734,11 +873,13 @@ export async function runPlatformAiChat(params: {
   businessId: string;
   systemInstruction: string;
   userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
 }): Promise<{
   ok: boolean;
   text?: string;
   model?: string;
   totalTokens?: number;
+  latencyMs?: number;
   serviceStatus: PlatformAiStatusSummary;
   error?: string;
   reasonCode?: string;
@@ -779,6 +920,7 @@ export async function runPlatformAiChat(params: {
     stored.totalRequests += 1;
     stored.lastHealthCheckAt = nowIso;
     const key = await getDecryptedPlatformKey(stored);
+    const startedAt = Date.now();
 
     const result = await invokeProviderChat({
       businessId: params.businessId,
@@ -786,10 +928,12 @@ export async function runPlatformAiChat(params: {
       model: stored.selectedModel,
       systemInstruction: params.systemInstruction,
       userPrompt: sanitized,
+      conversationHistory: params.conversationHistory,
       ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
     });
 
+    const latencyMs = Date.now() - startedAt;
     stored.remainingQuota = result.remainingQuota;
     stored.rateLimitInfo = result.rateLimitInfo;
     stored.resetTimeInfo = result.resetTimeInfo;
@@ -800,14 +944,25 @@ export async function runPlatformAiChat(params: {
       stored.lastSuccessAt = nowIso;
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
-      await savePlatformProvider(stored);
-      await recordBusinessUsage(params.businessId, result.totalTokens || 0);
+      await Promise.all([
+        savePlatformProvider(stored),
+        recordBusinessUsage(params.businessId, result.totalTokens || 0),
+        recordAiLatencyMetric({
+          providerId: stored.providerId,
+          model: result.model,
+          endpoint: 'reply',
+          latencyMs,
+          success: true,
+          businessId: params.businessId,
+        }),
+      ]);
 
       return {
         ok: true,
         text: result.text,
         model: result.model,
         totalTokens: result.totalTokens,
+        latencyMs,
         serviceStatus: await getStorePlatformAiStatus(params.businessId),
       };
     }
@@ -820,7 +975,17 @@ export async function runPlatformAiChat(params: {
     } else {
       stored.status = 'error';
     }
-    await savePlatformProvider(stored);
+    await Promise.all([
+      savePlatformProvider(stored),
+      recordAiLatencyMetric({
+        providerId: stored.providerId,
+        model: stored.selectedModel,
+        endpoint: 'reply',
+        latencyMs,
+        success: false,
+        businessId: params.businessId,
+      }),
+    ]);
   }
 
   return {
@@ -828,6 +993,160 @@ export async function runPlatformAiChat(params: {
     reasonCode: 'FREE_QUOTA_EXHAUSTED',
     error: 'All configured free platform providers are unavailable right now. Automatic replies paused safely.',
     serviceStatus: await getStorePlatformAiStatus(params.businessId),
+  };
+}
+
+export type PlatformAiStreamEvent =
+  | { type: 'meta'; providerId: string; model: string }
+  | { type: 'delta'; text: string }
+  | {
+      type: 'done';
+      text: string;
+      providerId: string;
+      model: string;
+      totalTokens?: number;
+      latencyMs: number;
+    }
+  | { type: 'error'; reasonCode?: string; error: string };
+
+export async function* runPlatformAiChatStream(params: {
+  businessId: string;
+  systemInstruction: string;
+  userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
+}): AsyncGenerator<PlatformAiStreamEvent> {
+  const quota = await checkBusinessQuota(params.businessId);
+  if (!quota.allowed) {
+    yield {
+      type: 'error',
+      reasonCode: 'BUSINESS_QUOTA_EXCEEDED',
+      error: quota.reason || 'Business AI quota reached.',
+    };
+    return;
+  }
+
+  const providers = await loadPlatformProviders();
+  const candidates = await Promise.all(providers.map(toCandidate));
+  const route = selectPlatformProviderRoute(candidates);
+  if (route.eligible.length === 0) {
+    yield {
+      type: 'error',
+      reasonCode: route.reasonCode,
+      error:
+        route.reasonCode === 'NO_CONFIGURED_PROVIDERS'
+          ? 'No platform free AI provider is configured yet.'
+          : 'Platform AI service is temporarily paused due to exhausted free limits.',
+    };
+    return;
+  }
+
+  const sanitized = sanitizeCustomerMessage(params.userPrompt);
+  const nowIso = new Date().toISOString();
+  await setLastGlobalHealthCheckAt(nowIso);
+
+  for (const candidate of route.eligible) {
+    const stored = providers.find((p) => p.id === candidate.id);
+    if (!stored) continue;
+
+    stored.totalRequests += 1;
+    stored.lastHealthCheckAt = nowIso;
+    const key = await getDecryptedPlatformKey(stored);
+    const startedAt = Date.now();
+    let emittedDelta = false;
+    let succeeded = false;
+    let shouldTryNext = false;
+
+    yield {
+      type: 'meta',
+      providerId: 'platform_ai',
+      model: stored.selectedModel,
+    };
+
+    for await (const evt of invokeProviderChatStream({
+      businessId: params.businessId,
+      providerId: stored.providerId,
+      model: stored.selectedModel,
+      systemInstruction: params.systemInstruction,
+      userPrompt: sanitized,
+      conversationHistory: params.conversationHistory,
+      ollamaEndpoint: stored.endpointUrl,
+      overrideApiKey: key,
+    })) {
+      if (evt.type === 'delta') {
+        emittedDelta = true;
+        yield { type: 'delta', text: evt.text };
+      } else if (evt.type === 'done') {
+        const latencyMs = Date.now() - startedAt;
+        stored.status = 'connected';
+        stored.lastSuccessAt = nowIso;
+        stored.lastError = undefined;
+        stored.cooldownUntil = undefined;
+        stored.updatedAt = nowIso;
+        await Promise.all([
+          savePlatformProvider(stored),
+          recordBusinessUsage(params.businessId, evt.totalTokens || 0),
+          recordAiLatencyMetric({
+            providerId: stored.providerId,
+            model: evt.model,
+            endpoint: 'stream',
+            latencyMs,
+            success: true,
+            businessId: params.businessId,
+          }),
+        ]);
+        succeeded = true;
+        yield {
+          type: 'done',
+          text: evt.text,
+          providerId: 'platform_ai',
+          model: evt.model,
+          totalTokens: evt.totalTokens,
+          latencyMs,
+        };
+        return;
+      } else if (evt.type === 'error') {
+        const latencyMs = Date.now() - startedAt;
+        stored.totalErrors += 1;
+        stored.lastError = evt.errorMessage;
+        stored.status = evt.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
+        if (evt.errorClass === 'RATE_LIMIT_OR_QUOTA') {
+          stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+        }
+        stored.updatedAt = nowIso;
+        await Promise.all([
+          savePlatformProvider(stored),
+          recordAiLatencyMetric({
+            providerId: stored.providerId,
+            model: stored.selectedModel,
+            endpoint: 'stream',
+            latencyMs,
+            success: false,
+            businessId: params.businessId,
+          }),
+        ]);
+
+        if (!emittedDelta) {
+          shouldTryNext = true;
+          break;
+        } else {
+          yield {
+            type: 'error',
+            reasonCode: 'STREAM_INTERRUPTED',
+            error: evt.errorMessage,
+          };
+          return;
+        }
+      }
+    }
+
+    if (succeeded) return;
+    if (!shouldTryNext) break;
+  }
+
+  yield {
+    type: 'error',
+    reasonCode: 'FREE_QUOTA_EXHAUSTED',
+    error: 'All configured free platform providers are unavailable right now.',
   };
 }
 

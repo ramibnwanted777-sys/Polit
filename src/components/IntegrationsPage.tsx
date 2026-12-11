@@ -13,7 +13,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
 import { MetaDiagnosticsModal } from './MetaDiagnosticsModal';
@@ -159,7 +159,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   }, [loadAuthorizedFacebookPages, onToast, stopPopupPolling]);
 
   const handleStartMetaOAuth = async () => {
-    if (!isCloudAuth || workspace.business.isDemo) {
+    if (!isCloudAuth) {
       onToast(
         language === 'ar'
           ? 'يرجى تسجيل الدخول بحساب متجر حقيقي لربط صفحة فيسبوك رسمياً (لا يتم استخدام ربط وهمي).'
@@ -341,8 +341,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!connectChannel) return;
-    if (!isCloudAuth || workspace.business.isDemo) {
+    if (!connectChannel || connectChannel !== 'messenger') return;
+    if (!isCloudAuth) {
       onToast(
         language === 'ar'
           ? 'يتطلب الربط الرسمي تسجيل الدخول بحساب متجر حقيقي.'
@@ -525,23 +525,27 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </div>
                   <StatusLabel
                     label={
-                      tokenExpired
+                      !isMessenger
+                        ? language === 'ar'
+                          ? 'قريباً (COMING SOON)'
+                          : language === 'fr'
+                          ? 'BIENTÔT DISPONIBLE'
+                          : 'COMING SOON'
+                        : tokenExpired
                         ? language === 'ar'
                           ? 'الرمز منتهي'
                           : 'Token Expired'
                         : isConnected
                         ? t.statuses.connected
-                        : intg.status === 'demo'
-                        ? t.common.demoTag
                         : intg.status === 'error'
                         ? t.statuses.error
                         : t.statuses.not_configured
                     }
                     tone={
-                      isConnected && !tokenExpired
-                        ? 'success'
-                        : intg.status === 'demo'
+                      !isMessenger
                         ? 'warning'
+                        : isConnected && !tokenExpired
+                        ? 'success'
                         : intg.status === 'error' || tokenExpired
                         ? 'danger'
                         : 'neutral'
@@ -722,42 +726,28 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </>
 
                 ) : (
-                  <>
+                  <div className="w-full space-y-2">
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="outline"
+                      disabled
+                      className="w-full opacity-70 cursor-not-allowed"
                       icon={<Link2 className="w-3.5 h-3.5" />}
-                      onClick={() => setConnectChannel(intg.channel)}
                     >
-                      {isConnected
-                        ? language === 'ar'
-                          ? 'إعادة الربط'
-                          : 'Reconnect'
-                        : language === 'ar'
-                        ? 'إعداد الربط الرسمي'
-                        : 'Connect Official API'}
+                      {language === 'ar'
+                        ? 'قريباً — قيد الإعداد'
+                        : language === 'fr'
+                        ? 'Bientôt disponible'
+                        : 'Coming Soon'}
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={busy === intg.channel}
-                      icon={<CheckCircle2 className="w-3.5 h-3.5" />}
-                      onClick={() => void handleTest(intg.channel)}
-                    >
-                      {t.common.testConnection}
-                    </Button>
-                    {intg.status !== 'disconnected' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={busy === `disconnect_${intg.channel}`}
-                        icon={<Unlink className="w-3.5 h-3.5" />}
-                        onClick={() => void handleDisconnect(intg.channel)}
-                      >
-                        {language === 'ar' ? 'فصل' : 'Disconnect'}
-                      </Button>
-                    )}
-                  </>
+                    <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                      {language === 'ar'
+                        ? 'الربط المباشر المتاح حالياً هو Facebook Messenger فقط.'
+                        : language === 'fr'
+                        ? 'Seul Facebook Messenger est actif actuellement.'
+                        : 'Facebook Messenger is the active live channel right now.'}
+                    </p>
+                  </div>
                 )}
               </div>
             </Card>

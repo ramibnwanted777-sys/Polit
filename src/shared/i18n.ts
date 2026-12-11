@@ -3,9 +3,6 @@ import type { Language } from './types';
 export interface TranslationBundle {
   appName: string;
   tagline: string;
-  demoBanner: string;
-  resetDemo: string;
-  exitDemo: string;
   nav: {
     overview: string;
     inbox: string;
@@ -22,6 +19,7 @@ export interface TranslationBundle {
     editable_layers: string;
     gemini_chat: string;
     academy: string;
+    support: string;
     notifications: string;
     settings: string;
     setup_assistant: string;
@@ -42,7 +40,6 @@ export interface TranslationBundle {
     title: string;
     subtitle: string;
     signInGoogle: string;
-    launchDemo: string;
     emailTab: string;
     registerTab: string;
     forgotTab: string;
@@ -53,7 +50,6 @@ export interface TranslationBundle {
     submitRegister: string;
     submitReset: string;
     googleNotice: string;
-    demoNote: string;
   };
   common: {
     save: string;
@@ -72,7 +68,7 @@ export interface TranslationBundle {
     refreshModels: string;
     loading: string;
     empty: string;
-    demoTag: string;
+    comingSoon: string;
     all: string;
     actions: string;
     status: string;
@@ -92,9 +88,6 @@ export interface TranslationBundle {
 const AR: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'موظفك الذكي لمحادثات العملاء والطلبات',
-  demoBanner: 'وضع تجريبي تفاعلي — لا تُرسل رسائل حقيقية ولا توجد قنوات متصلة فعلياً',
-  resetDemo: 'إعادة ضبط البيانات التجريبية',
-  exitDemo: 'تسجيل الخروج من التجربة',
   nav: {
     overview: 'نظرة عامة',
     inbox: 'صندوق الرسائل الموحّد',
@@ -109,8 +102,9 @@ const AR: TranslationBundle = {
     admin_ai_control: 'إدارة مزودي الذكاء (Admin)',
     subscriptions: 'الاشتراكات والفوترة',
     editable_layers: 'محرر طبقات التصميم',
-    gemini_chat: 'مساعد Gemini الذكي',
+    gemini_chat: 'مساعد الذكاء التجاري',
     academy: 'الأكاديمية التفاعلية',
+    support: 'الدعم الفني',
     notifications: 'الإشعارات',
     settings: 'الإعدادات',
     setup_assistant: 'مساعد الإعداد',
@@ -129,9 +123,8 @@ const AR: TranslationBundle = {
   },
   auth: {
     title: 'مرحباً بك في OrderPilot AI',
-    subtitle: 'أتمتة محادثات إنستغرام وواتساب ومسنجر وتحصيل الطلبات بدقة وموثوقية.',
+    subtitle: 'إدارة محادثات فيسبوك مسنجر وتأكيد الطلبات بدقة وموثوقية لمتجرك.',
     signInGoogle: 'المتابعة بحساب Google',
-    launchDemo: 'جرّب متجراً تجريبياً متكاملاً',
     emailTab: 'تسجيل الدخول',
     registerTab: 'إنشاء حساب',
     forgotTab: 'نسيت كلمة المرور',
@@ -142,7 +135,6 @@ const AR: TranslationBundle = {
     submitRegister: 'إنشاء حساب متجر جديد',
     submitReset: 'إرسال رابط الاستعادة',
     googleNotice: 'مصادقة Google مفعّلة ومؤمنة مباشرة عبر Firebase Auth.',
-    demoNote: 'يمكنك تجربة كامل المنصة فوراً بدون مفاتيح API أو ربط قنوات حقيقية.',
   },
   common: {
     save: 'حفظ التغييرات',
@@ -161,7 +153,7 @@ const AR: TranslationBundle = {
     refreshModels: 'تحديث النماذج',
     loading: 'جاري التحميل...',
     empty: 'لا توجد عناصر مطابقة حالياً.',
-    demoTag: 'بيانات تجريبية',
+    comingSoon: 'قريباً',
     all: 'الكل',
     actions: 'الإجراءات',
     status: 'الحالة',
@@ -177,17 +169,22 @@ const AR: TranslationBundle = {
   statuses: {
     new: 'جديد',
     collecting_info: 'جمع المعلومات',
+    awaiting_confirmation: 'بانتظار التأكيد',
     ready_for_approval: 'بانتظار الموافقة',
-    approved: 'معتمد',
+    approved: 'مؤكد ومعتمد',
+    confirmed: 'مؤكد',
     rejected: 'مرفوض',
     preparing: 'قيد التحضير',
+    ready: 'جاهز للشحن',
     submitted_to_delivery: 'تم الإرسال للتوصيل',
+    shipped: 'تم الشحن',
     delivered: 'تم التسليم',
     cancelled: 'ملغى',
     open: 'مفتوحة',
     pending_human: 'تحتاج تدخل بشري',
     resolved: 'محلولة',
     connected: 'متصل',
+    disconnected: 'غير متصل',
     not_configured: 'غير مُعد',
     rate_limited: 'تجاوز حد الطلبات',
     quota_exhausted: 'نفدت الحصة المجانية',
@@ -195,9 +192,9 @@ const AR: TranslationBundle = {
     paused: 'متوقف مؤقتاً',
   },
   channels: {
-    instagram: 'إنستغرام',
-    whatsapp: 'واتساب',
-    messenger: 'مسنجر',
+    instagram: 'إنستغرام (قريباً)',
+    whatsapp: 'واتساب (قريباً)',
+    messenger: 'فيسبوك مسنجر',
     manual: 'يدوي',
   },
 };
@@ -205,9 +202,6 @@ const AR: TranslationBundle = {
 const FR: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'Votre employé IA pour les conversations clients et commandes',
-  demoBanner: 'Mode Démo Interactif — Aucun message réel envoyé, aucun canal officiel connecté',
-  resetDemo: 'Réinitialiser la démo',
-  exitDemo: 'Quitter la démo',
   nav: {
     overview: 'Vue d’ensemble',
     inbox: 'Boîte unifiée',
@@ -222,8 +216,9 @@ const FR: TranslationBundle = {
     admin_ai_control: 'Centre contrôle IA (Admin)',
     subscriptions: 'Abonnements',
     editable_layers: 'Éditeur de calques SVG',
-    gemini_chat: 'Assistant Gemini IA',
+    gemini_chat: 'Studio Assistant IA',
     academy: 'Académie',
+    support: 'Support client',
     notifications: 'Notifications',
     settings: 'Paramètres',
     setup_assistant: 'Assistant Config',
@@ -242,9 +237,8 @@ const FR: TranslationBundle = {
   },
   auth: {
     title: 'Bienvenue sur OrderPilot AI',
-    subtitle: 'Centralisez Instagram, WhatsApp et Messenger et automatisez vos commandes en toute maîtrise.',
+    subtitle: 'Centralisez Facebook Messenger et automatisez vos commandes en toute maîtrise.',
     signInGoogle: 'Continuer avec Google',
-    launchDemo: 'Essayer une boutique démo complète',
     emailTab: 'Connexion',
     registerTab: 'Inscription',
     forgotTab: 'Mot de passe oublié',
@@ -255,7 +249,6 @@ const FR: TranslationBundle = {
     submitRegister: 'Créer mon espace boutique',
     submitReset: 'Envoyer le lien',
     googleNotice: 'Authentification Google sécurisée via Firebase Auth.',
-    demoNote: 'Testez toutes les fonctionnalités sans clé API ni compte Meta.',
   },
   common: {
     save: 'Enregistrer',
@@ -274,7 +267,7 @@ const FR: TranslationBundle = {
     refreshModels: 'Actualiser modèles',
     loading: 'Chargement...',
     empty: 'Aucun élément correspondant.',
-    demoTag: 'Données Démo',
+    comingSoon: 'Bientôt disponible',
     all: 'Tout',
     actions: 'Actions',
     status: 'Statut',
@@ -290,17 +283,22 @@ const FR: TranslationBundle = {
   statuses: {
     new: 'Nouveau',
     collecting_info: 'Collecte infos',
+    awaiting_confirmation: 'En attente de confirmation',
     ready_for_approval: 'À approuver',
     approved: 'Approuvée',
+    confirmed: 'Confirmée',
     rejected: 'Rejetée',
     preparing: 'En préparation',
+    ready: 'Prête',
     submitted_to_delivery: 'Remise livreur',
+    shipped: 'Expédiée',
     delivered: 'Livrée',
     cancelled: 'Annulée',
     open: 'Ouverte',
     pending_human: 'Escalade humaine',
     resolved: 'Résolue',
     connected: 'Connecté',
+    disconnected: 'Déconnecté',
     not_configured: 'Non configuré',
     rate_limited: 'Limite atteinte',
     quota_exhausted: 'Quota gratuit épuisé',
@@ -308,9 +306,9 @@ const FR: TranslationBundle = {
     paused: 'En pause',
   },
   channels: {
-    instagram: 'Instagram',
-    whatsapp: 'WhatsApp',
-    messenger: 'Messenger',
+    instagram: 'Instagram (Bientôt)',
+    whatsapp: 'WhatsApp (Bientôt)',
+    messenger: 'Facebook Messenger',
     manual: 'Manuel',
   },
 };
@@ -318,9 +316,6 @@ const FR: TranslationBundle = {
 const EN: TranslationBundle = {
   appName: 'OrderPilot AI',
   tagline: 'Your AI employee for customer conversations and orders',
-  demoBanner: 'Interactive Demo Mode — No real messages sent, no live external channels connected',
-  resetDemo: 'Reset Demo Data',
-  exitDemo: 'Exit Demo',
   nav: {
     overview: 'Overview',
     inbox: 'Unified Inbox',
@@ -335,8 +330,9 @@ const EN: TranslationBundle = {
     admin_ai_control: 'AI Control Center (Admin)',
     subscriptions: 'Subscriptions',
     editable_layers: 'SVG Layer Studio',
-    gemini_chat: 'Gemini Chat Studio',
+    gemini_chat: 'AI Assistant Studio',
     academy: 'Academy',
+    support: 'Support',
     notifications: 'Notifications',
     settings: 'Settings',
     setup_assistant: 'Setup Assistant',
@@ -355,9 +351,8 @@ const EN: TranslationBundle = {
   },
   auth: {
     title: 'Welcome to OrderPilot AI',
-    subtitle: 'Manage Instagram, WhatsApp, and Messenger conversations and collect orders safely.',
+    subtitle: 'Manage Facebook Messenger conversations and collect orders safely for your store.',
     signInGoogle: 'Continue with Google',
-    launchDemo: 'Try a Complete Demo Store',
     emailTab: 'Sign In',
     registerTab: 'Create Account',
     forgotTab: 'Reset Password',
@@ -368,7 +363,6 @@ const EN: TranslationBundle = {
     submitRegister: 'Create Store Workspace',
     submitReset: 'Send Reset Link',
     googleNotice: 'Google sign-in is secured directly through Firebase Auth.',
-    demoNote: 'Explore every workflow immediately with zero API keys required.',
   },
   common: {
     save: 'Save Changes',
@@ -387,7 +381,7 @@ const EN: TranslationBundle = {
     refreshModels: 'Refresh Models',
     loading: 'Loading...',
     empty: 'No matching items found.',
-    demoTag: 'Demo Data',
+    comingSoon: 'Coming Soon',
     all: 'All',
     actions: 'Actions',
     status: 'Status',
@@ -403,17 +397,22 @@ const EN: TranslationBundle = {
   statuses: {
     new: 'New',
     collecting_info: 'Collecting Info',
+    awaiting_confirmation: 'Awaiting Confirmation',
     ready_for_approval: 'Ready for Approval',
     approved: 'Approved',
+    confirmed: 'Confirmed',
     rejected: 'Rejected',
     preparing: 'Preparing',
+    ready: 'Ready',
     submitted_to_delivery: 'Submitted to Delivery',
+    shipped: 'Shipped',
     delivered: 'Delivered',
     cancelled: 'Cancelled',
     open: 'Open',
     pending_human: 'Pending Human',
     resolved: 'Resolved',
     connected: 'Connected',
+    disconnected: 'Disconnected',
     not_configured: 'Not Configured',
     rate_limited: 'Rate Limited',
     quota_exhausted: 'Free Quota Exhausted',
@@ -421,9 +420,9 @@ const EN: TranslationBundle = {
     paused: 'Paused',
   },
   channels: {
-    instagram: 'Instagram',
-    whatsapp: 'WhatsApp',
-    messenger: 'Messenger',
+    instagram: 'Instagram (Coming Soon)',
+    whatsapp: 'WhatsApp (Coming Soon)',
+    messenger: 'Facebook Messenger',
     manual: 'Manual',
   },
 };

@@ -9,7 +9,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import type { Currency, Language } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { applySmartAutoPilot, buildCategoryPreset, type StoreCategoryId } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField } from './ui/Primitives';

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, HelpCircle } from 'lucide-react';
 import type { Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { calculateRevenueBreakdown, CONFIRMED_REVENUE_STATUSES } from '../shared/orderLogic';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
@@ -22,19 +22,34 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const [range, setRange] = useState<'7d' | '30d' | 'all'>('30d');
 
   const analytics = useMemo(() => {
-    const rev = calculateRevenueBreakdown(workspace.orders);
-    const confirmedOrders = workspace.orders.filter((o) =>
+    const cutoffMs =
+      range === '7d'
+        ? Date.now() - 7 * 86_400_000
+        : range === '30d'
+        ? Date.now() - 30 * 86_400_000
+        : 0;
+    const inRange = (iso?: string) => {
+      if (!cutoffMs || !iso) return true;
+      const ms = new Date(iso).getTime();
+      return Number.isFinite(ms) ? ms >= cutoffMs : true;
+    };
+
+    const rangeOrders = workspace.orders.filter((o) => inRange(o.createdAt));
+    const rangeConvs = workspace.conversations.filter((c) => inRange(c.updatedAt || c.createdAt));
+
+    const rev = calculateRevenueBreakdown(rangeOrders);
+    const confirmedOrders = rangeOrders.filter((o) =>
       CONFIRMED_REVENUE_STATUSES.has(o.status)
     );
     const aov =
       confirmedOrders.length > 0
         ? Math.round(rev.confirmedRevenue / confirmedOrders.length)
         : 0;
-    const convCount = workspace.conversations.length;
+    const convCount = rangeConvs.length;
     const conversionRate =
       convCount > 0 ? Math.round((confirmedOrders.length / convCount) * 100) : 0;
 
-    const allMsgs = workspace.conversations.flatMap((c) => c.messages);
+    const allMsgs = rangeConvs.flatMap((c) => c.messages).filter((m) => inRange(m.createdAt));
     const aiCount = allMsgs.filter((m) => m.senderType === 'ai').length;
     const humanCount = allMsgs.filter((m) => m.senderType === 'human').length;
     const totalReplies = Math.max(1, aiCount + humanCount);
@@ -62,7 +77,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       totalMessages: allMsgs.length,
       topProducts: Array.from(productSales.values()).sort((a, b) => b.revenue - a.revenue),
     };
-  }, [workspace]);
+  }, [workspace, range]);
 
   const handleExportCsv = () => {
     const rows = [

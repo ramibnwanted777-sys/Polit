@@ -10,7 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { Button, Modal, ToggleSwitch } from './ui/Primitives';
 
@@ -398,18 +398,25 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-1.5">
+            <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2">
               <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
-                {language === 'ar' ? 'التواصل مع الدعم الفني' : 'Support Contact'}
+                {language === 'ar' ? 'التواصل مع الدعم الفني' : 'Direct Support Messaging'}
               </div>
               <p className="text-[#667085] dark:text-[#A8B3C7]">
                 {language === 'ar'
-                  ? 'هل تحتاج مساعدة في ربط القنوات الرسمية أو مزود الذكاء المجاني؟ راسل فريق الإعداد:'
-                  : 'Need help connecting official channels or your free AI key? Contact onboarding support:'}
+                  ? 'راسل فريق دعم المنصة مباشرة من داخل التطبيق لمتابعة الدفع أو ربط القنوات.'
+                  : 'Message the platform support team directly inside the app for activation or channel help.'}
               </p>
-              <div className="font-mono-num font-semibold text-[#FF7A36]">
-                support@orderpilot.local
-              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  onClose();
+                  onNavigate('support');
+                }}
+              >
+                {language === 'ar' ? 'فتح مراسلة الدعم' : 'Open Support Chat'}
+              </Button>
             </div>
           </div>
         )}

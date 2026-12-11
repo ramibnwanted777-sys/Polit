@@ -26,8 +26,9 @@ import type {
   SubscriptionPlan,
   BusinessSubscriptionRecord,
   PaymentRequest,
+  PaymentInstructions,
 } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { evaluateResourceUsageThreshold } from '../shared/aiRouter';
 import { AiProvidersPage } from './AiProvidersPage';
@@ -207,7 +208,6 @@ interface SettingsPageProps {
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onNavigate: (section: NavSectionId) => void;
   onStartTour: (section: NavSectionId) => void;
-  onResetDemo: () => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -220,7 +220,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onUpdateWorkspace,
   onNavigate,
   onStartTour,
-  onResetDemo,
   onToast,
 }) => {
   const t = getTranslations(language);
@@ -248,6 +247,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [paymentProofData, setPaymentProofData] = useState<string | undefined>();
   const [paymentProofFileName, setPaymentProofFileName] = useState<string | undefined>();
   const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructions | null>(null);
 
   // Resource Usage Metrics (70% / 85% / 95% Threshold Alerts)
   const [aiUsageCounts, setAiUsageCounts] = useState<{ dailyUsed: number; dailyLimit: number }>({
@@ -277,8 +277,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         })
         .catch(() => {});
 
+      void fetch('/api/payment-instructions')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.ok && d.instructions) {
+            setPaymentInstructions(d.instructions as PaymentInstructions);
+          }
+        })
+        .catch(() => {});
+
       const currentUser = auth.currentUser;
-      if (currentUser && !workspace.business.isDemo && !isSupabaseConfigured()) {
+      if (currentUser && !isSupabaseConfigured()) {
         try {
           const [plansList, subState, reqsList] = await Promise.all([
             loadSubscriptionPlansFromFirestore(true),
@@ -326,21 +335,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         setLivePlans(getDefaultSubscriptionPlans());
       }
     })();
-  }, [sectionTab, workspace.business.id, workspace.business.isDemo, workspace.business.name, workspace.business.ownerId, workspace.subscription.billingEmail]);
+  }, [sectionTab, workspace.business.id, workspace.business.name, workspace.business.ownerId, workspace.subscription.billingEmail]);
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordFeedback(null);
-    if (workspace.business.isDemo) {
-      setPasswordFeedback({
-        msg:
-          language === 'ar'
-            ? 'لا يمكن تغيير كلمة المرور في الوضع التجريبي.'
-            : 'Password changes are disabled in Demo Mode.',
-        isError: true,
-      });
-      return;
-    }
     if (newPassword.length < 6) {
       setPasswordFeedback({
         msg:
@@ -476,7 +475,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       const authHeaders = await getFirebaseAuthHeaders();
       const currentUser = auth.currentUser;
-      if (currentUser && !workspace.business.isDemo) {
+      if (currentUser) {
         const created = await createPaymentRequestInFirestore({
           businessId: workspace.business.id,
           businessName: workspace.business.name,
@@ -490,7 +489,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           customerNotes: paymentNotes.trim(),
         });
 
-        // Fire-and-forget sync to local server vault
+        // Fire-and-forget sync to server vault
         void fetch('/api/payment-requests', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
@@ -517,7 +516,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             businessId: workspace.business.id,
             businessName: workspace.business.name,
             ownerId: workspace.business.ownerId,
-            ownerEmail: workspace.subscription.billingEmail || 'demo@orderpilot.local',
+            ownerEmail: workspace.subscription.billingEmail || '',
             planId: selectedPlanForPayment.id,
             billingCycle: paymentCycle,
             proofData: paymentProofData,
@@ -1294,21 +1293,43 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </span>
                 </div>
 
-                {/* Bank / CCP / BaridiMob Payment Instructions */}
+                {/* Admin-Configured Bank / CCP / BaridiMob Payment Instructions */}
                 <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-1.5 text-[#172033] dark:text-[#F8FAFC]">
                   <div className="font-bold flex items-center gap-1.5 text-[#3485E4]">
                     <CreditCard className="w-4 h-4" />
                     <span>{language === 'ar' ? 'معلومات التحويل البنكي و CCP / بريدي موب' : 'Bank & BaridiMob Transfer Instructions'}</span>
                   </div>
-                  <div className="text-[#667085] dark:text-[#A8B3C7] space-y-0.5 font-mono-num">
-                    <div>RIP BaridiMob: <strong>00799999000123456789</strong></div>
-                    <div>CCP: <strong>12345678 Clé 99</strong></div>
-                    <div>Titulaire: <strong>OrderPilot AI Platform Inc.</strong></div>
-                  </div>
+                  {paymentInstructions &&
+                  paymentInstructions.enabled &&
+                  (paymentInstructions.rip || paymentInstructions.ccp || paymentInstructions.baridimob) ? (
+                    <div className="text-[#667085] dark:text-[#A8B3C7] space-y-0.5 font-mono-num">
+                      {paymentInstructions.rip && (
+                        <div>RIP: <strong>{paymentInstructions.rip}</strong></div>
+                      )}
+                      {paymentInstructions.baridimob && (
+                        <div>BaridiMob: <strong>{paymentInstructions.baridimob}</strong></div>
+                      )}
+                      {paymentInstructions.ccp && (
+                        <div>CCP: <strong>{paymentInstructions.ccp}</strong></div>
+                      )}
+                      {paymentInstructions.accountHolder && (
+                        <div>{language === 'ar' ? 'المستفيد:' : 'Account Holder:'} <strong>{paymentInstructions.accountHolder}</strong></div>
+                      )}
+                      {paymentInstructions.notes && (
+                        <div className="font-sans text-[11px] pt-1">{paymentInstructions.notes}</div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                      {language === 'ar'
+                        ? 'لم يقم مدير المنصة بتحديد إحداثيات الدفع بعد. يمكنك مراسلة فريق الدعم للحصول على تفاصيل التحويل.'
+                        : 'Payment transfer coordinates have not been published by the administrator yet. Please contact Support.'}
+                    </div>
+                  )}
                   <div className="text-[11px] text-[#667085] pt-1">
                     {language === 'ar'
-                      ? 'بعد إتمام التحويل، يرجى إدخال رقم المعاملة وإرفاق صورة أو وصل التحويل للمراجعة الفورية.'
-                      : 'After transfer, enter transaction reference and attach receipt for admin approval.'}
+                      ? 'بعد إتمام التحويل، يرجى إدخال رقم المعاملة وإرفاق الوصل للمراجعة وتفعيل الحساب خلال 24–48 ساعة.'
+                      : 'After transfer, enter transaction reference and attach receipt. Activation typically takes 24–48 hours.'}
                   </div>
                 </div>
 
@@ -1373,7 +1394,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="space-y-5">
           <FirebaseDiagnosticsCard
             language={language}
-            authMode={workspace.business.isDemo ? 'demo' : auth.currentUser ? 'firebase' : isSupabaseConfigured() ? 'supabase' : 'unauthenticated'}
+            authMode={auth.currentUser ? 'firebase' : isSupabaseConfigured() ? 'supabase' : 'unauthenticated'}
             authEmail={auth.currentUser?.email || workspace.subscription.billingEmail}
           />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1422,7 +1443,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 variant="primary"
                 loading={changingPassword}
-                disabled={!auth.currentUser && !isSupabaseConfigured() && !workspace.business.isDemo}
+                disabled={!auth.currentUser && !isSupabaseConfigured()}
               >
                 {language === 'ar' ? 'تحديث كلمة المرور' : 'Update Password'}
               </Button>
@@ -1432,17 +1453,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center gap-2">
               <Shield className="w-5 h-5 text-[#16A36A]" />
-              <h2 className="text-base font-bold">{language === 'ar' ? 'تصدير البيانات وإعادة ضبط التجربة' : 'Data Export & Demo Reset'}</h2>
+              <h2 className="text-base font-bold">{language === 'ar' ? 'تصدير بيانات المتجر' : 'Workspace Data Export'}</h2>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="primary" icon={<Download className="w-4 h-4" />} onClick={handleExportAllJson}>
                 {language === 'ar' ? 'تصدير كامل بيانات المتجر (JSON)' : 'Export Full Workspace JSON'}
               </Button>
-              {workspace.business.isDemo && (
-                <Button variant="outline" onClick={onResetDemo}>
-                  {t.resetDemo}
-                </Button>
-              )}
             </div>
           </Card>
 

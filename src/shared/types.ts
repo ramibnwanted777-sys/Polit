@@ -10,11 +10,15 @@ export type TeamRole = 'owner' | 'admin' | 'manager' | 'support_agent' | 'viewer
 export type OrderStatus =
   | 'new'
   | 'collecting_info'
+  | 'awaiting_confirmation'
   | 'ready_for_approval'
   | 'approved'
+  | 'confirmed'
   | 'rejected'
   | 'preparing'
+  | 'ready'
   | 'submitted_to_delivery'
+  | 'shipped'
   | 'delivered'
   | 'cancelled';
 
@@ -61,6 +65,7 @@ export type NavSectionId =
   | 'editable_layers'
   | 'gemini_chat'
   | 'academy'
+  | 'support'
   | 'notifications'
   | 'settings'
   | 'setup_assistant'
@@ -114,7 +119,6 @@ export interface Business {
   autoPilotConfiguredAt?: string;
   aiActivatedAt?: string;
   customAiOverrideEnabled?: boolean;
-  isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -165,7 +169,7 @@ export interface Message {
   conversationId: string;
   senderType: 'customer' | 'ai' | 'human' | 'internal_note';
   text: string;
-  deliveryStatus: 'pending' | 'sent' | 'delivered' | 'failed' | 'simulated';
+  deliveryStatus: 'pending' | 'sent' | 'delivered' | 'failed';
   deliveryError?: string;
   idempotencyKey?: string;
   providerUsed?: string;
@@ -309,7 +313,7 @@ export interface AiProviderState {
 export interface AiUsageRecord {
   id: string;
   businessId: string;
-  providerId: AiProviderId | 'platform_ai' | 'demo_simulator';
+  providerId: AiProviderId | 'platform_ai';
   model: string;
   requestType: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction';
   success: boolean;
@@ -407,7 +411,7 @@ export interface BusinessKnowledge {
 export interface ChannelIntegration {
   businessId: string;
   channel: ChannelType;
-  status: 'disconnected' | 'connected' | 'demo' | 'error';
+  status: 'disconnected' | 'connected' | 'error';
   accountName: string;
   pageOrPhoneId?: string;
   webhookVerified: boolean;
@@ -486,6 +490,8 @@ export type SuperAdminTab =
   | 'subscriptions'
   | 'plans'
   | 'payment_requests'
+  | 'payment_instructions'
+  | 'support_tickets'
   | 'ai_providers'
   | 'meta_settings'
   | 'usage_limits'
@@ -522,6 +528,9 @@ export interface SubscriptionPlan {
 }
 
 export type SubscriptionStatus =
+  | 'pending_payment'
+  | 'payment_submitted'
+  | 'under_review'
   | 'active'
   | 'trialing'
   | 'past_due'
@@ -552,6 +561,8 @@ export interface BusinessSubscriptionRecord {
 
 export type PaymentRequestStatus =
   | 'PENDING'
+  | 'PAYMENT_SUBMITTED'
+  | 'UNDER_REVIEW'
   | 'APPROVED'
   | 'REJECTED'
   | 'EXPIRED'
@@ -678,14 +689,83 @@ export interface AdminDashboardStats {
 
 export interface SubscriptionState {
   businessId: string;
-  plan: 'free_trial' | 'starter' | 'pro' | 'business' | string;
-  status: 'trialing' | 'active' | 'past_due' | 'canceled' | 'expired' | 'suspended';
+  plan: 'free' | 'starter' | 'pro' | 'business' | string;
+  status: SubscriptionStatus;
   billingEmail: string;
+  expiresAt?: string;
   invoices: {
     id: string;
     date: string;
     plan: string;
     amount: string;
-    status: 'trial_no_charge' | 'pending_gateway' | 'paid';
+    status: 'trial_no_charge' | 'pending_review' | 'paid' | 'rejected';
   }[];
+}
+
+export interface PaymentInstructionsConfig {
+  beneficiaryName: string;
+  ccpAccount: string;
+  ccpKey: string;
+  ripBaridiMob: string;
+  bankDetails: string;
+  contactPhone: string;
+  contactEmail: string;
+  reviewNotice: Record<Language, string>;
+  instructionsNote: Record<Language, string>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type SupportTicketStatus = 'open' | 'waiting_admin' | 'waiting_user' | 'resolved' | 'closed';
+
+export interface SupportConversation {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  businessId?: string;
+  businessName?: string;
+  subject: string;
+  category: 'activation' | 'payment' | 'technical' | 'billing' | 'general';
+  status: SupportTicketStatus;
+  unreadByAdmin: number;
+  unreadByUser: number;
+  lastMessage: string;
+  lastSenderRole: 'user' | 'admin';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  conversationId: string;
+  senderRole: 'user' | 'admin';
+  senderUid: string;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface VoiceTranscriptionResult {
+  ok: boolean;
+  transcript?: string;
+  detectedDialect?: string;
+  confidence?: number;
+  lowConfidence?: boolean;
+  model?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface AiLatencyMetric {
+  id: string;
+  businessId: string;
+  providerId: AiProviderId | 'gemini_chat' | 'voice_stt' | 'voice_tts';
+  model: string;
+  operation: 'chat' | 'stream' | 'stt' | 'tts';
+  durationMs: number;
+  success: boolean;
+  cached?: boolean;
+  errorMessage?: string;
+  timestamp: string;
 }

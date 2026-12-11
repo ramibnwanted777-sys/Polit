@@ -1,4 +1,5 @@
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
+import { analyzeCustomerIntentAndEntities } from './darijaEngine';
 import type {
   AiSettings,
   AutomationRule,
@@ -547,7 +548,10 @@ export function computeSetupChecklist(
     workspace.orders.some(
       (o) =>
         o.status === 'approved' ||
+        o.status === 'confirmed' ||
+        o.status === 'ready' ||
         o.status === 'submitted_to_delivery' ||
+        o.status === 'shipped' ||
         o.status === 'delivered'
     );
 
@@ -1075,46 +1079,29 @@ export function extractOrderDraftFromConversation(
     .map((m) => m.text);
   const fullText = customerTexts.join(' ');
   const lower = fullText.toLowerCase();
+  const darijaInfo = analyzeCustomerIntentAndEntities({
+    text: fullText,
+    products,
+    deliveryAreas,
+    fallbackLanguage: language,
+  });
 
   // Extract phone
-  const phoneMatch = fullText.match(/(?:\+213|0)[567]\d{8}|\+?\d{9,14}/);
-  const phone = phoneMatch ? phoneMatch[0] : conv.customerPhone || '';
+  const phone = darijaInfo.extractedPhone || conv.customerPhone || '';
 
   // Match product by full name, SKU, or significant tokens (> 2 chars)
-  let matchedProduct: Product | undefined;
-  let bestScore = 0;
-  for (const p of products) {
-    let score = 0;
-    if (lower.includes(p.sku.toLowerCase())) score += 10;
-    if (lower.includes(p.name.toLowerCase())) score += 10;
-    const tokens = p.name
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t) => t.length >= 3);
-    for (const tok of tokens) {
-      if (lower.includes(tok)) score += 2;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      matchedProduct = p;
-    }
-  }
+  let matchedProduct: Product | undefined = darijaInfo.matchedProductId
+    ? products.find((p) => p.id === darijaInfo.matchedProductId)
+    : undefined;
   if (!matchedProduct && products.length === 1) {
     matchedProduct = products[0];
   }
 
   // Extract quantity
-  let quantity = 1;
-  const qtyMatch = lower.match(/(?:qty|quantit[yé]|الكمية|عدد|×|x)\s*:?\s*(\d{1,2})|\b([2-9])\s*(?:قطع|حبات|pcs|pièces|units)/);
-  if (qtyMatch) {
-    const q = Number(qtyMatch[1] || qtyMatch[2]);
-    if (Number.isInteger(q) && q > 0 && q <= 50) quantity = q;
-  } else if (lower.includes('زوج') || lower.includes('اثنين') || lower.includes('deux')) {
-    quantity = 2;
-  }
+  const quantity = darijaInfo.extractedQuantity || 1;
 
   // Match variant (size/color)
-  let variantParts: string[] = [];
+  const variantParts: string[] = [];
   if (matchedProduct) {
     const matchedSize = matchedProduct.sizes.find((s) =>
       new RegExp(`\\b${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(fullText)
@@ -1133,23 +1120,29 @@ export function extractOrderDraftFromConversation(
       .replace(/[()]/g, ' ')
       .split(/[\s/,]+/)
       .filter((t) => t.length >= 2);
-    if (areaTokens.some((tok) => lower.includes(tok))) {
+    if (
+      areaTokens.some((tok) => lower.includes(tok)) ||
+      (darijaInfo.extractedWilaya &&
+        areaTokens.some((tok) => darijaInfo.extractedWilaya!.toLowerCase().includes(tok)))
+    ) {
       matchedArea = area;
       break;
     }
   }
 
-  // Extract address hint after known markers
+  // Extract address hint after known markers or detected wilaya
   let addressHint = '';
   const addrMatch = fullText.match(/(?:العنوان|adresse|address|في|باب الزوار|حي|شارع)\s*:?\s*([^\n.!؟?]{4,60})/i);
   if (addrMatch) {
     addressHint = addrMatch[0].trim();
+  } else if (darijaInfo.extractedWilaya) {
+    addressHint = darijaInfo.extractedWilaya;
   }
 
   const missingFields: ExtractedOrderDraft['missingFields'] = [];
   if (!matchedProduct) missingFields.push('product');
   if (!phone) missingFields.push('phone');
-  if (deliveryAreas.length > 0 && !matchedArea) missingFields.push('wilaya');
+  if (deliveryAreas.length > 0 && !matchedArea && !darijaInfo.extractedWilaya) missingFields.push('wilaya');
   if (!addressHint) missingFields.push('address');
 
   const unitPrice = matchedProduct

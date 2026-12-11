@@ -1887,7 +1887,6 @@ export async function syncMessengerStateToFirestore(
     const allowedStatuses: ChannelIntegration['status'][] = [
       'disconnected',
       'connected',
-      'demo',
       'error',
     ];
     const safeStatus = allowedStatuses.includes(payload.integration.status)
@@ -2179,7 +2178,7 @@ export async function loadGeminiChatsFromFirestore(
           id: String(data.id || d.id),
           userId: String(data.userId || uid),
           title: String(data.title || 'Conversation'),
-          model: String(data.model || 'gemini-2.5-flash'),
+          model: String(data.model || 'gemini-4-hydrogen'),
           roleId: String(data.roleId || 'ecommerce_assistant'),
           systemInstruction: String(data.systemInstruction || ''),
           messages: rawMessages.map((m) => ({

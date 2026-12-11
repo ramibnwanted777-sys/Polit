@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -9,12 +9,16 @@ import {
   Globe,
   HelpCircle,
   Loader2,
+  Mic,
+  MicOff,
   Plus,
   RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
   Wand2,
   XCircle,
 } from 'lucide-react';
@@ -26,10 +30,20 @@ import type {
   NavSectionId,
   PlatformAiStatusSummary,
 } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { buildAiTestScenarios, generateAutoAiProfile } from '../shared/autopilot';
+import { detectCustomerDialect } from '../shared/darijaEngine';
 import { getTranslations } from '../shared/i18n';
 import { escapeCsvCell } from '../shared/security';
+import {
+  isVoiceRecordingSupported,
+  playTextToSpeech,
+  startVoiceRecorder,
+  streamSseEndpoint,
+  transcribeVoiceAudio,
+  type ActiveTtsPlayback,
+  type ActiveVoiceRecording,
+} from '../shared/voiceClient';
 import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
@@ -115,11 +129,27 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     { role: 'customer' | 'ai'; text: string; meta?: string }[]
   >([]);
   const [testing, setTesting] = useState(false);
+  const [streamingTestReply, setStreamingTestReply] = useState('');
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [runningSuite, setRunningSuite] = useState(false);
   const [suiteResults, setSuiteResults] = useState<ScenarioTestResult[]>([]);
   const [autoReplyConfirmOpen, setAutoReplyConfirmOpen] = useState(false);
   const [newFaqQ, setNewFaqQ] = useState('');
   const [newFaqA, setNewFaqA] = useState('');
+
+  const testAbortRef = useRef<AbortController | null>(null);
+  const recorderRef = useRef<ActiveVoiceRecording | null>(null);
+  const ttsRef = useRef<ActiveTtsPlayback | null>(null);
+
+  useEffect(() => {
+    return () => {
+      testAbortRef.current?.abort();
+      recorderRef.current?.cancel();
+      ttsRef.current?.stop();
+    };
+  }, []);
 
   const { aiSettings, knowledge } = workspace;
 
@@ -260,19 +290,118 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     }
   };
 
+  const handleCancelTest = () => {
+    testAbortRef.current?.abort();
+    testAbortRef.current = null;
+    setTesting(false);
+    setStreamingTestReply('');
+  };
+
+  const handleToggleVoiceTestInput = async () => {
+    if (recordingVoice) {
+      const rec = recorderRef.current;
+      recorderRef.current = null;
+      setRecordingVoice(false);
+      if (!rec) return;
+      setTranscribingVoice(true);
+      try {
+        const captured = await rec.stop();
+        const authHeaders = await getFirebaseAuthHeaders();
+        const res = await transcribeVoiceAudio({
+          audioBase64: captured.audioBase64,
+          mimeType: captured.mimeType,
+          businessId: workspace.business.id,
+          languageHint: language,
+          headers: authHeaders,
+        });
+        if (!res.ok || !res.text) {
+          onToast(res.error || 'Voice transcription failed.', 'error');
+          return;
+        }
+        setTestInput((prev) =>
+          prev ? `${prev} ${res.normalizedText || res.text}` : res.normalizedText || res.text
+        );
+      } catch (err: unknown) {
+        onToast(err instanceof Error ? err.message : 'Microphone capture error.', 'error');
+      } finally {
+        setTranscribingVoice(false);
+      }
+      return;
+    }
+
+    if (!isVoiceRecordingSupported()) {
+      onToast(
+        language === 'ar'
+          ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.'
+          : 'Microphone recording is not supported in this browser.',
+        'error'
+      );
+      return;
+    }
+
+    try {
+      recorderRef.current = await startVoiceRecorder();
+      setRecordingVoice(true);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Microphone permission denied.', 'error');
+    }
+  };
+
+  const handlePlayTestTts = async (idx: number, text: string) => {
+    if (playingIdx === idx) {
+      ttsRef.current?.stop();
+      ttsRef.current = null;
+      setPlayingIdx(null);
+      return;
+    }
+    ttsRef.current?.stop();
+    setPlayingIdx(idx);
+    try {
+      const authHeaders = await getFirebaseAuthHeaders();
+      const handle = await playTextToSpeech({
+        text,
+        language,
+        headers: authHeaders,
+        onEnded: () => {
+          setPlayingIdx((curr) => (curr === idx ? null : curr));
+        },
+      });
+      ttsRef.current = handle;
+    } catch (err: unknown) {
+      setPlayingIdx(null);
+      onToast(err instanceof Error ? err.message : 'Speech playback unavailable.', 'error');
+    }
+  };
+
   const handleRunTest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testInput.trim()) return;
     const msg = testInput.trim();
     setTestHistory((prev) => [...prev, { role: 'customer', text: msg }]);
     setTestInput('');
+    setStreamingTestReply('');
+    testAbortRef.current?.abort();
+    const controller = new AbortController();
+    testAbortRef.current = controller;
     setTesting(true);
     try {
       const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/ai/reply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
+      const result = await streamSseEndpoint<
+        { serviceStatus?: PlatformAiServiceStatus },
+        {
+          ok?: boolean;
+          text?: string;
+          error?: string;
+          model?: string;
+          providerId?: string;
+          totalTokens?: number;
+          serviceStatus?: PlatformAiServiceStatus;
+        }
+      >({
+        url: '/api/ai/reply/stream',
+        headers: authHeaders,
+        signal: controller.signal,
+        body: {
           businessId: workspace.business.id,
           customerMessage: msg,
           language,
@@ -282,27 +411,35 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
-          allowDemoFallback: Boolean(workspace.business.isDemo),
-        }),
+        },
+        onMeta: (meta) => {
+          if (meta.serviceStatus) setServiceStatus(meta.serviceStatus);
+        },
+        onToken: (_delta, fullText) => {
+          setStreamingTestReply(fullText);
+        },
       });
-      const data = await res.json();
-      if (data.serviceStatus) setServiceStatus(data.serviceStatus);
 
+      if (controller.signal.aborted) return;
+
+      if (result.donePayload?.serviceStatus) {
+        setServiceStatus(result.donePayload.serviceStatus);
+      }
+
+      const finalText = (result.text || result.donePayload?.text || result.error || 'No response').trim();
+      setStreamingTestReply('');
       setTestHistory((prev) => [
         ...prev,
         {
           role: 'ai',
-          text: data.text || data.error || 'No response',
-          meta: data.simulated
-            ? language === 'ar'
-              ? 'محاكاة تجريبية لمتجر العرض'
-              : 'Demo Store Simulator'
-            : language === 'ar'
-            ? 'خدمة الذكاء المدارة عبر المنصة'
-            : 'OrderPilot Managed AI',
+          text: finalText,
+          meta:
+            language === 'ar'
+              ? 'خدمة الذكاء المدارة عبر المنصة'
+              : 'OrderPilot Managed AI',
         },
       ]);
-      if (data.ok) {
+      if (result.ok) {
         onUpdateWorkspace((prev) => ({
           ...prev,
           academyProgress: {
@@ -313,20 +450,26 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             {
               id: `use_${Date.now()}`,
               businessId: prev.business.id,
-              providerId: data.simulated ? 'demo_simulator' : 'platform_ai',
-              model: data.simulated ? 'demo-assistant' : 'platform-managed',
+              providerId: result.donePayload?.providerId || 'platform_ai',
+              model: result.donePayload?.model || 'platform-managed',
               requestType: 'test_panel',
               success: true,
               rateLimited: false,
+              totalTokens: result.donePayload?.totalTokens,
               createdAt: new Date().toISOString(),
             },
             ...prev.aiUsageRecords,
           ],
         }));
       }
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       onToast(language === 'ar' ? 'تعذر إجراء الاختبار.' : 'AI test failed.', 'error');
     } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null;
+      }
+      setStreamingTestReply('');
       setTesting(false);
     }
   };
@@ -353,7 +496,6 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               providers: workspace.aiProviders,
               deliveryAreas: workspace.business.deliveryAreas,
               useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
-              allowDemoFallback: Boolean(workspace.business.isDemo),
             }),
           });
           const data = await res.json();
@@ -373,7 +515,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                   ? 'تمت الإجابة بأمان من بيانات المتجر.'
                   : 'Answered safely from store facts.'
                 : language === 'ar'
-                ? 'تحتاج الخدمة إلى تفعيل من الإدارة أو تجربة متجر العرض.'
+                ? 'تحتاج الخدمة إلى تفعيل من الإدارة أو مزود نشط.'
                 : 'Requires active platform AI service.'),
           };
         } catch {
@@ -402,7 +544,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           {
             id: `use_suite_${Date.now()}`,
             businessId: prev.business.id,
-            providerId: workspace.business.isDemo ? 'demo_simulator' : 'platform_ai',
+            providerId: 'platform_ai',
             model: '6-scenario-verification',
             requestType: 'test_panel',
             success: true,
@@ -630,7 +772,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
   const isActivated = Boolean(workspace.business.aiActivatedAt || workspace.academyProgress.aiActivated);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-tour-id="ai-employee-panel">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -1340,13 +1482,50 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                       >
                         {item.text}
                       </div>
-                      {item.meta && (
-                        <span className="text-[10px] text-[#667085] mt-1">{item.meta}</span>
-                      )}
+                      <div className="flex items-center gap-2 mt-1">
+                        {item.meta && (
+                          <span className="text-[10px] text-[#667085]">{item.meta}</span>
+                        )}
+                        {item.role === 'ai' && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePlayTestTts(idx, item.text)}
+                            className="inline-flex items-center gap-1 text-[10px] text-[#667085] hover:text-[#FF7A36] cursor-pointer"
+                          >
+                            {playingIdx === idx ? (
+                              <Square className="w-3 h-3 text-[#FF7A36]" />
+                            ) : (
+                              <Volume2 className="w-3 h-3" />
+                            )}
+                            {playingIdx === idx
+                              ? language === 'ar'
+                                ? 'إيقاف'
+                                : 'Stop'
+                              : language === 'ar'
+                              ? 'استماع'
+                              : 'Listen'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}
+                {testing && streamingTestReply && (
+                  <div className="flex flex-col items-end">
+                    <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-[#101828]/90 dark:bg-[#FF7A36]/90 text-white">
+                      {streamingTestReply}
+                    </div>
+                  </div>
+                )}
               </div>
+              {testInput.trim() && (
+                <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mb-1.5">
+                  {language === 'ar' ? 'اللهجة المكتشفة:' : 'Detected dialect:'}{' '}
+                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    {detectCustomerDialect(testInput).dialect}
+                  </strong>
+                </div>
+              )}
               <form onSubmit={handleRunTest} className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
@@ -1355,9 +1534,42 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                   placeholder={language === 'ar' ? 'مثال: شحال سعر الساعة الذكية؟' : 'e.g. Price for smart watch?'}
                   className="flex-1 h-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm"
                 />
-                <Button type="submit" loading={testing} className="w-full sm:w-auto" icon={<Send className="w-4 h-4" />}>
-                  {language === 'ar' ? 'اختبار' : 'Test'}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant={recordingVoice ? 'danger' : 'outline'}
+                    loading={transcribingVoice}
+                    onClick={() => void handleToggleVoiceTestInput()}
+                    icon={
+                      recordingVoice ? (
+                        <MicOff className="w-4 h-4" />
+                      ) : (
+                        <Mic className="w-4 h-4" />
+                      )
+                    }
+                  >
+                    {recordingVoice
+                      ? language === 'ar'
+                        ? 'إيقاف'
+                        : 'Stop'
+                      : language === 'ar'
+                      ? 'صوت'
+                      : 'Voice'}
+                  </Button>
+                  {testing && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={handleCancelTest}
+                      icon={<Square className="w-4 h-4 text-[#E5484D]" />}
+                    >
+                      {t.common.cancel}
+                    </Button>
+                  )}
+                  <Button type="submit" loading={testing} className="w-full sm:w-auto" icon={<Send className="w-4 h-4" />}>
+                    {language === 'ar' ? 'اختبار' : 'Test'}
+                  </Button>
+                </div>
               </form>
             </Card>
 
@@ -1374,10 +1586,6 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                           ? language === 'ar'
                             ? 'خدمة المنصة الذكية'
                             : 'Platform AI'
-                          : r.providerId === 'demo_simulator'
-                          ? language === 'ar'
-                            ? 'وضع التجربة'
-                            : 'Demo Assistant'
                           : r.providerId}
                       </div>
                       <div className="text-[#667085] dark:text-[#A8B3C7]">{r.requestType}</div>

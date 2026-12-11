@@ -3,10 +3,15 @@ import {
   Bot,
   HelpCircle,
   MessageSquarePlus,
+  Mic,
+  MicOff,
+  RotateCcw,
   Send,
   Settings2,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import type {
   GeminiChatMessage,
@@ -26,6 +31,15 @@ import {
   loadGeminiChatsFromFirestore,
   saveGeminiChatToFirestore,
 } from '../services/firebaseClient';
+import {
+  isVoiceRecordingSupported,
+  playTextToSpeech,
+  startVoiceRecorder,
+  streamSseEndpoint,
+  transcribeVoiceAudio,
+  type ActiveTtsPlayback,
+  type ActiveVoiceRecording,
+} from '../shared/voiceClient';
 import { Button, Card, StatusLabel } from './ui/Primitives';
 
 interface GeminiChatbotPageProps {
@@ -36,14 +50,12 @@ interface GeminiChatbotPageProps {
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-const DEMO_CHATS_STORAGE_KEY = 'orderpilot_gemini_chats_v1';
-
 function createBlankSession(language: Language, userId?: string): GeminiChatSession {
   const defaultRole = GEMINI_CHAT_ROLE_PRESETS[0];
   const now = new Date().toISOString();
   return {
     id: `chat_${Date.now().toString(36)}`,
-    userId: userId || 'demo_user',
+    userId: userId || 'local_workspace',
     title:
       language === 'ar'
         ? 'محادثة جديدة'
@@ -72,9 +84,26 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
   const [activeId, setActiveId] = useState<string>('');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showRolePanel, setShowRolePanel] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [voiceWarning, setVoiceWarning] = useState<string | null>(null);
+  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
+
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const recorderRef = useRef<ActiveVoiceRecording | null>(null);
+  const ttsRef = useRef<ActiveTtsPlayback | null>(null);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+      recorderRef.current?.cancel();
+      ttsRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -88,21 +117,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
             return;
           }
         } catch {
-          // Non-blocking fallback
-        }
-      } else {
-        try {
-          const raw = localStorage.getItem(DEMO_CHATS_STORAGE_KEY);
-          if (raw && active) {
-            const parsed = JSON.parse(raw) as GeminiChatSession[];
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setSessions(parsed);
-              setActiveId(parsed[0].id);
-              return;
-            }
-          }
-        } catch {
-          // Ignore parse error
+          // Non-blocking fallback to blank session
         }
       }
       if (active) {
@@ -115,7 +130,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
     return () => {
       active = false;
     };
-  }, [isCloudAuth, userId]);
+  }, [isCloudAuth, userId, language]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) || sessions[0],
@@ -124,17 +139,11 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSession?.messages.length]);
+  }, [activeSession?.messages.length, streamingText]);
 
-  const persistSession = async (updated: GeminiChatSession, nextList: GeminiChatSession[]) => {
+  const persistSession = async (updated: GeminiChatSession) => {
     if (isCloudAuth && userId) {
       await saveGeminiChatToFirestore(updated).catch(() => {});
-    } else {
-      try {
-        localStorage.setItem(DEMO_CHATS_STORAGE_KEY, JSON.stringify(nextList.slice(0, 20)));
-      } catch {
-        // Ignore storage quota
-      }
     }
   };
 
@@ -147,11 +156,13 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
   };
 
   const handleNewChat = () => {
+    streamAbortRef.current?.abort();
     const fresh = createBlankSession(language, userId);
     const next = [fresh, ...sessions];
     setSessions(next);
     setActiveId(fresh.id);
     setErrorMsg(null);
+    setStreamingText('');
   };
 
   const handleDeleteChat = async (chatId: string) => {
@@ -166,8 +177,6 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
     }
     if (isCloudAuth && userId) {
       await deleteGeminiChatFromFirestore(userId, chatId).catch(() => {});
-    } else {
-      localStorage.setItem(DEMO_CHATS_STORAGE_KEY, JSON.stringify(remaining));
     }
   };
 
@@ -182,7 +191,97 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
       updatedAt: new Date().toISOString(),
     }));
     if (res && res.updated.messages.length > 0) {
-      void persistSession(res.updated, res.nextList);
+      void persistSession(res.updated);
+    }
+  };
+
+  const runPromptAgainstGemini = async (
+    baseSession: GeminiChatSession,
+    baseList: GeminiChatSession[],
+    promptText: string,
+    priorHistory: Array<{ role: 'user' | 'model'; text: string }>
+  ) => {
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    setSending(true);
+    setErrorMsg(null);
+    setStreamingText('');
+
+    let streamedModel: GeminiChatModelId = baseSession.model;
+
+    try {
+      const authHeaders = await getFirebaseAuthHeaders();
+      const result = await streamSseEndpoint<
+        { model?: GeminiChatModelId },
+        { ok?: boolean; text?: string; reply?: string; model?: GeminiChatModelId; error?: string }
+      >({
+        url: '/api/gemini/chat/stream',
+        headers: authHeaders,
+        signal: controller.signal,
+        body: {
+          model: baseSession.model,
+          systemInstruction: baseSession.systemInstruction,
+          history: priorHistory,
+          message: promptText,
+        },
+        onMeta: (meta) => {
+          if (meta.model) streamedModel = meta.model;
+        },
+        onToken: (_delta, fullText) => {
+          setStreamingText(fullText);
+        },
+      });
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const finalText = (result.text || result.donePayload?.text || '').trim();
+      if (!result.ok || !finalText) {
+        const msg = formatGeminiClientError(
+          503,
+          result.error || result.donePayload?.error || '',
+          language
+        );
+        setErrorMsg(msg);
+        onToast(msg, 'error');
+        return;
+      }
+
+      const aiMsg: GeminiChatMessage = {
+        id: `msg_${Date.now()}_m`,
+        role: 'model',
+        text: finalText,
+        model: result.donePayload?.model || streamedModel || baseSession.model,
+        createdAt: new Date().toISOString(),
+      };
+
+      const withAi: GeminiChatSession = {
+        ...baseSession,
+        messages: [...baseSession.messages, aiMsg],
+        updatedAt: new Date().toISOString(),
+      };
+      const finalList = baseList.map((s) => (s.id === withAi.id ? withAi : s));
+      setSessions(finalList);
+      setStreamingText('');
+      await persistSession(withAi);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setStreamingText('');
+        return;
+      }
+      const msg =
+        language === 'ar'
+          ? 'تعذر الاتصال بالخادم. يرجى المحاولة مرة أخرى.'
+          : 'Network error while contacting Gemini.';
+      setErrorMsg(msg);
+      onToast(msg, 'error');
+    } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
+      setSending(false);
     }
   };
 
@@ -191,9 +290,8 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
     const trimmed = input.trim();
     if (!trimmed || !activeSession || sending) return;
 
-    setSending(true);
-    setErrorMsg(null);
     setInput('');
+    setVoiceWarning(null);
 
     const userMsg: GeminiChatMessage = {
       id: `msg_${Date.now()}_u`,
@@ -202,7 +300,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    const priorHistory = activeSession.messages.map((m: any) => ({
+    const priorHistory = activeSession.messages.map((m) => ({
       role: m.role,
       text: m.text,
     }));
@@ -219,58 +317,124 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
 
     const listWithUser = sessions.map((s) => (s.id === withUser.id ? withUser : s));
     setSessions(listWithUser);
+    await persistSession(withUser);
+
+    await runPromptAgainstGemini(withUser, listWithUser, trimmed, priorHistory);
+  };
+
+  const handleCancelStreaming = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setSending(false);
+    setStreamingText('');
+    onToast(language === 'ar' ? 'تم إيقاف البث.' : 'Streaming stopped.', 'info');
+  };
+
+  const handleRegenerateLast = async () => {
+    if (!activeSession || sending) return;
+    const msgs = [...activeSession.messages];
+    if (msgs.length === 0) return;
+    if (msgs[msgs.length - 1].role === 'model') {
+      msgs.pop();
+    }
+    const lastUser = msgs[msgs.length - 1];
+    if (!lastUser || lastUser.role !== 'user') return;
+    const priorHistory = msgs.slice(0, -1).map((m) => ({ role: m.role, text: m.text }));
+    const updatedSession: GeminiChatSession = {
+      ...activeSession,
+      messages: msgs,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = sessions.map((s) => (s.id === updatedSession.id ? updatedSession : s));
+    setSessions(nextList);
+    await runPromptAgainstGemini(updatedSession, nextList, lastUser.text, priorHistory);
+  };
+
+  const handleToggleVoiceInput = async () => {
+    if (recordingVoice) {
+      const rec = recorderRef.current;
+      recorderRef.current = null;
+      setRecordingVoice(false);
+      if (!rec) return;
+      setTranscribingVoice(true);
+      try {
+        const captured = await rec.stop();
+        const headers = await getFirebaseAuthHeaders();
+        const res = await transcribeVoiceAudio({
+          audioBase64: captured.audioBase64,
+          mimeType: captured.mimeType,
+          languageHint: language,
+          headers,
+        });
+        if (!res.ok || !res.text) {
+          onToast(res.error || 'Voice transcription failed.', 'error');
+          return;
+        }
+        setInput((prev) => (prev ? `${prev} ${res.normalizedText || res.text}` : res.normalizedText || res.text || ''));
+        setVoiceWarning(
+          res.lowConfidence
+            ? language === 'ar'
+              ? 'يرجى مراجعة النص المُفرغ من الصوت قبل الإرسال.'
+              : 'Low transcription confidence — please review before sending.'
+            : null
+        );
+      } catch (err: unknown) {
+        onToast(err instanceof Error ? err.message : 'Microphone error.', 'error');
+      } finally {
+        setTranscribingVoice(false);
+      }
+      return;
+    }
+
+    if (!isVoiceRecordingSupported()) {
+      onToast(
+        language === 'ar'
+          ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.'
+          : 'Microphone recording is not supported in this browser.',
+        'error'
+      );
+      return;
+    }
 
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/gemini/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          model: activeSession.model,
-          systemInstruction: activeSession.systemInstruction,
-          history: priorHistory,
-          message: trimmed,
-        }),
+      setVoiceWarning(null);
+      recorderRef.current = await startVoiceRecorder();
+      setRecordingVoice(true);
+    } catch (err: unknown) {
+      onToast(
+        err instanceof Error
+          ? err.message
+          : language === 'ar'
+          ? 'تم رفض إذن الميكروفون.'
+          : 'Microphone permission denied.',
+        'error'
+      );
+    }
+  };
+
+  const handleToggleTts = async (msgId: string, text: string) => {
+    if (playingMessageId === msgId) {
+      ttsRef.current?.stop();
+      ttsRef.current = null;
+      setPlayingMessageId(null);
+      return;
+    }
+    ttsRef.current?.stop();
+    setPlayingMessageId(msgId);
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const handle = await playTextToSpeech({
+        text,
+        language,
+        headers,
+        onEnded: () => {
+          setPlayingMessageId((curr) => (curr === msgId ? null : curr));
+        },
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        text?: string;
-        model?: GeminiChatModelId;
-        error?: string;
-      };
-
-      if (!res.ok || !data.ok || !data.text) {
-        const msg = formatGeminiClientError(res.status, data.error || '', language);
-        setErrorMsg(msg);
-        onToast(msg, 'error');
-        return;
-      }
-
-      const aiMsg: GeminiChatMessage = {
-        id: `msg_${Date.now()}_m`,
-        role: 'model',
-        text: data.text,
-        model: data.model || activeSession.model,
-        createdAt: new Date().toISOString(),
-      };
-
-      const withAi: GeminiChatSession = {
-        ...withUser,
-        messages: [...withUser.messages, aiMsg],
-        updatedAt: new Date().toISOString(),
-      };
-      const finalList = listWithUser.map((s) => (s.id === withAi.id ? withAi : s));
-      setSessions(finalList);
-      await persistSession(withAi, finalList);
-    } catch {
-      const msg =
-        language === 'ar'
-          ? 'تعذر الاتصال بالخادم. يرجى المحاولة مرة أخرى.'
-          : 'Network error while contacting Gemini.';
-      setErrorMsg(msg);
-      onToast(msg, 'error');
-    } finally {
-      setSending(false);
+      ttsRef.current = handle;
+    } catch (err: unknown) {
+      setPlayingMessageId(null);
+      onToast(err instanceof Error ? err.message : 'Voice playback unavailable.', 'error');
     }
   };
 
@@ -434,7 +598,7 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
 
           {/* Scrollable Message Thread */}
           <div className="flex-1 overflow-y-auto space-y-3 max-h-[380px] pe-1">
-            {(!activeSession || activeSession.messages.length === 0) ? (
+            {(!activeSession || (activeSession.messages.length === 0 && !streamingText)) ? (
               <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 flex items-center justify-center text-[#FF7A36]">
                   <Sparkles className="w-6 h-6" />
@@ -469,37 +633,94 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
                 </div>
               </div>
             ) : (
-              activeSession.messages.map((msg: any) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
+              <>
+                {activeSession.messages.map((msg) => (
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed ${
-                      msg.role === 'user'
-                        ? 'bg-[#FF7A36] text-white'
-                        : 'bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
-                    }`}
+                    key={msg.id}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
-                    <div>{msg.text}</div>
-                    {msg.role === 'model' && msg.model && (
-                      <div className="mt-1.5 text-[10px] opacity-70 font-mono-num">{msg.model}</div>
-                    )}
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'bg-[#FF7A36] text-white'
+                          : 'bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                      }`}
+                    >
+                      <div>{msg.text}</div>
+                      {msg.role === 'model' && (
+                        <div className="mt-2 pt-1.5 border-t border-[#E5E7EB]/60 dark:border-[#263247]/60 flex items-center justify-between gap-3 text-[10px] opacity-80">
+                          <span className="font-mono-num">{msg.model || activeSession.model}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTts(msg.id, msg.text)}
+                            className="inline-flex items-center gap-1 hover:text-[#FF7A36] cursor-pointer"
+                          >
+                            {playingMessageId === msg.id ? (
+                              <>
+                                <Square className="w-3 h-3" />
+                                <span>{language === 'ar' ? 'إيقاف الصوت' : 'Stop'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3 h-3" />
+                                <span>{language === 'ar' ? 'استماع' : 'Listen'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))
+                ))}
+                {sending && (
+                  <div className="flex justify-start">
+                    <div className="max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#FF7A36]/40 text-[#172033] dark:text-[#F8FAFC]">
+                      <div>
+                        {streamingText ||
+                          (language === 'ar' ? 'جاري التفكير والكتابة...' : 'Streaming reply...')}
+                      </div>
+                      <div className="mt-2 flex items-center gap-2 text-[11px] text-[#FF7A36]">
+                        <button
+                          type="button"
+                          onClick={handleCancelStreaming}
+                          className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
+                        >
+                          <Square className="w-3 h-3" />
+                          <span>{language === 'ar' ? 'إيقاف البث' : 'Cancel'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
             <div ref={scrollEndRef} />
           </div>
 
+          {voiceWarning && (
+            <div className="p-2.5 rounded-xl bg-[#FEF3C7] dark:bg-[#F5A623]/15 border border-[#F5A623]/40 text-xs text-[#92400E] dark:text-[#FCD34D]">
+              {voiceWarning}
+            </div>
+          )}
+
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 border border-[#E5484D]/30 text-xs text-[#E5484D]">
-              {errorMsg}
+            <div className="p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#E5484D]/15 border border-[#E5484D]/30 text-xs text-[#E5484D] flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              {activeSession && activeSession.messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleRegenerateLast()}
+                  className="inline-flex items-center gap-1 font-semibold underline cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'إعادة المحاولة' : 'Retry'}</span>
+                </button>
+              )}
             </div>
           )}
 
           {/* Message Input */}
-          <form onSubmit={handleSend} className="flex items-center gap-2.5 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
+          <form onSubmit={handleSend} className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
             <input
               type="text"
               value={input}
@@ -510,18 +731,50 @@ export const GeminiChatbotPage: React.FC<GeminiChatbotPageProps> = ({
                   : 'Type your message to Gemini...'
               }
               aria-label={language === 'ar' ? 'رسالة إلى Gemini' : 'Message to Gemini'}
-              className="flex-1 h-11 px-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+              className="flex-1 min-w-[200px] h-11 px-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
             />
             <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              loading={sending}
-              disabled={!input.trim()}
-              icon={<Send className="w-4 h-4" />}
+              type="button"
+              variant={recordingVoice ? 'danger' : 'outline'}
+              size="md"
+              loading={transcribingVoice}
+              onClick={() => void handleToggleVoiceInput()}
+              icon={recordingVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              aria-label={language === 'ar' ? 'إدخال صوتي' : 'Voice Input'}
             >
-              {language === 'ar' ? 'إرسال' : 'Send'}
+              {recordingVoice ? (language === 'ar' ? 'إيقاف' : 'Stop') : ''}
             </Button>
+            {activeSession && activeSession.messages.length > 0 && !sending && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => void handleRegenerateLast()}
+                icon={<RotateCcw className="w-4 h-4" />}
+                aria-label={language === 'ar' ? 'إعادة توليد الرد' : 'Regenerate'}
+              />
+            )}
+            {sending ? (
+              <Button
+                type="button"
+                variant="danger"
+                size="lg"
+                onClick={handleCancelStreaming}
+                icon={<Square className="w-4 h-4" />}
+              >
+                {language === 'ar' ? 'إيقاف' : 'Cancel'}
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                disabled={!input.trim()}
+                icon={<Send className="w-4 h-4" />}
+              >
+                {language === 'ar' ? 'إرسال' : 'Send'}
+              </Button>
+            )}
           </form>
         </Card>
       </div>

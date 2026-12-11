@@ -11,7 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AiProviderId, AiProviderState, Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';

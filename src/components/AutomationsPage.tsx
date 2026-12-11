@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { HelpCircle, Plus, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import type { AutomationRule, ChannelType, Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { Button, Card, InputField, Modal, SelectField, ToggleSwitch } from './ui/Primitives';
 

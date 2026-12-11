@@ -9,14 +9,18 @@ export interface OrderValidationResult {
 
 export const CONFIRMED_REVENUE_STATUSES: ReadonlySet<OrderStatus> = new Set([
   'approved',
+  'confirmed',
   'preparing',
+  'ready',
   'submitted_to_delivery',
+  'shipped',
   'delivered',
 ]);
 
 export const ESTIMATED_REVENUE_STATUSES: ReadonlySet<OrderStatus> = new Set([
   'new',
   'collecting_info',
+  'awaiting_confirmation',
   'ready_for_approval',
 ]);
 
@@ -165,12 +169,16 @@ export function canTransitionOrderStatus(
     };
   }
   const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
-    new: ['collecting_info', 'ready_for_approval', 'rejected', 'cancelled'],
-    collecting_info: ['ready_for_approval', 'rejected', 'cancelled'],
-    ready_for_approval: ['approved', 'rejected', 'cancelled'],
-    approved: ['preparing', 'submitted_to_delivery', 'cancelled'],
-    preparing: ['submitted_to_delivery', 'cancelled'],
-    submitted_to_delivery: ['delivered', 'cancelled'],
+    new: ['collecting_info', 'awaiting_confirmation', 'ready_for_approval', 'rejected', 'cancelled'],
+    collecting_info: ['awaiting_confirmation', 'ready_for_approval', 'rejected', 'cancelled'],
+    awaiting_confirmation: ['ready_for_approval', 'approved', 'confirmed', 'rejected', 'cancelled'],
+    ready_for_approval: ['approved', 'confirmed', 'rejected', 'cancelled'],
+    approved: ['confirmed', 'preparing', 'ready', 'submitted_to_delivery', 'shipped', 'cancelled'],
+    confirmed: ['preparing', 'ready', 'submitted_to_delivery', 'shipped', 'cancelled'],
+    preparing: ['ready', 'submitted_to_delivery', 'shipped', 'cancelled'],
+    ready: ['submitted_to_delivery', 'shipped', 'delivered', 'cancelled'],
+    submitted_to_delivery: ['shipped', 'delivered', 'cancelled'],
+    shipped: ['delivered', 'cancelled'],
     delivered: [],
     rejected: [],
     cancelled: [],

@@ -23,6 +23,7 @@ import type { ActivationRequestRecord, StoreRecord, UserProfile } from '../servi
 import { submitStoreActivation } from '../services/supabaseClient';
 import { OrderPilotLogo } from './Logo';
 import { Button, Card, InputField } from './ui/Primitives';
+import { SupportPage } from './SupportPage';
 
 interface ActivationStatusScreenProps {
   user: UserProfile;
@@ -188,6 +189,11 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
                 </span>
               </div>
               <p className="text-xs opacity-90 mt-1 max-w-xl leading-relaxed">{badge.desc}</p>
+              <p className="text-[11px] font-semibold mt-1.5 opacity-95">
+                {language === 'ar'
+                  ? 'ملاحظة المراجعة: تتم مراجعة طلبات التفعيل وإثباتات الدفع يدوياً خلال 24 إلى 48 ساعة.'
+                  : 'Review Window: Activation requests and manual payment proofs are reviewed within 24–48 hours.'}
+              </p>
               {activationRequest?.adminNotes && (
                 <div className="mt-3 p-3 rounded-lg bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 text-xs">
                   <span className="font-bold">{language === 'ar' ? 'ملاحظة الإدارة:' : 'Admin Note:'} </span>
@@ -343,6 +349,17 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
             </form>
           </Card>
         )}
+
+        {/* Pre-Activation Support Communication */}
+        <Card padding="lg">
+          <SupportPage
+            language={language}
+            businessId={store?.id}
+            businessName={store?.name}
+            userName={user.fullName || user.email}
+            embedded
+          />
+        </Card>
       </main>
     </div>
   );

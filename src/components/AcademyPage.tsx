@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Award, BookOpen, CheckCircle2, Compass, PlayCircle, Send } from 'lucide-react';
 import type { Language, NavSectionId } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
+import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField } from './ui/Primitives';
 
 interface AcademyPageProps {
@@ -24,6 +25,7 @@ const TOUR_SECTIONS: NavSectionId[] = [
   'analytics',
   'integrations',
   'ai_providers',
+  'support',
   'settings',
 ];
 
@@ -37,12 +39,13 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
   const t = getTranslations(language);
   const [practicePrompt, setPracticePrompt] = useState(
     language === 'ar'
-      ? 'السلام عليكم، شحال سعر الهودي القطني وهل متوفر مقاس L؟'
-      : 'Hi, how much is the classic hoodie and do you have size L?'
+      ? 'السلام عليكم، شحال السعر والتوصيل لولاية الجزائر؟'
+      : 'Bonjour, quels sont vos prix et la livraison vers Alger ?'
   );
   const [practiceReplies, setPracticeReplies] = useState<
     { sender: 'customer' | 'ai'; text: string }[]
   >([]);
+  const [practiceBusy, setPracticeBusy] = useState(false);
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [videoUrlInput, setVideoUrlInput] = useState('');
 
@@ -65,21 +68,67 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
       ? 'مبتدئ'
       : 'Starter';
 
-  const handlePracticeSend = (e: React.FormEvent) => {
+  const handlePracticeSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!practicePrompt.trim()) return;
+    if (!practicePrompt.trim() || practiceBusy) return;
     const msg = practicePrompt.trim();
-    const p = workspace.products[2] || workspace.products[0];
-    const simulatedReply =
-      language === 'ar'
-        ? `[وضع التدريب الآمن — بيانات محاكاة] المنتج "${p?.name}" متوفر بسعر ${p?.salePrice || p?.price} ${workspace.business.currency} (الكمية: ${p?.stockQuantity}). لا يتم إرسال أي رسالة حقيقية في هذا الوضع.`
-        : `[Safe Practice Sandbox — Simulated Data] "${p?.name}" is in stock (${p?.stockQuantity} left) at ${p?.salePrice || p?.price} ${workspace.business.currency}. Zero real messages sent.`;
-    setPracticeReplies((prev) => [
-      ...prev,
-      { sender: 'customer', text: msg },
-      { sender: 'ai', text: simulatedReply },
-    ]);
+    setPracticeReplies((prev) => [...prev, { sender: 'customer', text: msg }]);
     setPracticePrompt('');
+
+    if (workspace.products.length === 0) {
+      setPracticeReplies((prev) => [
+        ...prev,
+        {
+          sender: 'ai',
+          text:
+            language === 'ar'
+              ? 'أضف منتجاً واحداً على الأقل في صفحة المنتجات أولاً ليتمكن المساعد من اختبار الإجابات على كتالوج متجرك الفعلي.'
+              : 'Add at least one real product in Products first so the sandbox tests replies against your actual store catalog.',
+        },
+      ]);
+      return;
+    }
+
+    setPracticeBusy(true);
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/ai/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          customerMessage: msg,
+          language,
+          products: workspace.products,
+          knowledge: workspace.knowledge,
+          aiSettings: workspace.aiSettings,
+          providers: workspace.aiProviders,
+          deliveryAreas: workspace.business.deliveryAreas,
+          useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const replyText =
+        (data.text as string) ||
+        (data.error as string) ||
+        (language === 'ar'
+          ? 'تعذر توليد الرد الآن. تحقق من حالة خدمة الذكاء.'
+          : 'Could not generate a live training reply right now.');
+      setPracticeReplies((prev) => [...prev, { sender: 'ai', text: replyText }]);
+    } catch {
+      setPracticeReplies((prev) => [
+        ...prev,
+        {
+          sender: 'ai',
+          text:
+            language === 'ar'
+              ? 'تعذر الوصول للخادم لاختبار الرد.'
+              : 'Network error reaching AI sandbox endpoint.',
+        },
+      ]);
+    } finally {
+      setPracticeBusy(false);
+    }
   };
 
   const toggleLessonComplete = (lessonId: string) => {
@@ -130,8 +179,8 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {language === 'ar'
-              ? 'مركز التعلم المتكامل: جولات تفاعلية موجهة، وضع تدريب آمن، ومكتبة دروس الفيديو'
-              : 'Interactive guided tours, safe practice sandbox, and admin-configurable video library'}
+              ? 'مركز التعلم المتكامل: جولات تفاعلية موجهة، اختبار تدريب حي بدون إرسال رسائل، و10 دروس تدريبية'
+              : 'Interactive guided tours, safe live training chat, and 10 comprehensive platform lessons'}
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs font-semibold">
@@ -195,23 +244,23 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
         </div>
       </Card>
 
-      {/* Safe Practice Mode */}
+      {/* Live Safe Training Sandbox (No external messages sent) */}
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold">
               {language === 'ar'
-                ? 'وضع التدريب الآمن (بيئة محاكاة بالكامل)'
-                : 'Safe Practice Sandbox (Simulated Data Only)'}
+                ? 'مختبر التدريب الآمن على كتالوج متجرك'
+                : 'Safe Catalog Training Sandbox'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
               {language === 'ar'
-                ? 'جرّب الرد على عملاء افتراضيين بدون إرسال أي رسالة خارجية أو تعديل الطلبات الفعلية.'
-                : 'Practice answering customers without sending external messages or altering live orders.'}
+                ? 'اختبر ردود الموظف الذكي على منتجاتك الحقيقية بدون إرسال أي رسالة خارجية للعملاء.'
+                : 'Test AI replies against your real catalog without sending external messages or altering live orders.'}
             </p>
           </div>
-          <span className="text-xs font-semibold text-[#F5A623]">
-            {language === 'ar' ? 'بيئة تدريب محاكاة' : 'Simulated Sandbox'}
+          <span className="text-xs font-semibold text-[#16A36A]">
+            {language === 'ar' ? 'لا يُرسل رسائل خارجية' : 'No External Delivery'}
           </span>
         </div>
 
@@ -219,8 +268,8 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           {practiceReplies.length === 0 ? (
             <div className="text-xs text-[#667085] text-center py-6">
               {language === 'ar'
-                ? 'أرسل رسالة تجربة أدناه لبدء جلسة التدريب.'
-                : 'Send a sample prompt below to start practicing.'}
+                ? 'أرسل سؤالاً تجريبياً أدناه لاختبار فهم الدارجة والأسعار.'
+                : 'Send a sample customer question below to test real catalog grounding.'}
             </div>
           ) : (
             practiceReplies.map((r, i) => (
@@ -245,8 +294,8 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
             onChange={(e) => setPracticePrompt(e.target.value)}
             className="flex-1 h-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm"
           />
-          <Button type="submit" className="w-full sm:w-auto" icon={<Send className="w-4 h-4" />}>
-            {language === 'ar' ? 'تجربة' : 'Practice'}
+          <Button type="submit" loading={practiceBusy} className="w-full sm:w-auto" icon={<Send className="w-4 h-4" />}>
+            {language === 'ar' ? 'تجربة' : 'Test'}
           </Button>
         </form>
       </Card>
@@ -256,7 +305,9 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
         <div className="flex items-center gap-2">
           <BookOpen className="w-5 h-5 text-[#FF7A36]" />
           <h2 className="text-base font-bold">
-            {language === 'ar' ? 'مكتبة دروس الفيديو' : 'Video Academy Library'}
+            {language === 'ar'
+              ? `مكتبة الدروس التدريبية (${videoLessons.length})`
+              : `Video Academy Library (${videoLessons.length})`}
           </h2>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

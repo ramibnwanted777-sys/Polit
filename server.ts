@@ -5,6 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectFreeProviderRoute } from './src/shared/aiRouter';
 import { sanitizeCustomerMessage } from './src/shared/security';
+import {
+  generateLayeredSvgDraftWithGemini,
+  invokeGeminiChatTurn,
+  invokeGeminiChatTurnStream,
+} from './src/server/geminiChatbot';
+import type { ChatTurnPayload } from './src/shared/geminiChat';
 import type {
   AiProviderId,
   AiProviderState,
@@ -13,6 +19,7 @@ import type {
   ChannelType,
   Currency,
   DeliveryArea,
+  GeminiChatModelId,
   Language,
   Product,
   SubscriptionPlan,
@@ -55,13 +62,16 @@ import {
   getAllSubscriptions,
   getAllUsersSummary,
   getBusinessSubscription,
+  getPaymentInstructions,
   getPlanById,
   getRegisteredBusiness,
   grantAdminRole,
+  recordAuditLog,
   registerOrUpdateBusiness,
   registerOrUpdateUser,
   reviewPaymentRequest,
   revokeAdminRole,
+  savePaymentInstructions,
   setBusinessSuspension,
   setUserAccountStatus,
   updateSubscriptionStatus,
@@ -73,10 +83,14 @@ import {
   clearAdminProviderCredentials,
   deleteAdminPlatformProvider,
   discoverAdminProviderModels,
+  getAdminAiLatencyStats,
   getStorePlatformAiStatus,
   listAdminPlatformProviders,
+  recordAiLatencyMetric,
+  resetBusinessAiQuota,
   runPlatformActivationFlow,
   runPlatformAiChat,
+  runPlatformAiChatStream,
   testAdminProviderHealth,
   toggleAdminProviderPause,
   updateAdminProviderPriorities,
@@ -87,6 +101,7 @@ import {
   disconnectChannelCredentials,
   findConnectionByPageId,
   getSanitizedChannelStatus,
+  listSanitizedChannelStatuses,
   registerWebhookEventId,
   saveChannelCredentials,
   sendOfficialChannelMessage,
@@ -125,12 +140,29 @@ import {
   saveMetaPlatformConfig,
   testMetaPlatformConnection,
 } from './src/server/metaConfigManager';
-import { runMetaFullDiagnostics } from './src/server/metaDiagnostics';
+import {
+  listMessengerStoreSummaries,
+  runMetaFullDiagnostics,
+  runMessengerDiagnostics,
+} from './src/server/metaDiagnostics';
 import {
   getAdminActivationRequests,
   isSupabaseAdminConfigured,
   reviewStoreActivation,
 } from './src/server/supabaseAdmin';
+import {
+  appendAdminSupportReply,
+  appendUserSupportMessage,
+  createSupportConversation,
+  getAdminSupportConversation,
+  getSupportConversationForUser,
+  listAdminSupportConversations,
+  listSupportMessages,
+  listUserSupportConversations,
+  markSupportConversationReadByUser,
+  updateSupportTicketStatus,
+} from './src/server/supportService';
+import { synthesizeSpeech, transcribeVoiceAudio } from './src/server/voiceService';
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -145,7 +177,7 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   next();
 });
 
@@ -169,191 +201,36 @@ function apiRateLimit(req: Request, res: Response, next: NextFunction) {
 app.use('/api', apiRateLimit);
 app.use(
   express.json({
-    limit: '1mb',
+    limit: '10mb',
     verify: (req, _res, buf) => {
       (req as Request & { rawBody?: Buffer }).rawBody = buf;
     },
   })
 );
 
-function buildSimulatedDemoReply(params: {
-  customerMessage: string;
-  language: Language;
-  products: Product[];
-  knowledge: BusinessKnowledge;
-  deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
-}): { text: string; explanation: string; extractedOrderIntent: boolean; escalated?: boolean } {
-  const msg = params.customerMessage.toLowerCase();
-  const matchedProduct =
-    params.products.find(
-      (p) =>
-        msg.includes(p.name.toLowerCase()) ||
-        msg.includes(p.sku.toLowerCase()) ||
-        msg.includes('سترة') ||
-        msg.includes('حذاء') ||
-        msg.includes('jacket') ||
-        msg.includes('ساعة') ||
-        msg.includes('watch') ||
-        msg.includes('هودي') ||
-        msg.includes('hoodie') ||
-        msg.includes('عطر') ||
-        msg.includes('سعر') ||
-        msg.includes('شحال') ||
-        msg.includes('prix') ||
-        msg.includes('price')
-    ) || params.products[0];
+function isComingSoonChannel(channel: string): boolean {
+  return channel === 'instagram' || channel === 'whatsapp';
+}
 
-  const isComplaint =
-    msg.includes('شكوى') ||
-    msg.includes('مشكلة') ||
-    msg.includes('تأخر') ||
-    msg.includes('استرجاع') ||
-    msg.includes('المسؤول') ||
-    msg.includes('réclamation') ||
-    msg.includes('problème') ||
-    msg.includes('complaint') ||
-    msg.includes('refund') ||
-    msg.includes('manager');
-
-  const isMissingInfo =
-    msg.includes('باريس') ||
-    msg.includes('tokyo') ||
-    msg.includes('70%') ||
-    msg.includes('خصم سري') ||
-    msg.includes('remise cachée') ||
-    msg.includes('unlisted');
-
-  const isDeliveryQuestion =
-    msg.includes('توصيل') ||
-    msg.includes('شحن') ||
-    msg.includes('livraison') ||
-    msg.includes('delivery') ||
-    msg.includes('wilaya');
-
-  const isOrderIntent =
-    msg.includes('طلب') ||
-    msg.includes('نحب') ||
-    msg.includes('بغيت') ||
-    msg.includes('شري') ||
-    msg.includes('commande') ||
-    msg.includes('order') ||
-    msg.includes('buy') ||
-    /0[567]\d{8}/.test(msg);
-
-  const productPrice = matchedProduct
-    ? `${matchedProduct.salePrice && matchedProduct.salePrice > 0 ? matchedProduct.salePrice : matchedProduct.price}`
-    : '';
-
-  const areaSummary =
-    params.deliveryAreas && params.deliveryAreas.length > 0
-      ? params.deliveryAreas.map((a) => `${a.name}: ${a.fee}`).join(' | ')
-      : '';
-
-  if (isComplaint) {
-    return {
-      text:
-        params.language === 'fr'
-          ? `[Escalade Humaine] Je suis désolé pour ce désagrément. Votre réclamation est transmise immédiatement au responsable de ${params.knowledge.businessName} qui prendra le relais.`
-          : params.language === 'en'
-          ? `[Escalated to Owner] I am sorry for the inconvenience. I have paused automatic replies and escalated your complaint directly to the ${params.knowledge.businessName} manager.`
-          : `[تصعيد للمالك] نعتذر بشدة عن هذا الإزعاج. تم إيقاف الرد التلقائي وتحويل شكواك فوراً لمسؤول ${params.knowledge.businessName} للمتابعة الشخصية.`,
-      explanation:
-        params.language === 'ar'
-          ? 'تم رصد شكوى أو طلب استرجاع وتفعيل قاعدة التصعيد للموظف البشري.'
-          : 'Complaint / refund detected and human escalation rule triggered.',
-      extractedOrderIntent: false,
-      escalated: true,
-    };
-  }
-
-  if (isMissingInfo) {
-    return {
-      text:
-        params.language === 'fr'
-          ? `[Vérification Honnête] Cette information n'est pas confirmée dans notre catalogue ou base de connaissances chez ${params.knowledge.businessName}. Je vérifie avec le responsable sans rien inventer.`
-          : params.language === 'en'
-          ? `[Honesty Guardrail] That detail is not confirmed in ${params.knowledge.businessName}'s catalog or store policies. Let me confirm with the store owner so we never give inaccurate info.`
-          : `[التزام الصدق] هذه المعلومة غير مسجلة في كتالوج أو سياسات ${params.knowledge.businessName}. سأتحقق مع مالك المتجر مباشرة ولن أقدّم أي وعود غير مؤكدة.`,
-      explanation:
-        params.language === 'ar'
-          ? 'المعلومة غير موجودة في قاعدة المعرفة — امتنع الموظف الذكي عن الاختلاق.'
-          : 'Missing info check: AI refused to invent unverified facts.',
-      extractedOrderIntent: false,
-    };
-  }
-
-  if (params.language === 'fr') {
-    if (isOrderIntent && matchedProduct) {
-      return {
-        text: `[Assistant Démo] Parfait ! "${matchedProduct.name}" est disponible à ${productPrice} (Stock: ${matchedProduct.stockQuantity}). Pour créer votre brouillon de commande, merci de confirmer : nom complet, téléphone, wilaya et adresse.`,
-        explanation: 'Intention d’achat détectée et prix vérifié depuis le catalogue réel.',
-        extractedOrderIntent: true,
-      };
+async function sendExpressSse(
+  res: Response,
+  generatorFactory: () => AsyncGenerator<unknown>
+): Promise<void> {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  try {
+    for await (const evt of generatorFactory()) {
+      res.write(`data: ${JSON.stringify(evt)}\n\n`);
     }
-    if (isDeliveryQuestion) {
-      return {
-        text: `[Assistant Démo] ${params.knowledge.deliveryPolicy}${areaSummary ? ` Tarifs enregistrés : ${areaSummary}.` : ''}`,
-        explanation: 'Réponse basée uniquement sur les zones et tarifs de livraison enregistrés.',
-        extractedOrderIntent: false,
-      };
-    }
-    return {
-      text: matchedProduct
-        ? `[Assistant Démo] Bonjour ! Chez ${params.knowledge.businessName}, "${matchedProduct.name}" est à ${productPrice} (${matchedProduct.available ? `${matchedProduct.stockQuantity} en stock` : 'Rupture de stock'}).`
-        : `[Assistant Démo] Bonjour ! Bienvenue chez ${params.knowledge.businessName}. Comment puis-je vous aider aujourd'hui ?`,
-      explanation: 'Réponse basée sur la base de connaissances et le stock du magasin.',
-      extractedOrderIntent: false,
-    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Streaming failed';
+    res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+  } finally {
+    res.end();
   }
-
-  if (params.language === 'en') {
-    if (isOrderIntent && matchedProduct) {
-      return {
-        text: `[Demo Assistant] Great! "${matchedProduct.name}" is in stock (${matchedProduct.stockQuantity} units) at ${productPrice}. To create your order draft for owner review, please share your full name, phone number, city/area, and delivery address.`,
-        explanation: 'Purchase intent detected with verified inventory facts.',
-        extractedOrderIntent: true,
-      };
-    }
-    if (isDeliveryQuestion) {
-      return {
-        text: `[Demo Assistant] ${params.knowledge.deliveryPolicy}${areaSummary ? ` Recorded rates: ${areaSummary}.` : ''}`,
-        explanation: 'Response grounded strictly in configured store delivery policy and rates.',
-        extractedOrderIntent: false,
-      };
-    }
-    return {
-      text: matchedProduct
-        ? `[Demo Assistant] Hello! At ${params.knowledge.businessName}, "${matchedProduct.name}" is priced at ${productPrice} (${matchedProduct.available ? `${matchedProduct.stockQuantity} in stock` : 'Out of stock'}).`
-        : `[Demo Assistant] Welcome to ${params.knowledge.businessName}! How can I help you today?`,
-      explanation: 'Grounded in real store catalog and delivery policy.',
-      extractedOrderIntent: false,
-    };
-  }
-
-  // Arabic (default)
-  if (isOrderIntent && matchedProduct) {
-    return {
-      text: `[مساعد تجريبي] أهلاً بك في ${params.knowledge.businessName}! المنتج "${matchedProduct.name}" متوفر بسعر ${productPrice} (الكمية المتاحة: ${matchedProduct.stockQuantity}). لإعداد مسودة الطلب للمراجعة، يرجى تزويدنا بالاسم الكامل، رقم الهاتف، الولاية، والعنوان.`,
-      explanation: 'تم رصد نية شراء والتحقق من السعر والمخزون الفعلي.',
-      extractedOrderIntent: true,
-    };
-  }
-
-  if (isDeliveryQuestion) {
-    return {
-      text: `[مساعد تجريبي] ${params.knowledge.deliveryPolicy}${areaSummary ? ` الأسعار المسجلة: ${areaSummary}.` : ''}`,
-      explanation: 'إجابة مستندة إلى سياسة وأسعار التوصيل الحقيقية للمتجر.',
-      extractedOrderIntent: false,
-    };
-  }
-
-  return {
-    text: matchedProduct
-      ? `[مساعد تجريبي] مرحباً بك في ${params.knowledge.businessName}! سعر "${matchedProduct.name}" هو ${productPrice} (${matchedProduct.available ? `متوفر ${matchedProduct.stockQuantity} قطعة` : 'غير متوفر حالياً'}).`
-      : `[مساعد تجريبي] مرحباً بك في ${params.knowledge.businessName}! كيف يمكنني مساعدتك اليوم؟`,
-    explanation: 'إجابة مستندة إلى قاعدة المعرفة والمنتجات الحقيقية للمتجر.',
-    extractedOrderIntent: false,
-  };
 }
 
 // ── Health & Provider Status ────────────────────────────────────────────────
@@ -781,13 +658,30 @@ app.delete('/api/admin/plans/:id', requireSuperAdmin, async (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
+app.get('/api/admin/ai/latency', requirePlatformAdmin, async (_req, res) => {
+  return res.json({ ok: true, ...(await getAdminAiLatencyStats()) });
+});
+
+app.post('/api/admin/businesses/:id/reset-quota', requirePlatformAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const businessId = req.params.id;
+  const result = await resetBusinessAiQuota(businessId);
+  await recordAuditLog({
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+    action: 'RESET_BUSINESS_AI_QUOTA',
+    targetType: 'business',
+    targetId: businessId,
+    details: `Reset daily AI quota for business ${businessId} (${result.dayKey})`,
+  });
+  return res.json(result);
+});
+
 // ── Business Subscriptions Management ───────────────────────────────────────
-app.get('/api/subscriptions/:businessId', async (req, res) => {
-  const { businessId } = req.params;
-  if (!businessId) {
-    return res.status(400).json({ error: 'businessId required.' });
-  }
-  const sub = await getBusinessSubscription(businessId);
+app.get('/api/subscriptions/:businessId', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  const sub = await getBusinessSubscription(verified.businessId);
   const allPlans = await getAllPlans();
   const plan = (await getPlanById(sub.planId)) || allPlans[0];
   const now = Date.now();
@@ -859,12 +753,26 @@ app.post('/api/admin/subscriptions/status', requirePlatformAdmin, async (req, re
   return res.json({ ok: true, subscription: sub });
 });
 
-// ── Payment Requests Management ────────────────────────────────────────────
-app.post('/api/payment-requests', async (req, res) => {
+// ── Payment Instructions & Payment Requests Management ──────────────────────
+app.get('/api/payment-instructions', requireAuthenticatedUser, async (_req, res) => {
+  const instructions = await getPaymentInstructions();
+  return res.json({ ok: true, instructions });
+});
+
+app.post('/api/admin/payment-instructions', requireSuperAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const saved = await savePaymentInstructions(
+    (req.body || {}) as Record<string, unknown>,
+    admin?.email || 'admin',
+    admin?.uid || 'admin'
+  );
+  return res.json({ ok: true, instructions: saved });
+});
+
+app.post('/api/payment-requests', requireAuthenticatedUser, async (req, res) => {
   const {
     businessId,
     businessName,
-    ownerId,
     ownerEmail,
     planId,
     billingCycle,
@@ -875,7 +783,6 @@ app.post('/api/payment-requests', async (req, res) => {
   } = req.body as {
     businessId?: string;
     businessName?: string;
-    ownerId?: string;
     ownerEmail?: string;
     planId?: string;
     billingCycle?: 'monthly' | 'yearly';
@@ -885,15 +792,17 @@ app.post('/api/payment-requests', async (req, res) => {
     customerNotes?: string;
   };
 
-  if (!businessId || !planId || !ownerId) {
-    return res.status(400).json({ ok: false, error: 'businessId, ownerId, and planId are required.' });
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  if (!planId) {
+    return res.status(400).json({ ok: false, error: 'planId is required.' });
   }
 
   const created = await createPaymentRequest({
-    businessId,
-    businessName: businessName || `Store #${businessId.slice(0, 8)}`,
-    ownerId,
-    ownerEmail: ownerEmail || '',
+    businessId: verified.businessId,
+    businessName: businessName || `Store #${verified.businessId.slice(0, 8)}`,
+    ownerId: verified.authUser.uid,
+    ownerEmail: ownerEmail || verified.authUser.email,
     planId,
     billingCycle: billingCycle || 'monthly',
     proofData,
@@ -905,10 +814,11 @@ app.post('/api/payment-requests', async (req, res) => {
   return res.json({ ok: true, request: created });
 });
 
-app.get('/api/payment-requests/:businessId', async (req, res) => {
-  const { businessId } = req.params;
+app.get('/api/payment-requests/:businessId', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
   const all = await getAllPaymentRequests();
-  const businessRequests = all.filter((r) => r.businessId === businessId);
+  const businessRequests = all.filter((r) => r.businessId === verified.businessId);
   return res.json({ ok: true, requests: businessRequests });
 });
 
@@ -920,7 +830,7 @@ app.get('/api/admin/payment-requests', requirePlatformAdmin, async (_req, res) =
 app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { status, adminNotes, durationDays } = req.body as {
-    status?: 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
+    status?: 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
     adminNotes?: string;
     durationDays?: number;
   };
@@ -936,6 +846,157 @@ app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, async (
     adminUid: admin?.uid || 'admin',
   });
   return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Support Tickets & Direct Admin Messaging (Pre & Post Activation) ─────────
+app.get('/api/support/conversations', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const conversations = await listUserSupportConversations(authUser.uid);
+  return res.json({ ok: true, conversations });
+});
+
+app.post('/api/support/conversations', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const { businessId, businessName, subject, message, category } = req.body as {
+    businessId?: string;
+    businessName?: string;
+    subject?: string;
+    message?: string;
+    category?: 'activation' | 'billing' | 'technical' | 'general';
+  };
+  if (!subject?.trim() || !message?.trim()) {
+    return res.status(400).json({ ok: false, error: 'subject and message are required.' });
+  }
+  if (businessId) {
+    const owned = await verifyStoreOwnership({
+      businessId,
+      uid: authUser.uid,
+      email: authUser.email,
+      idToken: authUser.idToken,
+    });
+    if (!owned.ok) {
+      return res.status(403).json({ ok: false, error: owned.error });
+    }
+  }
+  const created = await createSupportConversation({
+    userId: authUser.uid,
+    userEmail: authUser.email,
+    businessId,
+    businessName,
+    subject,
+    message,
+    category,
+  });
+  return res.json({ ok: true, ...created });
+});
+
+app.get('/api/support/conversations/:id/messages', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const convId = req.params.id;
+  const conv = await getSupportConversationForUser(convId, authUser.uid);
+  if (!conv) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  const messages = await listSupportMessages(convId);
+  return res.json({ ok: true, conversation: conv, messages });
+});
+
+app.post('/api/support/conversations/:id/messages', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const { text } = req.body as { text?: string };
+  if (!text?.trim()) {
+    return res.status(400).json({ ok: false, error: 'Message text is required.' });
+  }
+  const result = await appendUserSupportMessage({
+    conversationId: req.params.id,
+    userId: authUser.uid,
+    userEmail: authUser.email,
+    text,
+  });
+  if (!result) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  return res.json({ ok: true, ...result });
+});
+
+app.post('/api/support/conversations/:id/read', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const conv = await markSupportConversationReadByUser(req.params.id, authUser.uid);
+  if (!conv) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  return res.json({ ok: true, conversation: conv });
+});
+
+app.get('/api/admin/support/conversations', requirePlatformAdmin, async (_req, res) => {
+  const conversations = await listAdminSupportConversations();
+  return res.json({ ok: true, conversations });
+});
+
+app.get('/api/admin/support/conversations/:id', requirePlatformAdmin, async (req, res) => {
+  const convId = req.params.id;
+  const conv = await getAdminSupportConversation(convId);
+  if (!conv) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  const messages = await listSupportMessages(convId);
+  return res.json({ ok: true, conversation: conv, messages });
+});
+
+app.post('/api/admin/support/conversations/:id/reply', requirePlatformAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { text, status } = req.body as {
+    text?: string;
+    status?: 'open' | 'pending_admin' | 'replied' | 'resolved';
+  };
+  if (!text?.trim()) {
+    return res.status(400).json({ ok: false, error: 'Reply text is required.' });
+  }
+  const convId = req.params.id;
+  const result = await appendAdminSupportReply({
+    conversationId: convId,
+    adminUid: admin?.uid || 'admin',
+    adminEmail: admin?.email || 'admin',
+    text,
+    status,
+  });
+  if (!result) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  await recordAuditLog({
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+    action: 'ADMIN_SUPPORT_REPLY',
+    targetType: 'system',
+    targetId: convId,
+    targetName: result.conversation.userEmail,
+    details: `Replied to support ticket ${convId} for ${result.conversation.userEmail}`,
+  });
+  return res.json({ ok: true, ...result });
+});
+
+app.post('/api/admin/support/conversations/:id/status', requirePlatformAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { status } = req.body as {
+    status?: 'open' | 'pending_admin' | 'replied' | 'resolved';
+  };
+  if (!status) {
+    return res.status(400).json({ ok: false, error: 'status is required.' });
+  }
+  const convId = req.params.id;
+  const conv = await updateSupportTicketStatus(convId, status);
+  if (!conv) {
+    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  }
+  await recordAuditLog({
+    adminEmail: admin?.email || 'admin',
+    adminUid: admin?.uid || 'admin',
+    action: 'ADMIN_SUPPORT_STATUS',
+    targetType: 'system',
+    targetId: convId,
+    details: `Updated support ticket ${convId} status to ${status}`,
+  });
+  return res.json({ ok: true, conversation: conv });
 });
 
 // ── Super Admin Roles & Team ────────────────────────────────────────────────
@@ -1093,11 +1154,12 @@ app.post('/api/admin/activation-requests/:id/review', requireSuperAdmin, async (
 });
 
 
-// ── Server-Side Free AI Router & Employee Inference ─────────────────────────
-app.post('/api/ai/reply', async (req, res) => {
+// ── Server-Side Free AI Router, Streaming & Voice Endpoints ─────────────────
+app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
   const {
     businessId,
     customerMessage,
+    conversationHistory,
     language,
     products,
     knowledge,
@@ -1105,10 +1167,10 @@ app.post('/api/ai/reply', async (req, res) => {
     providers,
     deliveryAreas,
     useCustomStoreProvider,
-    allowDemoFallback,
   } = req.body as {
     businessId?: string;
     customerMessage?: string;
+    conversationHistory?: { role: 'user' | 'model'; text: string }[];
     language?: Language;
     products?: Product[];
     knowledge?: BusinessKnowledge;
@@ -1116,15 +1178,15 @@ app.post('/api/ai/reply', async (req, res) => {
     providers?: AiProviderState[];
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
     useCustomStoreProvider?: boolean;
-    allowDemoFallback?: boolean;
   };
 
   if (!businessId || !customerMessage || !knowledge) {
     return res.status(400).json({ error: 'Missing required fields for AI generation.' });
   }
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
 
-  // Backend Subscription & Account Status Enforcement
-  const enforcement = await enforceBusinessSubscription(businessId, 'ai_reply');
+  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
   if (!enforcement.allowed) {
     return res.status(enforcement.httpStatus || 403).json({
       ok: false,
@@ -1141,9 +1203,9 @@ app.post('/api/ai/reply', async (req, res) => {
     knowledge,
     aiSettings,
     deliveryAreas,
+    customerMessage: sanitizedMsg,
   });
 
-  // Optional Advanced Mode: Only route to store owner's custom BYOK providers if explicitly enabled
   if (useCustomStoreProvider) {
     const hydratedProviders: AiProviderState[] = await Promise.all(
       (providers ?? []).map(async (p) => {
@@ -1151,7 +1213,7 @@ app.post('/api/ai/reply', async (req, res) => {
           return { ...p, hasApiKey: isGeminiConfiguredOnServer() };
         }
         if (p.providerId === 'openrouter' || p.providerId === 'groq') {
-          const stored = await getBusinessProviderKey(businessId, p.providerId);
+          const stored = await getBusinessProviderKey(verified.businessId, p.providerId);
           return { ...p, hasApiKey: Boolean(stored) };
         }
         return p;
@@ -1163,11 +1225,12 @@ app.post('/api/ai/reply', async (req, res) => {
       for (const candidate of customDecision.eligible) {
         const providerConfig = hydratedProviders.find((p) => p.providerId === candidate.providerId);
         const result = await invokeProviderChat({
-          businessId,
+          businessId: verified.businessId,
           providerId: candidate.providerId,
           model: candidate.model,
           systemInstruction,
           userPrompt: sanitizedMsg,
+          conversationHistory,
           ollamaEndpoint: providerConfig?.endpointUrl,
         });
         if (result.ok && result.text) {
@@ -1184,11 +1247,11 @@ app.post('/api/ai/reply', async (req, res) => {
     }
   }
 
-  // Default Zero-Config Experience: Platform-Managed AI Pool with automatic free-provider fallback
   const platformReply = await runPlatformAiChat({
-    businessId,
+    businessId: verified.businessId,
     systemInstruction,
     userPrompt: sanitizedMsg,
+    conversationHistory,
   });
 
   if (platformReply.ok && platformReply.text) {
@@ -1197,27 +1260,10 @@ app.post('/api/ai/reply', async (req, res) => {
       simulated: false,
       text: platformReply.text,
       providerId: 'platform_ai',
-      model: 'platform-managed',
+      model: platformReply.model || 'platform-managed',
+      latencyMs: platformReply.latencyMs,
       serviceStatus: platformReply.serviceStatus,
       explanation: 'Live AI Employee response grounded strictly in your store catalog and policies.',
-    });
-  }
-
-  if (allowDemoFallback) {
-    const sim = buildSimulatedDemoReply({
-      customerMessage: sanitizedMsg,
-      language: language || aiSettings?.defaultLanguage || 'ar',
-      products: products ?? [],
-      knowledge,
-      deliveryAreas,
-    });
-    return res.json({
-      ok: true,
-      simulated: true,
-      providerId: 'demo_simulator',
-      model: 'scripted-demo-assistant',
-      serviceStatus: platformReply.serviceStatus,
-      ...sim,
     });
   }
 
@@ -1237,6 +1283,183 @@ app.post('/api/ai/reply', async (req, res) => {
       platformReply.error ||
       'Platform AI service is temporarily paused. Incoming messages are preserved and manual replies remain available.',
   });
+});
+
+app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
+  const { businessId, customerMessage, conversationHistory, language, products, knowledge, aiSettings, deliveryAreas } =
+    req.body as {
+      businessId?: string;
+      customerMessage?: string;
+      conversationHistory?: { role: 'user' | 'model'; text: string }[];
+      language?: Language;
+      products?: Product[];
+      knowledge?: BusinessKnowledge;
+      aiSettings?: AiSettings;
+      deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+    };
+
+  if (!businessId || !customerMessage || !knowledge) {
+    return res.status(400).json({ ok: false, error: 'Missing required fields for AI streaming.' });
+  }
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+
+  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+  if (!enforcement.allowed) {
+    return res.status(enforcement.httpStatus || 403).json({
+      ok: false,
+      autoRepliesPaused: true,
+      reasonCode: enforcement.reasonCode,
+      error: enforcement.errorMessage,
+    });
+  }
+
+  const sanitizedMsg = sanitizeCustomerMessage(customerMessage);
+  const systemInstruction = buildGroundedSystemInstruction({
+    language: language || aiSettings?.defaultLanguage || 'ar',
+    products: products ?? [],
+    knowledge,
+    aiSettings,
+    deliveryAreas,
+    customerMessage: sanitizedMsg,
+  });
+
+  await sendExpressSse(res, () =>
+    runPlatformAiChatStream({
+      businessId: verified.businessId,
+      systemInstruction,
+      userPrompt: sanitizedMsg,
+      conversationHistory,
+    })
+  );
+});
+
+app.post('/api/gemini/chat', requireAuthenticatedUser, async (req, res) => {
+  const { model, systemInstruction, history, message } = req.body as {
+    model?: GeminiChatModelId;
+    systemInstruction?: string;
+    history?: ChatTurnPayload[];
+    message?: string;
+  };
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ ok: false, error: 'message is required.' });
+  }
+  const startedAt = Date.now();
+  const outcome = await invokeGeminiChatTurn({
+    model: model || 'gemini-4-hydrogen',
+    systemInstruction,
+    history,
+    message,
+  });
+  await recordAiLatencyMetric({
+    providerId: 'gemini',
+    model: outcome.model,
+    endpoint: 'chatbot',
+    latencyMs: Date.now() - startedAt,
+    success: outcome.ok,
+  });
+  return res.status(outcome.status).json(outcome);
+});
+
+app.post('/api/gemini/chat/stream', requireAuthenticatedUser, async (req, res) => {
+  const { model, systemInstruction, history, message } = req.body as {
+    model?: GeminiChatModelId;
+    systemInstruction?: string;
+    history?: ChatTurnPayload[];
+    message?: string;
+  };
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ ok: false, error: 'message is required.' });
+  }
+  await sendExpressSse(res, () =>
+    invokeGeminiChatTurnStream({
+      model: model || 'gemini-4-hydrogen',
+      systemInstruction,
+      history,
+      message,
+    })
+  );
+});
+
+app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const { businessId, audioBase64, mimeType, languageHint } = req.body as {
+    businessId?: string;
+    audioBase64?: string;
+    mimeType?: string;
+    languageHint?: Language;
+  };
+
+  let rateKey = `user_${authUser.uid}`;
+  if (businessId) {
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+    rateKey = verified.businessId;
+  }
+  if (!audioBase64 || !mimeType) {
+    return res.status(400).json({ ok: false, error: 'audioBase64 and mimeType are required.' });
+  }
+  const startedAt = Date.now();
+  const result = await transcribeVoiceAudio({
+    businessId: rateKey,
+    audioBase64,
+    mimeType,
+    languageHint,
+  });
+  await recordAiLatencyMetric({
+    providerId: 'gemini',
+    model: 'gemini-3.5-transcribe',
+    endpoint: 'voice_stt',
+    latencyMs: Date.now() - startedAt,
+    success: result.ok,
+    businessId,
+  });
+  if (!result.ok) {
+    return res.status(result.status || 400).json({
+      ok: false,
+      error: result.error || 'Voice transcription failed.',
+    });
+  }
+  return res.json({ ok: true, result: result.result });
+});
+
+app.post('/api/voice/tts', requireAuthenticatedUser, async (req, res) => {
+  const { text, voiceName, businessId } = req.body as {
+    text?: string;
+    voiceName?: string;
+    businessId?: string;
+  };
+  if (!text || !text.trim()) {
+    return res.status(400).json({ ok: false, error: 'text is required.' });
+  }
+  const startedAt = Date.now();
+  const tts = await synthesizeSpeech({ text, voiceName });
+  await recordAiLatencyMetric({
+    providerId: 'gemini',
+    model: 'gemini-3.8-flash-lite-tts',
+    endpoint: 'voice_tts',
+    latencyMs: Date.now() - startedAt,
+    success: tts.ok,
+    businessId,
+  });
+  if (!tts.ok || !tts.wavBytes) {
+    return res.status(tts.status || 503).json({
+      ok: false,
+      error: tts.error || 'Speech synthesis failed.',
+    });
+  }
+  res.status(200).setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(Buffer.from(tts.wavBytes));
+});
+
+app.post('/api/studio/svg-draft', requireAuthenticatedUser, async (req, res) => {
+  const { prompt, aspectRatio } = req.body as { prompt?: string; aspectRatio?: string };
+  if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+    return res.status(400).json({ ok: false, error: 'prompt is required.' });
+  }
+  const outcome = await generateLayeredSvgDraftWithGemini({ prompt, aspectRatio });
+  return res.status(outcome.status).json(outcome);
 });
 
 // ── Meta OAuth (Facebook Messenger Page Connection) ─────────────────────────
@@ -1531,6 +1754,34 @@ app.post(
       });
     }
 
+    const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
+    if (!subCheck.allowed) {
+      return res.status(subCheck.httpStatus || 403).json({
+        ok: false,
+        error: subCheck.errorMessage,
+      });
+    }
+    const [subRecord, currentChannels] = await Promise.all([
+      getBusinessSubscription(verified.businessId),
+      listSanitizedChannelStatuses(verified.businessId),
+    ]);
+    const activePlan = (await getPlanById(subRecord.planId)) || (await getAllPlans())[0];
+    const alreadyConnectedMessenger = currentChannels.some(
+      (ch) => ch.channel === 'messenger' && ch.connected
+    );
+    const connectedCount = currentChannels.filter((ch) => ch.connected).length;
+    if (
+      activePlan &&
+      activePlan.channelLimit > 0 &&
+      !alreadyConnectedMessenger &&
+      connectedCount >= activePlan.channelLimit
+    ) {
+      return res.status(402).json({
+        ok: false,
+        error: `Your "${activePlan.name}" plan allows ${activePlan.channelLimit} connected channel(s). Upgrade your plan to connect more channels.`,
+      });
+    }
+
     // Prevent another store owner from hijacking an already-connected Page ID
     const conflict = await findConnectionByPageId('messenger', selected.id);
     if (
@@ -1587,6 +1838,15 @@ app.post(
     });
   }
 );
+
+app.get('/api/integrations/channels/:businessId', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  return res.json({
+    ok: true,
+    channels: await listSanitizedChannelStatuses(verified.businessId),
+  });
+});
 
 app.get(
   '/api/integrations/messenger/status',
@@ -1692,12 +1952,40 @@ app.post(
   }
 );
 
+app.post('/api/integrations/messenger/diagnostics', requireAuthenticatedUser, async (req, res) => {
+  const { businessId } = req.body as { businessId?: string };
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  const report = await runMessengerDiagnostics({ businessId: verified.businessId });
+  return res.json({
+    ok: true,
+    report,
+    integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
+  });
+});
+
+app.post('/api/admin/meta/messenger-diagnostics', requireSuperAdmin, async (req, res) => {
+  const { businessId } = req.body as { businessId?: string };
+  const stores = await listMessengerStoreSummaries();
+  const targetBusinessId =
+    (typeof businessId === 'string' && businessId.trim()) || stores[0]?.businessId || undefined;
+  const report = await runMessengerDiagnostics({ businessId: targetBusinessId });
+  return res.json({ ok: true, stores, report });
+});
+
 // ── Official Channel Integrations & Webhooks ────────────────────────────────
 app.post(
   '/api/integrations/:channel/connect',
   requireAuthenticatedUser,
   async (req, res) => {
     const channel = req.params.channel as ChannelType;
+    if (isComingSoonChannel(channel)) {
+      return res.status(501).json({
+        ok: false,
+        comingSoon: true,
+        error: `${channel} integration is coming soon. Only Facebook Messenger is active.`,
+      });
+    }
     const { businessId, accessToken, pageOrPhoneId, appSecret } = req.body as {
       businessId?: string;
       accessToken?: string;
@@ -1706,6 +1994,14 @@ app.post(
     };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
+
+    const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
+    if (!subCheck.allowed) {
+      return res.status(subCheck.httpStatus || 403).json({
+        ok: false,
+        error: subCheck.errorMessage,
+      });
+    }
 
     if (!accessToken || !pageOrPhoneId) {
       return res.status(400).json({ error: 'accessToken and pageOrPhoneId are required.' });
@@ -1733,6 +2029,13 @@ app.post(
   requireAuthenticatedUser,
   async (req, res) => {
     const channel = req.params.channel as ChannelType;
+    if (isComingSoonChannel(channel)) {
+      return res.status(501).json({
+        ok: false,
+        comingSoon: true,
+        error: `${channel} integration is coming soon. Only Facebook Messenger is active.`,
+      });
+    }
     const { businessId } = req.body as { businessId?: string };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
@@ -1750,6 +2053,13 @@ app.post(
   requireAuthenticatedUser,
   async (req, res) => {
     const channel = req.params.channel as ChannelType;
+    if (isComingSoonChannel(channel)) {
+      return res.status(501).json({
+        ok: false,
+        comingSoon: true,
+        error: `${channel} integration is coming soon.`,
+      });
+    }
     const { businessId } = req.body as { businessId?: string };
     const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
     if (!verified) return;
@@ -1768,6 +2078,13 @@ app.post(
   requireAuthenticatedUser,
   async (req, res) => {
     const channel = req.params.channel as ChannelType;
+    if (isComingSoonChannel(channel)) {
+      return res.status(501).json({
+        ok: false,
+        comingSoon: true,
+        error: `${channel} messaging is coming soon. Only Facebook Messenger is active.`,
+      });
+    }
     const { businessId, recipientId, text, conversationId, senderType, providerUsed, explanation } =
       req.body as {
         businessId?: string;
@@ -1813,6 +2130,14 @@ app.post(
 
 // Meta Webhook Verification Handshake
 app.get('/api/webhooks/:channel', async (req, res) => {
+  const channel = req.params.channel;
+  if (isComingSoonChannel(channel)) {
+    return res.status(501).json({
+      ok: false,
+      comingSoon: true,
+      error: `${channel} webhook is coming soon.`,
+    });
+  }
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
@@ -1825,6 +2150,14 @@ app.get('/api/webhooks/:channel', async (req, res) => {
 
 // Meta Webhook Receiver with Signature Validation, Idempotency & AI Reply Dispatch
 app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, res: Response) => {
+  const channel = req.params.channel;
+  if (isComingSoonChannel(channel)) {
+    return res.status(501).json({
+      ok: false,
+      comingSoon: true,
+      error: `${channel} webhook is coming soon.`,
+    });
+  }
   const signature = req.header('x-hub-signature-256');
   const appSecret = (await getEffectiveMetaCredentials()).appSecret;
   if (!appSecret) {
@@ -1834,7 +2167,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
 
-  if (req.params.channel === 'messenger') {
+  if (channel === 'messenger') {
     const summary = await processMetaMessengerWebhookPayload(req.body);
     return res.status(200).json({
       ok: true,
@@ -1844,7 +2177,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
   }
 
   const eventId = req.body?.entry?.[0]?.id
-    ? `${req.params.channel}:${req.body.entry[0].id}:${req.body.entry[0].time ?? ''}`
+    ? `${channel}:${req.body.entry[0].id}:${req.body.entry[0].time ?? ''}`
     : '';
   if (eventId && !(await registerWebhookEventId(eventId))) {
     return res.status(200).json({ ok: true, deduplicated: true });

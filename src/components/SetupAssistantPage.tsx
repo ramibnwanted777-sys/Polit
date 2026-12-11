@@ -9,7 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { ChannelIntegration, ChannelType, Language, NavSectionId, PlatformAiStatusSummary } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { getFirebaseAuthHeaders } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
@@ -435,6 +435,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {workspace.integrations.map((intg) => {
             const guide = channelGuides[intg.channel];
+            const isMessenger = intg.channel === 'messenger';
             return (
               <div
                 key={intg.channel}
@@ -445,19 +446,23 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                     <div className="text-sm font-bold">{t.channels[intg.channel]}</div>
                     <StatusLabel
                       label={
-                        intg.status === 'connected'
+                        !isMessenger
+                          ? language === 'ar'
+                            ? 'قريباً (COMING SOON)'
+                            : language === 'fr'
+                            ? 'BIENTÔT'
+                            : 'COMING SOON'
+                          : intg.status === 'connected'
                           ? t.statuses.connected
-                          : intg.status === 'demo'
-                          ? t.common.demoTag
                           : intg.status === 'error'
                           ? t.statuses.error
                           : t.statuses.not_configured
                       }
                       tone={
-                        intg.status === 'connected'
-                          ? 'success'
-                          : intg.status === 'demo'
+                        !isMessenger
                           ? 'warning'
+                          : intg.status === 'connected'
+                          ? 'success'
                           : intg.status === 'error'
                           ? 'danger'
                           : 'neutral'
@@ -478,26 +483,39 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<Link2 className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setSelectedChannel(intg.channel);
-                      setPageOrPhoneId(intg.pageOrPhoneId || '');
-                      setAccessToken('');
-                    }}
-                  >
-                    {labels.connectBtn}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    loading={channelBusy === intg.channel}
-                    onClick={() => handleTestChannel(intg)}
-                  >
-                    {labels.testBtn}
-                  </Button>
+                  {isMessenger ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<Link2 className="w-3.5 h-3.5" />}
+                        onClick={() => onNavigate('integrations')}
+                      >
+                        {labels.connectBtn}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={channelBusy === intg.channel}
+                        onClick={() => handleTestChannel(intg)}
+                      >
+                        {labels.testBtn}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled
+                      className="w-full opacity-70 cursor-not-allowed"
+                    >
+                      {language === 'ar'
+                        ? 'قريباً (COMING SOON)'
+                        : language === 'fr'
+                        ? 'Bientôt disponible'
+                        : 'Coming Soon'}
+                    </Button>
+                  )}
                 </div>
               </div>
             );

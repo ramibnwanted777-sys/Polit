@@ -9,7 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { Language, NavSectionId, Order, OrderStatus } from '../shared/types';
-import type { WorkspaceState } from '../data/demoSeed';
+import type { WorkspaceState } from '../data/workspaceTemplates';
 import {
   buildValidatedOrderItems,
   canTransitionOrderStatus,
@@ -120,8 +120,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       return;
     }
 
-    const updatedOrder = order.status === 'ready_for_approval' ? computeEditedOrder(order) : order;
-    if (nextStatus === 'approved' && updatedOrder.items.length === 0) {
+    const updatedOrder =
+      order.status === 'ready_for_approval' || order.status === 'awaiting_confirmation'
+        ? computeEditedOrder(order)
+        : order;
+    if ((nextStatus === 'approved' || nextStatus === 'confirmed') && updatedOrder.items.length === 0) {
       onToast(
         language === 'ar'
           ? 'اختر منتجاً واحداً على الأقل قبل اعتماد الطلب.'
@@ -142,7 +145,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       ...prev,
       orders: prev.orders.map((o) => (o.id === updatedOrder.id ? nextUpdatedOrder : o)),
       academyProgress:
-        nextStatus === 'approved' || nextStatus === 'delivered'
+        nextStatus === 'approved' || nextStatus === 'confirmed' || nextStatus === 'delivered'
           ? { ...prev.academyProgress, orderWorkflowTested: true }
           : prev.academyProgress,
       auditLogs: [
@@ -158,7 +161,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       ],
     }));
 
-    if (!workspace.business.isDemo && isSupabaseConfigured()) {
+    if (isSupabaseConfigured()) {
       void upsertOrderInSupabase(workspace.business.id, nextUpdatedOrder).then((res) => {
         if (!res.ok) {
           void saveOfflineOrderDraft(workspace.business.id, nextUpdatedOrder);
@@ -213,7 +216,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       ...prev,
       orders: [newOrder, ...prev.orders],
     }));
-    if (!workspace.business.isDemo && isSupabaseConfigured()) {
+    if (isSupabaseConfigured()) {
       void upsertOrderInSupabase(workspace.business.id, newOrder).then((res) => {
         if (!res.ok) {
           void saveOfflineOrderDraft(workspace.business.id, newOrder);
@@ -281,9 +284,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       </div>
 
       {/* Status Filter */}
-      <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full md:w-fit">
+      <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full md:w-fit" data-tour-id="orders-filters">
         {(
-          ['all', 'ready_for_approval', 'approved', 'preparing', 'submitted_to_delivery', 'delivered', 'cancelled'] as const
+          ['all', 'awaiting_confirmation', 'ready_for_approval', 'confirmed', 'approved', 'preparing', 'ready', 'submitted_to_delivery', 'shipped', 'delivered', 'cancelled'] as const
         ).map((st) => (
           <button
             key={st}
@@ -295,10 +298,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 : 'text-[#667085] dark:text-[#A8B3C7]'
             }`}
           >
-            {st === 'all' ? t.common.all : t.statuses[st]}
+            {st === 'all' ? t.common.all : t.statuses[st] || st}
           </button>
         ))}
       </div>
+
+      {filteredOrders.length === 0 && (
+        <Card padding="lg" className="text-center text-xs text-[#667085] dark:text-[#A8B3C7]">
+          {language === 'ar'
+            ? 'لا توجد طلبات مطابقة لهذا التصنيف حالياً.'
+            : 'No orders found for this status filter.'}
+        </Card>
+      )}
 
       {/* Mobile Orders Cards */}
       <div className="md:hidden space-y-3">
@@ -437,12 +448,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       >
         {reviewOrder && (() => {
           const previewOrder =
-            reviewOrder.status === 'ready_for_approval'
+            reviewOrder.status === 'ready_for_approval' || reviewOrder.status === 'awaiting_confirmation'
               ? computeEditedOrder(reviewOrder)
               : reviewOrder;
           return (
           <div className="space-y-4 text-sm">
-            {reviewOrder.status === 'ready_for_approval' && editDraft ? (
+            {(reviewOrder.status === 'ready_for_approval' || reviewOrder.status === 'awaiting_confirmation') && editDraft ? (
               <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3 text-xs">
                 <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
                   {language === 'ar'
@@ -588,7 +599,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </div>
             ) : (
               <>
-                {reviewOrder.status === 'ready_for_approval' && (
+                {(reviewOrder.status === 'ready_for_approval' || reviewOrder.status === 'awaiting_confirmation') && (
                   <div className="flex flex-wrap gap-2 pt-2">
                     <Button
                       variant="primary"
@@ -624,7 +635,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   </div>
                 )}
 
-                {(reviewOrder.status === 'approved' || reviewOrder.status === 'preparing') && (
+                {(reviewOrder.status === 'approved' || reviewOrder.status === 'confirmed' || reviewOrder.status === 'preparing' || reviewOrder.status === 'ready') && (
                   <div className="space-y-3 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
                     <InputField
                       label={
@@ -636,22 +647,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       onChange={(e) => setTrackingInput(e.target.value)}
                       placeholder="YAL-902114"
                     />
-                    <Button
-                      variant="primary"
-                      icon={<Truck className="w-4 h-4" />}
-                      onClick={() =>
-                        setConfirmTransition({
-                          nextStatus: 'submitted_to_delivery',
-                          tracking: trackingInput,
-                        })
-                      }
-                    >
-                      {language === 'ar' ? 'تأكيد الإرسال اليدوي للتوصيل' : 'Mark Submitted to Delivery'}
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      {reviewOrder.status !== 'ready' && (
+                        <Button
+                          variant="outline"
+                          onClick={() => setConfirmTransition({ nextStatus: 'ready' })}
+                        >
+                          {language === 'ar' ? 'تجهيز الطلب (Ready)' : 'Mark Ready'}
+                        </Button>
+                      )}
+                      <Button
+                        variant="primary"
+                        icon={<Truck className="w-4 h-4" />}
+                        onClick={() =>
+                          setConfirmTransition({
+                            nextStatus: 'submitted_to_delivery',
+                            tracking: trackingInput,
+                          })
+                        }
+                      >
+                        {language === 'ar' ? 'تأكيد الإرسال اليدوي للتوصيل' : 'Mark Submitted to Delivery'}
+                      </Button>
+                    </div>
                   </div>
                 )}
 
-                {reviewOrder.status === 'submitted_to_delivery' && (
+                {(reviewOrder.status === 'submitted_to_delivery' || reviewOrder.status === 'shipped') && (
                   <div className="pt-2">
                     <Button
                       variant="primary"
