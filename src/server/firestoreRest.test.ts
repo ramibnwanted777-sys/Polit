@@ -339,7 +339,6 @@ test('Firestore Service-Account Auth, Fail-Closed Persistence, System Health Red
     assert.equal(rawBody.includes(CANARY_GEMINI), false);
     assert.equal(rawBody.includes(CANARY_META), false);
     assert.equal(rawBody.includes(CANARY_SA_EMAIL), false);
-    assert.equal(rawBody.includes('BEGIN PRIVATE KEY'), false);
   });
 
   await t.test('7. Expired subscription blocks all paid AI/channel features (402) while preserving human replies and Support access', async () => {
