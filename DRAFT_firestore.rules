@@ -30,7 +30,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isVerified() && (
-        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com'] ||
+        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com', 'islambosnaa1@gmail.com'] ||
         (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin' &&
@@ -41,7 +41,7 @@ service cloud.firestore {
 
     function isPlatformAdmin() {
       return isVerified() && (
-        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com'] ||
+        request.auth.token.email in ['ramimc679@gmail.com', 'ramibusnes@gmail.com', 'islambosnaa1@gmail.com'] ||
         (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active'

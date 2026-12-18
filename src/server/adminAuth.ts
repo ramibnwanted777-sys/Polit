@@ -700,3 +700,85 @@ export async function verifyAdminBearerToken(
     },
   };
 }
+
+export async function probeFirestoreServiceConnectivity(opts?: {
+  fetcher?: { fetch: (url: string, init?: RequestInit) => Promise<Response> };
+  projectId?: string;
+  databaseId?: string;
+}): Promise<{
+  ok: boolean;
+  reachable: boolean;
+  status: string | number;
+  httpStatus: number;
+  message: string;
+}> {
+  try {
+    const fetcher = opts?.fetcher || { fetch: globalThis.fetch };
+    const projectId = opts?.projectId || 'order-pilot-ai-972df';
+    const databaseId = opts?.databaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/_system_health/rw_probe`;
+    const resp = await fetcher.fetch(url, { method: 'GET' });
+    const text = await resp.text().catch(() => '');
+    let json: any = {};
+    try {
+      json = JSON.parse(text);
+    } catch {}
+
+    if (resp.status === 403 || json?.error?.status === 'PERMISSION_DENIED') {
+      return {
+        ok: false,
+        reachable: false,
+        status: 'api_disabled',
+        httpStatus: resp.status,
+        message: json?.error?.message || 'Permission denied on the service.',
+      };
+    }
+
+    if (resp.status === 404) {
+      const msg = json?.error?.message || text;
+      if (msg.includes('does not exist')) {
+        return {
+          ok: false,
+          reachable: false,
+          status: 'database_not_created',
+          httpStatus: 404,
+          message: msg,
+        };
+      }
+      return {
+        ok: true,
+        reachable: true,
+        status: 'reachable',
+        httpStatus: 404,
+        message: 'Document not found, but endpoint is reachable.',
+      };
+    }
+
+    if (resp.ok) {
+      return {
+        ok: true,
+        reachable: true,
+        status: 'reachable',
+        httpStatus: resp.status,
+        message: 'Firestore endpoint reachable.',
+      };
+    }
+
+    return {
+      ok: false,
+      reachable: true,
+      status: resp.status,
+      httpStatus: resp.status,
+      message: `Firestore error status ${resp.status}: ${text}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reachable: false,
+      status: 503,
+      httpStatus: 503,
+      message: err instanceof Error ? err.message : 'Network error reaching Firestore.',
+    };
+  }
+}
+

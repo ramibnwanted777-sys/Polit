@@ -2,6 +2,10 @@ export interface AssetsFetcher {
   fetch(input: Request | string, init?: RequestInit): Promise<Response>;
 }
 
+export interface FirestoreFetcher {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
 export interface WorkerExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
@@ -10,7 +14,7 @@ export interface WorkerExecutionContext {
 
 export interface WorkerEnv {
   ASSETS?: AssetsFetcher;
-  FIRESTORE_GCP?: AssetsFetcher;
+  FIRESTORE_GCP?: FirestoreFetcher;
   APP_URL?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_DATABASE_ID?: string;
@@ -42,6 +46,7 @@ const DEFAULT_FIREBASE_DATABASE_ID = '(default)';
 
 const globalEnvHolder = globalThis as typeof globalThis & {
   __orderPilotWorkerEnv?: Record<string, string | undefined>;
+  __orderPilotFirestoreGcpFetcher?: FirestoreFetcher | null;
 };
 
 export function setWorkerEnv(env?: WorkerEnv | Record<string, unknown>): void {
@@ -53,6 +58,17 @@ export function setWorkerEnv(env?: WorkerEnv | Record<string, unknown>): void {
     }
   }
   globalEnvHolder.__orderPilotWorkerEnv = next;
+  if ('FIRESTORE_GCP' in env && env.FIRESTORE_GCP && typeof (env.FIRESTORE_GCP as any).fetch === 'function') {
+    globalEnvHolder.__orderPilotFirestoreGcpFetcher = env.FIRESTORE_GCP as FirestoreFetcher;
+  }
+}
+
+export function getFirestoreGcpFetcher(): FirestoreFetcher | null {
+  return globalEnvHolder.__orderPilotFirestoreGcpFetcher || null;
+}
+
+export function setFirestoreGcpFetcherForTest(fetcher: FirestoreFetcher | null): void {
+  globalEnvHolder.__orderPilotFirestoreGcpFetcher = fetcher;
 }
 
 export function getEnvVar(key: string): string | undefined {
