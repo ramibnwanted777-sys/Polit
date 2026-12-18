@@ -3277,7 +3277,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       detail: systemHealth.firestoreServer.configured
                         ? `Authenticated (${systemHealth.firestoreServer.configSource}) · Project ${systemHealth.firestoreServer.projectId}`
                         : systemHealth.firestoreServer.error ||
-                          `Missing secrets: ${systemHealth.firestoreServer.missingSecrets.join(', ') || 'service account credentials'}`,
+                          `Missing binding: ${(systemHealth.firestoreServer.missingSecrets ?? []).join(', ') || 'FIRESTORE_GCP'}`,
                     },
                     {
                       title: '3. Database Persistence Probe',
@@ -3636,7 +3636,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
                 Environment Variables Status (Live Backend Check):
               </div>
-              {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY'] as const).map(
+              {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIRESTORE_GCP', 'API_KEY_ENCRYPTION_SECRET'] as const).map(
                 (varName) => {
                   const found = systemHealth?.workerEnv.variables.find((v) => v.name === varName);
                   const isSet = found?.configured ?? false;

@@ -123,8 +123,8 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
         detail:
           res.ok && data.ok
             ? isAr
-              ? `نجحت مصادقة OAuth2 والكتابة والقراءة والحذف الحقيقي في Firestore (${data.latencyMs ?? 0}ms).`
-              : `Authenticated OAuth2 + real Firestore write, readback, and cleanup succeeded (${data.latencyMs ?? 0}ms).`
+              ? `نجحت مصادقة Direct WIF والكتابة والقراءة والحذف الحقيقي في Firestore (${data.latencyMs ?? 0}ms).`
+              : `Direct WIF auth + real Firestore write, readback, and cleanup succeeded (${data.latencyMs ?? 0}ms).`
             : data.error ||
               (isAr
                 ? 'فشل اختبار الكتابة والقراءة الحقيقي على الخادم.'
@@ -158,15 +158,15 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
       : 'Pending Server Check'
     : fsServer.configured
     ? isAr
-      ? 'موثّق (Service Account)'
-      : 'Authenticated (REST)'
+      ? 'موثّق (Direct WIF)'
+      : 'Authenticated (Direct WIF)'
     : fsServer.memoryFallbackActive
     ? isAr
       ? 'وضع التطوير المحلي'
       : 'Local Dev Memory'
     : isAr
-    ? 'غير مهيأ على الخادم'
-    : 'FIRESTORE_SERVER_NOT_CONFIGURED';
+    ? 'ربط WIF غير مهيأ'
+    : 'FIRESTORE_WIF_NOT_CONFIGURED';
 
   return (
     <>
@@ -196,25 +196,27 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
 
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'مصادقة الخادم (Service Account)' : 'Server Firestore Auth'}
+              {isAr ? 'مصادقة الخادم (Direct WIF)' : 'Server Firestore Auth (Direct WIF)'}
             </div>
             <div className="font-semibold">
               {fsServer
-                ? fsServer.configured
-                  ? `OAuth2 (${fsServer.configSource})`
+                ? fsServer.hasWifBinding
+                  ? `WIF (${fsServer.wifBindingDetails?.binding || 'FIRESTORE_GCP'})`
+                  : fsServer.memoryFallbackActive
+                  ? isAr
+                    ? 'ذاكرة محلية للاختبار'
+                    : 'Local In-Memory Store'
                   : isAr
-                  ? 'مفاتيح الخدمة مفقودة'
-                  : 'Missing Service Account'
+                  ? 'ربط FIRESTORE_GCP مفقود'
+                  : 'Missing FIRESTORE_GCP Binding'
                 : '—'}
             </div>
-            <div className="text-[11px] text-[#667085]">
-              {fsServer?.tokenCached
-                ? isAr
-                  ? 'رمز OAuth مخزن مؤقتاً وصالح'
-                  : 'OAuth access token cached'
+            <div className="text-[11px] text-[#667085] truncate">
+              {fsServer?.wifBindingDetails
+                ? `${fsServer.wifBindingDetails.pool}/${fsServer.wifBindingDetails.provider}`
                 : isAr
-                ? 'لا يوجد رمز وصول نشط'
-                : 'No cached OAuth token'}
+                ? 'بدون مفتاح خاص (No Private Key)'
+                : 'No private key / JWT'}
             </div>
           </div>
 
@@ -256,23 +258,23 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             <div className="flex items-start gap-2 text-[#B42318] dark:text-red-300 font-bold">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                FIRESTORE_SERVER_NOT_CONFIGURED:{' '}
+                FIRESTORE_WIF_NOT_CONFIGURED:{' '}
                 {fsServer.error ||
-                  'Missing FIREBASE_SERVICE_ACCOUNT_EMAIL or FIREBASE_PRIVATE_KEY.'}
+                  'Missing FIRESTORE_GCP federated_credentials binding in Worker env.'}
               </span>
             </div>
-            {fsServer.missingSecrets.length > 0 && (
+            {(fsServer.missingSecrets ?? []).length > 0 && (
               <div className="text-[#7A271A] dark:text-red-200">
-                {isAr ? 'الأسرار المطلوبة في Cloudflare Worker:' : 'Required Cloudflare Worker secrets:'}{' '}
-                <span className="font-mono font-bold">{fsServer.missingSecrets.join(', ')}</span>
+                {isAr ? 'الربط المطلوب في Cloudflare Worker:' : 'Required Cloudflare Worker binding:'}{' '}
+                <span className="font-mono font-bold">{(fsServer.missingSecrets ?? []).join(', ')}</span>
               </div>
             )}
             <div className="p-2.5 rounded-lg bg-black/90 text-emerald-300 font-mono text-[11px] space-y-1 overflow-x-auto">
               <div className="flex items-center gap-1.5 text-slate-300">
                 <Terminal className="w-3.5 h-3.5" />
-                <span>Cloudflare Workers Secrets Setup:</span>
+                <span>Cloudflare Direct WIF Binding Setup:</span>
               </div>
-              {fsServer.cloudflareGuide.map((line, i) => (
+              {(fsServer.cloudflareGuide ?? []).map((line, i) => (
                 <div key={i}>{line}</div>
               ))}
             </div>

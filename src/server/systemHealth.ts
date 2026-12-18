@@ -58,7 +58,7 @@ export interface AdminSystemHealthReport {
     tested: boolean;
     ok: boolean;
     configured: boolean;
-    mode: 'firestore_rest' | 'unconfigured';
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
     authOk: boolean;
     writeOk: boolean;
     readOk: boolean;
@@ -96,7 +96,7 @@ export interface AdminSystemHealthReport {
   };
   subscriptionSystem: {
     status: 'healthy' | 'degraded' | 'unavailable';
-    persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
+    persistenceMode: 'wif_federated_credentials' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
     trialDurationDays?: number;
@@ -146,37 +146,38 @@ function buildEnvPresenceList(): {
   wranglerCommands: string[];
 } {
   const fsDiag = getFirestoreServerDiagnostics();
-  const hasJson = fsDiag.hasServiceAccountJson;
   const encVal = (getEnvVar('API_KEY_ENCRYPTION_SECRET') || '').trim();
 
   const variables: EnvVariablePresence[] = [
     {
+      name: 'FIRESTORE_GCP',
+      category: 'firestore',
+      required: true,
+      configured: fsDiag.hasWifBinding,
+      note: fsDiag.hasWifBinding
+        ? `Direct WIF binding active (${fsDiag.wifBindingDetails.pool}/${fsDiag.wifBindingDetails.provider})`
+        : 'Cloudflare Direct WIF federated_credentials binding required for live Firestore REST auth',
+    },
+    {
       name: 'FIREBASE_SERVICE_ACCOUNT_EMAIL',
       category: 'firestore',
-      required: !hasJson,
-      configured: fsDiag.hasServiceAccountEmail,
-      note: hasJson
-        ? 'Satisfied via FIREBASE_SERVICE_ACCOUNT_JSON'
-        : 'Service account client_email for Firestore REST auth',
+      required: false,
+      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_EMAIL'),
+      note: 'Deprecated legacy variable — Direct WIF (FIRESTORE_GCP) is now used in production',
     },
     {
       name: 'FIREBASE_PRIVATE_KEY',
       category: 'firestore',
-      required: !hasJson,
-      configured: fsDiag.hasPrivateKey && fsDiag.privateKeyFormatValid,
-      note:
-        fsDiag.hasPrivateKey && !fsDiag.privateKeyFormatValid
-          ? fsDiag.error || 'Malformed PKCS#8 PEM format'
-          : hasJson
-          ? 'Satisfied via FIREBASE_SERVICE_ACCOUNT_JSON'
-          : 'PKCS#8 private_key PEM for Firestore REST OAuth2 signing',
+      required: false,
+      configured: isEnvPresent('FIREBASE_PRIVATE_KEY'),
+      note: 'Deprecated legacy secret — Direct WIF (FIRESTORE_GCP) does not use private keys',
     },
     {
       name: 'FIREBASE_SERVICE_ACCOUNT_JSON',
       category: 'firestore',
       required: false,
-      configured: hasJson,
-      note: 'Optional single-secret JSON alternative to split email/private key',
+      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_JSON'),
+      note: 'Deprecated legacy secret — Direct WIF (FIRESTORE_GCP) is now used in production',
     },
     {
       name: 'API_KEY_ENCRYPTION_SECRET',
@@ -285,7 +286,9 @@ function buildEnvPresenceList(): {
     .filter((v) => v.required && !v.configured)
     .map((v) => v.name);
 
-  const wranglerCommands = missingCriticalSecrets.map((name) => `npx wrangler secret put ${name}`);
+  const wranglerCommands = missingCriticalSecrets
+    .filter((name) => name !== 'FIRESTORE_GCP')
+    .map((name) => `npx wrangler secret put ${name}`);
 
   return { variables, missingCriticalSecrets, wranglerCommands };
 }
@@ -415,15 +418,15 @@ export async function getAdminSystemHealth(params: {
         ]);
         const enabledPlansCount = plans.filter((p) => p.enabled).length;
         const persistenceMode: AdminSystemHealthReport['subscriptionSystem']['persistenceMode'] =
-          fsDiag.configured
-            ? 'firestore_rest'
+          fsDiag.mode === 'wif_federated_credentials'
+            ? 'wif_federated_credentials'
             : memoryFallbackActive
             ? 'memory_dev'
             : 'unavailable';
 
         return {
           status:
-            persistenceMode === 'firestore_rest' && enabledPlansCount > 0
+            persistenceMode === 'wif_federated_credentials' && enabledPlansCount > 0
               ? 'healthy'
               : persistenceMode === 'memory_dev'
               ? 'degraded'
@@ -582,13 +585,13 @@ export async function getAdminSystemHealth(params: {
           tested: false,
           ok: false,
           configured: fsDiag.configured,
-          mode: fsDiag.configured ? 'firestore_rest' : 'unconfigured',
+          mode: fsDiag.mode,
           authOk: false,
           writeOk: false,
           readOk: false,
           deleteOk: false,
           error: fsDiag.configured
-            ? 'Run live Firestore persistence probe to verify end-to-end write/read.'
+            ? 'Run live Firestore persistence probe to verify end-to-end WIF write/read/delete.'
             : fsDiag.error,
         },
     aiProviders: aiSection,

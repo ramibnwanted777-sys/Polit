@@ -875,31 +875,26 @@ export interface AdminSystemHealthReport {
     status: 'healthy' | 'warning' | 'error';
     memoryFallbackActive: boolean;
     configured: boolean;
-    configSource: 'split_env' | 'service_account_json' | 'none';
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+    configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
     projectId: string;
     databaseId: string;
-    hasServiceAccountEmail: boolean;
-    hasPrivateKey: boolean;
-    hasServiceAccountJson: boolean;
-    privateKeyFormatValid: boolean;
-    projectMismatch: boolean;
+    hasWifBinding: boolean;
     missingSecrets: string[];
-    tokenCached: boolean;
-    tokenExpiresAt?: string;
+    wifBindingDetails: {
+      binding: string;
+      pool: string;
+      provider: string;
+      workloadIdentityProvider: string;
+    };
     error?: string;
-    requiredSecrets: {
-      name: string;
-      required: boolean;
-      configured: boolean;
-      description: string;
-    }[];
     cloudflareGuide: string[];
   };
   databaseProbe: {
     tested: boolean;
     ok: boolean;
     configured: boolean;
-    mode: 'firestore_rest' | 'unconfigured';
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
     authOk: boolean;
     writeOk: boolean;
     readOk: boolean;
@@ -937,7 +932,7 @@ export interface AdminSystemHealthReport {
   };
   subscriptionSystem: {
     status: 'healthy' | 'degraded' | 'unavailable';
-    persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
+    persistenceMode: 'wif_federated_credentials' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
     trialDurationDays?: number;
