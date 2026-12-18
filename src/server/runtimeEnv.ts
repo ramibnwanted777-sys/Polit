@@ -10,6 +10,7 @@ export interface WorkerExecutionContext {
 
 export interface WorkerEnv {
   ASSETS?: AssetsFetcher;
+  FIRESTORE_GCP?: AssetsFetcher;
   APP_URL?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_DATABASE_ID?: string;

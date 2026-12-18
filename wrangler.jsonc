@@ -12,5 +12,12 @@
   "vars": {
     "FIREBASE_PROJECT_ID": "order-pilot-ai-972df",
     "FIREBASE_DATABASE_ID": "(default)"
-  }
+  },
+  "federated_credentials": [
+    {
+      "binding": "FIRESTORE_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider"
+    }
+  ]
 }
