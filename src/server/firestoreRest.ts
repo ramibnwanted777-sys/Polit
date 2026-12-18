@@ -2,9 +2,13 @@ import { getEnvVar, getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcp
 
 type JsonRecord = Record<string, unknown>;
 
+export type FirestoreServerAuthMethod = 'direct_wif' | 'in_memory' | 'none';
+
 export interface FirestoreServerDiagnostics {
   configured: boolean;
   mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+  authMethod: FirestoreServerAuthMethod;
+  provider: 'cloudflare_federated_credentials' | null;
   projectId: string;
   databaseId: string;
   hasWifBinding: boolean;
@@ -12,10 +16,15 @@ export interface FirestoreServerDiagnostics {
     pool: string;
     provider: string;
     workloadIdentityProvider: string;
+    workerSubject: string;
   };
   error?: string;
   cloudflareGuide: string[];
 }
+
+export const WIF_WORKLOAD_IDENTITY_PROVIDER =
+  'projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider';
+export const WIF_WORKER_SUBJECT = 'worker:04357f3184d14f82886e25a7b40aa406';
 
 export interface FirestoreLiveProbeResult {
   ok: boolean;
@@ -73,31 +82,40 @@ export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
   const databaseId = getFirebaseDatabaseId();
 
   let mode: FirestoreServerDiagnostics['mode'] = 'unconfigured';
+  let authMethod: FirestoreServerAuthMethod = 'none';
+  let provider: FirestoreServerDiagnostics['provider'] = null;
   if (fetcher !== null) {
     mode = 'wif_federated_credentials';
+    authMethod = 'direct_wif';
+    provider = 'cloudflare_federated_credentials';
   } else if (memoryAllowed) {
     mode = 'in_memory';
+    authMethod = 'in_memory';
   }
 
   return {
     configured: mode !== 'unconfigured',
     mode,
+    authMethod,
+    provider,
     projectId,
     databaseId,
     hasWifBinding: fetcher !== null,
     wifBindingDetails: {
       pool: 'cloudflare-pool',
       provider: 'cloudflare-provider',
-      workloadIdentityProvider: 'projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider',
+      workloadIdentityProvider: WIF_WORKLOAD_IDENTITY_PROVIDER,
+      workerSubject: WIF_WORKER_SUBJECT,
     },
     error:
       mode === 'unconfigured'
         ? 'FIRESTORE_SERVER_NOT_CONFIGURED / FIRESTORE_WIF_NOT_CONFIGURED: FIRESTORE_GCP federated credential binding is missing from Worker environment.'
         : undefined,
     cloudflareGuide: [
-      'Cloudflare Direct Workload Identity Federation (WIF) is configured via wrangler.jsonc federated_credentials.',
-      'Ensure FIRESTORE_GCP binding is correctly bound to GCP project order-pilot-ai-972df.',
-      'No manual Service Account private keys or JWT exchanges are required in production.',
+      'Cloudflare Direct Workload Identity Federation (WIF) is the active Firestore authentication method (wrangler.jsonc -> federated_credentials).',
+      `Binding: FIRESTORE_GCP -> ${WIF_WORKLOAD_IDENTITY_PROVIDER}`,
+      `Worker subject: ${WIF_WORKER_SUBJECT} (GCP role roles/datastore.user on project order-pilot-ai-972df).`,
+      'No Service Account email, private key, or JSON is required while Direct WIF is bound.',
     ],
   };
 }
@@ -400,7 +418,6 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
   let deleteOk = false;
 
   try {
-    authOk = true;
     const probeDocId = `rw_probe_${Date.now()}`;
     const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const docUrl = getFirestoreDocumentUrl('_system_health', probeDocId);
@@ -416,10 +433,16 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
         }),
       }),
     });
+    if (writeResp.status === 401 || writeResp.status === 403) {
+      const txt = await writeResp.text().catch(() => '');
+      throw new Error(`Firestore WIF authentication failed (${writeResp.status}): ${txt.slice(0, 300)}`);
+    }
     if (!writeResp.ok) {
       const txt = await writeResp.text().catch(() => '');
       throw new Error(`Firestore write probe failed (${writeResp.status}): ${txt.slice(0, 300)}`);
     }
+    // Authentication is only reported as passed after Firestore accepted the request.
+    authOk = true;
     writeOk = true;
 
     const readResp = await firestoreWifFetch(docUrl, { method: 'GET' });

@@ -843,9 +843,24 @@ export interface AiLatencyMetric {
   createdAt: string;
 }
 
+export type HealthDomainStatus =
+  | 'HEALTHY'
+  | 'DEGRADED'
+  | 'UNAVAILABLE'
+  | 'UNCONFIGURED'
+  | 'NOT ENABLED';
+
+export type EnvVariableClassification =
+  | 'core_required'
+  | 'feature_dependent'
+  | 'optional'
+  | 'legacy'
+  | 'not_required_active_auth';
+
 export interface EnvVariablePresence {
   name: string;
   category: 'firestore' | 'firebase_auth' | 'security' | 'ai' | 'meta' | 'supabase' | 'app';
+  classification: EnvVariableClassification;
   required: boolean;
   configured: boolean;
   note: string;
@@ -855,9 +870,9 @@ export interface AdminSystemHealthReport {
   ok: boolean;
   runtime: 'cloudflare-workers' | 'express-node';
   checkedAt: string;
-  overallStatus: 'healthy' | 'degraded' | 'error';
+  overallStatus: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE';
   firebaseAuth: {
-    status: 'healthy' | 'warning' | 'error';
+    status: HealthDomainStatus;
     expectedProjectId: string;
     activeProjectId: string;
     databaseId: string;
@@ -872,34 +887,30 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   firestoreServer: {
-    status: 'healthy' | 'warning' | 'error';
+    status: HealthDomainStatus;
     memoryFallbackActive: boolean;
     configured: boolean;
-    configSource: 'split_env' | 'service_account_json' | 'none';
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+    authMethod: 'direct_wif' | 'in_memory' | 'none';
+    provider: 'cloudflare_federated_credentials' | null;
     projectId: string;
     databaseId: string;
-    hasServiceAccountEmail: boolean;
-    hasPrivateKey: boolean;
-    hasServiceAccountJson: boolean;
-    privateKeyFormatValid: boolean;
-    projectMismatch: boolean;
-    missingSecrets: string[];
-    tokenCached: boolean;
-    tokenExpiresAt?: string;
+    hasWifBinding: boolean;
+    wifBindingDetails: {
+      pool: string;
+      provider: string;
+      workloadIdentityProvider: string;
+      workerSubject: string;
+    };
     error?: string;
-    requiredSecrets: {
-      name: string;
-      required: boolean;
-      configured: boolean;
-      description: string;
-    }[];
     cloudflareGuide: string[];
   };
   databaseProbe: {
+    status: HealthDomainStatus;
     tested: boolean;
     ok: boolean;
     configured: boolean;
-    mode: 'firestore_rest' | 'unconfigured';
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
     authOk: boolean;
     writeOk: boolean;
     readOk: boolean;
@@ -909,7 +920,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   aiProviders: {
-    status: 'healthy' | 'degraded' | 'unavailable';
+    status: HealthDomainStatus;
     geminiEnvConfigured: boolean;
     encryptionSecretConfigured: boolean;
     encryptionSecretValid: boolean;
@@ -917,12 +928,12 @@ export interface AdminSystemHealthReport {
     enabledProviders: number;
     connectedProviders: number;
     latencySampleCount: number;
-    avgLatencyMs: number;
-    successRate: number;
+    avgLatencyMs: number | null;
+    successRate: number | null;
     error?: string;
   };
   metaIntegration: {
-    status: 'healthy' | 'partial' | 'unconfigured' | 'error';
+    status: HealthDomainStatus;
     configStatus: 'unconfigured' | 'partial' | 'configured' | 'error';
     hasAppId: boolean;
     hasAppSecret: boolean;
@@ -936,7 +947,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   subscriptionSystem: {
-    status: 'healthy' | 'degraded' | 'unavailable';
+    status: HealthDomainStatus;
     persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
@@ -946,7 +957,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   webhooks: {
-    status: 'healthy' | 'partial' | 'unconfigured';
+    status: HealthDomainStatus;
     messengerWebhookUrl: string;
     verifyTokenConfigured: boolean;
     appSecretConfigured: boolean;
@@ -956,7 +967,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   workerEnv: {
-    status: 'healthy' | 'warning' | 'error';
+    status: HealthDomainStatus;
     variables: EnvVariablePresence[];
     missingCriticalSecrets: string[];
     wranglerCommands: string[];

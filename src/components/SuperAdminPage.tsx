@@ -456,7 +456,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             recent: Array.isArray(latData.recent) ? latData.recent : [],
             avgLatencyMs: latData.avgLatencyMs,
             p95LatencyMs: latData.p95LatencyMs ?? 0,
-            successRate: latData.successRate ?? 100,
+            successRate: latData.successRate ?? 0,
             totalRecorded: latData.totalRecorded ?? 0,
           });
         }
@@ -3234,9 +3234,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {systemHealth && (
                   <StatusLabel
                     tone={
-                      systemHealth.overallStatus === 'healthy'
+                      systemHealth.overallStatus === 'HEALTHY'
                         ? 'success'
-                        : systemHealth.overallStatus === 'error'
+                        : systemHealth.overallStatus === 'UNAVAILABLE'
                         ? 'danger'
                         : 'warning'
                     }
@@ -3257,11 +3257,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
             {(() => {
               const toneOf = (s?: string): 'success' | 'warning' | 'danger' | 'neutral' =>
-                s === 'healthy'
+                s === 'HEALTHY'
                   ? 'success'
-                  : s === 'degraded' || s === 'warning' || s === 'partial'
+                  : s === 'DEGRADED' || s === 'NOT ENABLED'
                   ? 'warning'
-                  : s === 'error' || s === 'unavailable' || s === 'unconfigured'
+                  : s === 'UNAVAILABLE' || s === 'UNCONFIGURED'
                   ? 'danger'
                   : 'neutral';
               const items = systemHealth
@@ -3269,38 +3269,32 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     {
                       title: '1. Firebase Auth & JWT',
                       status: systemHealth.firebaseAuth.status,
-                      detail: `Project: ${systemHealth.firebaseAuth.activeProjectId} · Mode: ${systemHealth.firebaseAuth.jwtVerificationMode} · Google Certs: ${systemHealth.firebaseAuth.googleCertsReachable ? 'Reachable' : 'Unreachable'}`,
+                      detail: `Project: ${systemHealth.firebaseAuth.activeProjectId} · Mode: ${systemHealth.firebaseAuth.jwtVerificationMode} · Google Certs: ${systemHealth.firebaseAuth.googleCertsReachable ? 'Reachable' : 'Unreachable'} · Identity Toolkit key: ${systemHealth.firebaseAuth.hasServerApiKey ? 'Set' : 'Optional (not set)'}`,
                     },
                     {
                       title: '2. Firestore Server Auth',
                       status: systemHealth.firestoreServer.status,
                       detail: systemHealth.firestoreServer.configured
-                        ? `Authenticated (${systemHealth.firestoreServer.configSource}) · Project ${systemHealth.firestoreServer.projectId}`
+                        ? `Method: ${systemHealth.firestoreServer.authMethod === 'direct_wif' ? 'Direct WIF' : systemHealth.firestoreServer.authMethod} · Provider: ${systemHealth.firestoreServer.provider === 'cloudflare_federated_credentials' ? 'Cloudflare Federated Credentials' : 'None'} · Project: ${systemHealth.firestoreServer.projectId} · DB: ${systemHealth.firestoreServer.databaseId}`
                         : systemHealth.firestoreServer.error ||
-                          `Missing secrets: ${systemHealth.firestoreServer.missingSecrets.join(', ') || 'service account credentials'}`,
+                          'FIRESTORE_GCP federated credential binding is missing from the Worker environment.',
                     },
                     {
                       title: '3. Database Persistence Probe',
-                      status: !systemHealth.databaseProbe.configured
-                        ? 'unconfigured'
-                        : systemHealth.databaseProbe.tested
-                        ? systemHealth.databaseProbe.ok
-                          ? 'healthy'
-                          : 'error'
-                        : 'warning',
+                      status: systemHealth.databaseProbe.status,
                       detail: systemHealth.databaseProbe.tested
-                        ? `Write: ${systemHealth.databaseProbe.writeOk ? 'OK' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'OK' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'OK' : 'FAIL'}${systemHealth.databaseProbe.latencyMs ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
+                        ? `Auth: ${systemHealth.databaseProbe.authOk ? 'PASS' : 'FAIL'} · Write: ${systemHealth.databaseProbe.writeOk ? 'PASS' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'PASS' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'PASS' : 'FAIL'}${systemHealth.databaseProbe.latencyMs !== undefined ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
                         : systemHealth.databaseProbe.error || 'Not tested yet — run the Live Server DB Test above.',
                     },
                     {
                       title: '4. AI Providers & Vault Crypto',
                       status: systemHealth.aiProviders.status,
-                      detail: `Vault Key Valid: ${systemHealth.aiProviders.encryptionSecretValid ? 'Yes' : 'No'} · Gemini Env: ${systemHealth.aiProviders.geminiEnvConfigured ? 'Configured' : 'None'} · Avg: ${systemHealth.aiProviders.avgLatencyMs}ms (${systemHealth.aiProviders.successRate}%)`,
+                      detail: `Vault Key Valid: ${systemHealth.aiProviders.encryptionSecretValid ? 'Yes' : 'No'} · Gemini Env: ${systemHealth.aiProviders.geminiEnvConfigured ? 'Configured' : 'Not set'} · Connected Providers: ${systemHealth.aiProviders.connectedProviders}/${systemHealth.aiProviders.enabledProviders} · Avg: ${systemHealth.aiProviders.avgLatencyMs !== null ? `${systemHealth.aiProviders.avgLatencyMs}ms` : 'N/A'} (${systemHealth.aiProviders.successRate !== null ? `${systemHealth.aiProviders.successRate}%` : 'N/A'})`,
                     },
                     {
                       title: '5. Meta Graph & OAuth',
                       status: systemHealth.metaIntegration.status,
-                      detail: `Config: ${systemHealth.metaIntegration.configStatus} · App ID: ${systemHealth.metaIntegration.hasAppId ? 'Set' : 'Missing'} · Secret: ${systemHealth.metaIntegration.hasAppSecret ? 'Set' : 'Missing'} · ${systemHealth.metaIntegration.graphApiVersion}${systemHealth.metaIntegration.error ? ` — ${systemHealth.metaIntegration.error}` : ''}`,
+                      detail: `Config: ${systemHealth.metaIntegration.configStatus} · App ID: ${systemHealth.metaIntegration.hasAppId ? 'Set' : 'Missing'} · Secret: ${systemHealth.metaIntegration.hasAppSecret ? 'Set' : 'Missing'} · Verify Token: ${systemHealth.metaIntegration.hasWebhookVerifyToken ? 'Set' : 'Missing'} · ${systemHealth.metaIntegration.graphApiVersion}${systemHealth.metaIntegration.error ? ` — ${systemHealth.metaIntegration.error}` : ''}`,
                     },
                     {
                       title: '6. Subscription Persistence',
@@ -3375,7 +3369,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           {v.name}
                         </div>
                         <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
-                          {v.required ? 'Required' : 'Optional'} · {v.note}
+                          {(v.classification || (v.required ? 'core_required' : 'optional')).replace(/_/g, ' ')} · {v.note}
                         </div>
                       </div>
                       <StatusLabel
@@ -3394,9 +3388,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         : 'Required Cloudflare Worker Secret Commands:'}
                     </div>
                     <pre className="p-2.5 rounded-lg bg-[#0B1220] text-[#E2E8F0] font-mono text-[11px] overflow-x-auto">
-                      {systemHealth.workerEnv.missingCriticalSecrets
-                        .map((secretName) => `npx wrangler secret put ${secretName}`)
-                        .join('\n')}
+                      {systemHealth.workerEnv.wranglerCommands.join('\n')}
                     </pre>
                   </div>
                 )}
@@ -3418,19 +3410,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">Avg Latency</div>
                 <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
-                  {aiLatencyStats ? `${aiLatencyStats.avgLatencyMs} ms` : '—'}
+                  {aiLatencyStats && aiLatencyStats.totalRecorded > 0 ? `${aiLatencyStats.avgLatencyMs} ms` : 'N/A'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">P95 Latency</div>
                 <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
-                  {aiLatencyStats ? `${aiLatencyStats.p95LatencyMs} ms` : '—'}
+                  {aiLatencyStats && aiLatencyStats.totalRecorded > 0 ? `${aiLatencyStats.p95LatencyMs} ms` : 'N/A'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">Success Rate</div>
                 <div className="text-lg font-bold font-mono-num text-[#16A36A]">
-                  {aiLatencyStats ? `${aiLatencyStats.successRate}%` : '—'}
+                  {aiLatencyStats && aiLatencyStats.totalRecorded > 0 ? `${aiLatencyStats.successRate}%` : 'N/A'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
