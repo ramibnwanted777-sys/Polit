@@ -1,21 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { workerApp } from '../worker/app';
 import {
+  createServerDocIfAbsent,
+  deleteServerDoc,
   enableInMemoryServerStoreForTest,
   getFirestoreServerDiagnostics,
   getServerDoc,
+  listServerCollection,
   resetInMemoryServerStoreForTest,
   setServerDoc,
   testFirestoreServerPersistence,
 } from './firestoreRest';
-import { setFirestoreGcpFetcherForTest } from './runtimeEnv';
+import { setFirestoreGcpFetcherForTest, setWorkerEnv } from './runtimeEnv';
 import { setTokenVerifierForTest } from './adminAuth';
 import {
   registerOrUpdateBusiness,
   updateSubscriptionStatus,
 } from './superAdminSystem';
-import { resetLastFirestoreProbeForTest } from './systemHealth';
+import { getAdminSystemHealth, resetLastFirestoreProbeForTest } from './systemHealth';
 
 test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gating', async (t) => {
   const restoreTestState = () => {
@@ -27,7 +32,7 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
 
   t.after(restoreTestState);
 
-  await t.test('1. WIF binding fetcher routes Firestore requests correctly', async () => {
+  await t.test('1. WIF binding fetcher routes Firestore requests correctly (mocked)', async () => {
     let fetchedUrl = '';
     let fetchedMethod = '';
     let fetchedBody = '';
@@ -61,20 +66,35 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
               { status: 200 }
             );
           }
-          return new Response(JSON.stringify({ name: 'projects/order-pilot-ai-972df/databases/(default)/documents/_system_health/probe' }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              name: 'projects/order-pilot-ai-972df/databases/(default)/documents/_system_health/probe',
+            }),
+            { status: 200 }
+          );
         }
 
         if (fetchedMethod === 'GET') {
-          return new Response(JSON.stringify({ fields: { status: { stringValue: 'ok' } } }), { status: 200 });
+          return new Response(JSON.stringify({ fields: { status: { stringValue: 'ok' } } }), {
+            status: 200,
+          });
         }
-        return new Response(JSON.stringify({ name: 'projects/order-pilot-ai-972df/databases/(default)/documents/test/doc1' }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            name: 'projects/order-pilot-ai-972df/databases/(default)/documents/test/doc1',
+          }),
+          { status: 200 }
+        );
       },
     });
 
     const diag = getFirestoreServerDiagnostics();
     assert.equal(diag.configured, true);
     assert.equal(diag.mode, 'wif_federated_credentials');
+    assert.equal(diag.configSource, 'wif_federated_credentials');
     assert.equal(diag.hasWifBinding, true);
+    assert.deepEqual(diag.missingSecrets, []);
+    assert.equal(diag.wifBindingDetails.binding, 'FIRESTORE_GCP');
 
     await setServerDoc('testCollection', 'doc1', { status: 'ok', value: 123 });
     assert.match(fetchedUrl, /firestore\.googleapis\.com\/v1\/projects\/order-pilot-ai-972df/);
@@ -86,6 +106,10 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
 
     const probe = await testFirestoreServerPersistence();
     assert.equal(probe.ok, true);
+    assert.equal(probe.authOk, true);
+    assert.equal(probe.writeOk, true);
+    assert.equal(probe.readOk, true);
+    assert.equal(probe.deleteOk, true);
     assert.equal(probe.mode, 'wif_federated_credentials');
   });
 
@@ -96,6 +120,8 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
     const diag = getFirestoreServerDiagnostics();
     assert.equal(diag.configured, false);
     assert.equal(diag.mode, 'unconfigured');
+    assert.equal(diag.configSource, 'none');
+    assert.deepEqual(diag.missingSecrets, ['FIRESTORE_GCP']);
 
     await assert.rejects(
       () => getServerDoc('plans', 'starter'),
@@ -169,5 +195,168 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
       }),
     });
     assert.equal(createSupport.status, 200);
+  });
+
+  await t.test('4. setWorkerEnv clears stale FIRESTORE_GCP binding when omitted on a subsequent request', async () => {
+    enableInMemoryServerStoreForTest(false);
+    setWorkerEnv({
+      FIREBASE_PROJECT_ID: 'order-pilot-ai-972df',
+      FIRESTORE_GCP: {
+        fetch: async () =>
+          new Response(JSON.stringify({ fields: { ok: { booleanValue: true } } }), {
+            status: 200,
+          }),
+      },
+    });
+    assert.equal(getFirestoreServerDiagnostics().hasWifBinding, true);
+
+    // Next request arrives with an env object that lacks FIRESTORE_GCP
+    setWorkerEnv({ FIREBASE_PROJECT_ID: 'order-pilot-ai-972df' });
+    assert.equal(getFirestoreServerDiagnostics().hasWifBinding, false);
+    assert.equal(getFirestoreServerDiagnostics().mode, 'unconfigured');
+
+    await assert.rejects(
+      () => getServerDoc('plans', 'starter'),
+      /FIRESTORE_WIF_NOT_CONFIGURED/
+    );
+    resetInMemoryServerStoreForTest();
+  });
+
+  await t.test('5. Live probe reports authOk=false on 401/403 and ok=false when cleanup DELETE fails', async () => {
+    setFirestoreGcpFetcherForTest({
+      fetch: async () => new Response(JSON.stringify({ error: 'UNAUTHENTICATED' }), { status: 401 }),
+    });
+    const probe401 = await testFirestoreServerPersistence();
+    assert.equal(probe401.ok, false);
+    assert.equal(probe401.authOk, false);
+    assert.equal(probe401.writeOk, false);
+    assert.match(probe401.error || '', /401/);
+
+    setFirestoreGcpFetcherForTest({
+      fetch: async () => new Response(JSON.stringify({ error: 'PERMISSION_DENIED' }), { status: 403 }),
+    });
+    const probe403 = await testFirestoreServerPersistence();
+    assert.equal(probe403.ok, false);
+    assert.equal(probe403.authOk, false);
+    assert.equal(probe403.writeOk, false);
+    assert.match(probe403.error || '', /403/);
+
+    let savedNonce = '';
+    setFirestoreGcpFetcherForTest({
+      fetch: async (_input: Request | string, init?: RequestInit) => {
+        const method = init?.method || 'GET';
+        if (method === 'PATCH') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          savedNonce = parsed.fields?.probeNonce?.stringValue || '';
+          return new Response('{}', { status: 200 });
+        }
+        if (method === 'GET') {
+          return new Response(
+            JSON.stringify({ fields: { probeNonce: { stringValue: savedNonce } } }),
+            { status: 200 }
+          );
+        }
+        return new Response('delete failed', { status: 500 });
+      },
+    });
+    const probeDelFail = await testFirestoreServerPersistence();
+    assert.equal(probeDelFail.authOk, true);
+    assert.equal(probeDelFail.writeOk, true);
+    assert.equal(probeDelFail.readOk, true);
+    assert.equal(probeDelFail.deleteOk, false);
+    assert.equal(probeDelFail.ok, false);
+  });
+
+  await t.test('6. Full CRUD helpers preserve URL, method, headers, body, 404/409/500 via WIF mock', async () => {
+    const calls: { url: string; method: string; contentType: string | null; body: string }[] = [];
+    setFirestoreGcpFetcherForTest({
+      fetch: async (input: Request | string, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.url;
+        const method = init?.method || 'GET';
+        const headers = new Headers(init?.headers);
+        const body = typeof init?.body === 'string' ? init.body : '';
+        calls.push({ url, method, contentType: headers.get('content-type'), body });
+
+        if (method === 'POST') {
+          return url.includes('exists')
+            ? new Response('already exists', { status: 409 })
+            : new Response('{}', { status: 200 });
+        }
+        if (method === 'GET' && url.includes('missing_doc')) {
+          return new Response('not found', { status: 404 });
+        }
+        if (method === 'GET' && url.includes('pageSize=')) {
+          return new Response(
+            JSON.stringify({
+              documents: [
+                {
+                  name: 'projects/order-pilot-ai-972df/databases/(default)/documents/items/i1',
+                  fields: { title: { stringValue: 'Item 1' } },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (method === 'DELETE' && url.includes('fail_del')) {
+          return new Response('server error', { status: 500 });
+        }
+        return new Response('{}', { status: 200 });
+      },
+    });
+
+    assert.equal(await createServerDocIfAbsent('items', 'fresh', { name: 'A' }), true);
+    assert.equal(await createServerDocIfAbsent('items', 'exists', { name: 'A' }), false);
+    assert.equal(await getServerDoc('items', 'missing_doc'), null);
+    const list = await listServerCollection<{ title: string }>('items', 50);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, 'i1');
+    assert.equal(list[0].data.title, 'Item 1');
+    await deleteServerDoc('items', 'ok_del');
+    await assert.rejects(() => deleteServerDoc('items', 'fail_del'), /Firestore DELETE .*\(500\)/);
+
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].contentType, 'application/json');
+    assert.match(calls[0].url, /\/documents\/items\?documentId=fresh/);
+  });
+
+  await t.test('7. getAdminSystemHealth aligns with Direct WIF and never marks legacy SA secrets required', async () => {
+    setFirestoreGcpFetcherForTest(null);
+    resetInMemoryServerStoreForTest();
+    const memReport = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
+    assert.equal(memReport.firestoreServer.configured, false);
+    assert.equal(memReport.firestoreServer.mode, 'in_memory');
+    assert.equal(memReport.subscriptionSystem.persistenceMode, 'memory_dev');
+    assert.equal(memReport.firestoreServer.status, 'warning');
+
+    const saEmailVar = memReport.workerEnv.variables.find(
+      (v) => v.name === 'FIREBASE_SERVICE_ACCOUNT_EMAIL'
+    );
+    const saKeyVar = memReport.workerEnv.variables.find((v) => v.name === 'FIREBASE_PRIVATE_KEY');
+    const wifVar = memReport.workerEnv.variables.find((v) => v.name === 'FIRESTORE_GCP');
+    assert.equal(saEmailVar?.required, false);
+    assert.equal(saKeyVar?.required, false);
+    assert.equal(wifVar?.required, true);
+    assert.equal(wifVar?.configured, false);
+  });
+
+  await t.test('8. firestoreRest.ts has zero references to legacy Service Account JWT or private key signing', () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/server/firestoreRest.ts'), 'utf8');
+    const forbidden = [
+      'FIREBASE_PRIVATE_KEY',
+      'FIREBASE_SERVICE_ACCOUNT_EMAIL',
+      'FIREBASE_SERVICE_ACCOUNT_JSON',
+      'oauth2.googleapis.com/token',
+      'RSASSA-PKCS1-v1_5',
+      'pkcs8',
+      'importKey',
+    ];
+    for (const token of forbidden) {
+      assert.equal(
+        src.includes(token),
+        false,
+        `src/server/firestoreRest.ts must not contain legacy JWT/SA token "${token}"`
+      );
+    }
   });
 });

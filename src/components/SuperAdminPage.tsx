@@ -3234,9 +3234,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {systemHealth && (
                   <StatusLabel
                     tone={
-                      systemHealth.overallStatus === 'HEALTHY'
+                      systemHealth.overallStatus === 'healthy'
                         ? 'success'
-                        : systemHealth.overallStatus === 'UNAVAILABLE'
+                        : systemHealth.overallStatus === 'error'
                         ? 'danger'
                         : 'warning'
                     }
@@ -3257,11 +3257,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
             {(() => {
               const toneOf = (s?: string): 'success' | 'warning' | 'danger' | 'neutral' =>
-                s === 'HEALTHY'
+                s === 'healthy'
                   ? 'success'
-                  : s === 'DEGRADED' || s === 'NOT ENABLED'
+                  : s === 'degraded' || s === 'warning' || s === 'partial'
                   ? 'warning'
-                  : s === 'UNAVAILABLE' || s === 'UNCONFIGURED'
+                  : s === 'error' || s === 'unavailable' || s === 'unconfigured'
                   ? 'danger'
                   : 'neutral';
               const items = systemHealth
@@ -3269,32 +3269,38 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     {
                       title: '1. Firebase Auth & JWT',
                       status: systemHealth.firebaseAuth.status,
-                      detail: `Project: ${systemHealth.firebaseAuth.activeProjectId} · Mode: ${systemHealth.firebaseAuth.jwtVerificationMode} · Google Certs: ${systemHealth.firebaseAuth.googleCertsReachable ? 'Reachable' : 'Unreachable'} · Identity Toolkit key: ${systemHealth.firebaseAuth.hasServerApiKey ? 'Set' : 'Optional (not set)'}`,
+                      detail: `Project: ${systemHealth.firebaseAuth.activeProjectId} · Mode: ${systemHealth.firebaseAuth.jwtVerificationMode} · Google Certs: ${systemHealth.firebaseAuth.googleCertsReachable ? 'Reachable' : 'Unreachable'}`,
                     },
                     {
                       title: '2. Firestore Server Auth',
                       status: systemHealth.firestoreServer.status,
                       detail: systemHealth.firestoreServer.configured
-                        ? `Method: ${systemHealth.firestoreServer.authMethod === 'direct_wif' ? 'Direct WIF' : systemHealth.firestoreServer.authMethod} · Provider: ${systemHealth.firestoreServer.provider === 'cloudflare_federated_credentials' ? 'Cloudflare Federated Credentials' : 'None'} · Project: ${systemHealth.firestoreServer.projectId} · DB: ${systemHealth.firestoreServer.databaseId}`
+                        ? `Authenticated (${systemHealth.firestoreServer.configSource}) · Project ${systemHealth.firestoreServer.projectId}`
                         : systemHealth.firestoreServer.error ||
-                          'FIRESTORE_GCP federated credential binding is missing from the Worker environment.',
+                          `Missing binding: ${(systemHealth.firestoreServer.missingSecrets ?? []).join(', ') || 'FIRESTORE_GCP'}`,
                     },
                     {
                       title: '3. Database Persistence Probe',
-                      status: systemHealth.databaseProbe.status,
+                      status: !systemHealth.databaseProbe.configured
+                        ? 'unconfigured'
+                        : systemHealth.databaseProbe.tested
+                        ? systemHealth.databaseProbe.ok
+                          ? 'healthy'
+                          : 'error'
+                        : 'warning',
                       detail: systemHealth.databaseProbe.tested
-                        ? `Auth: ${systemHealth.databaseProbe.authOk ? 'PASS' : 'FAIL'} · Write: ${systemHealth.databaseProbe.writeOk ? 'PASS' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'PASS' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'PASS' : 'FAIL'}${systemHealth.databaseProbe.latencyMs !== undefined ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
+                        ? `Write: ${systemHealth.databaseProbe.writeOk ? 'OK' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'OK' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'OK' : 'FAIL'}${systemHealth.databaseProbe.latencyMs ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
                         : systemHealth.databaseProbe.error || 'Not tested yet — run the Live Server DB Test above.',
                     },
                     {
                       title: '4. AI Providers & Vault Crypto',
                       status: systemHealth.aiProviders.status,
-                      detail: `Vault Key Valid: ${systemHealth.aiProviders.encryptionSecretValid ? 'Yes' : 'No'} · Gemini Env: ${systemHealth.aiProviders.geminiEnvConfigured ? 'Configured' : 'Not set'} · Connected Providers: ${systemHealth.aiProviders.connectedProviders}/${systemHealth.aiProviders.enabledProviders} · Avg: ${systemHealth.aiProviders.avgLatencyMs !== null ? `${systemHealth.aiProviders.avgLatencyMs}ms` : 'N/A'} (${systemHealth.aiProviders.successRate !== null ? `${systemHealth.aiProviders.successRate}%` : 'N/A'})`,
+                      detail: `Vault Key Valid: ${systemHealth.aiProviders.encryptionSecretValid ? 'Yes' : 'No'} · Gemini Env: ${systemHealth.aiProviders.geminiEnvConfigured ? 'Configured' : 'Not set'} · Connected: ${systemHealth.aiProviders.connectedProviders}/${systemHealth.aiProviders.enabledProviders} · Avg: ${systemHealth.aiProviders.avgLatencyMs !== null ? `${systemHealth.aiProviders.avgLatencyMs}ms` : 'N/A'} (${systemHealth.aiProviders.successRate !== null ? `${systemHealth.aiProviders.successRate}%` : 'N/A'})`,
                     },
                     {
                       title: '5. Meta Graph & OAuth',
                       status: systemHealth.metaIntegration.status,
-                      detail: `Config: ${systemHealth.metaIntegration.configStatus} · App ID: ${systemHealth.metaIntegration.hasAppId ? 'Set' : 'Missing'} · Secret: ${systemHealth.metaIntegration.hasAppSecret ? 'Set' : 'Missing'} · Verify Token: ${systemHealth.metaIntegration.hasWebhookVerifyToken ? 'Set' : 'Missing'} · ${systemHealth.metaIntegration.graphApiVersion}${systemHealth.metaIntegration.error ? ` — ${systemHealth.metaIntegration.error}` : ''}`,
+                      detail: `Config: ${systemHealth.metaIntegration.configStatus} · App ID: ${systemHealth.metaIntegration.hasAppId ? 'Set' : 'Missing'} · Secret: ${systemHealth.metaIntegration.hasAppSecret ? 'Set' : 'Missing'} · ${systemHealth.metaIntegration.graphApiVersion}${systemHealth.metaIntegration.error ? ` — ${systemHealth.metaIntegration.error}` : ''}`,
                     },
                     {
                       title: '6. Subscription Persistence',
@@ -3388,7 +3394,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         : 'Required Cloudflare Worker Secret Commands:'}
                     </div>
                     <pre className="p-2.5 rounded-lg bg-[#0B1220] text-[#E2E8F0] font-mono text-[11px] overflow-x-auto">
-                      {systemHealth.workerEnv.wranglerCommands.join('\n')}
+                      {systemHealth.workerEnv.missingCriticalSecrets
+                        .map((secretName) => `npx wrangler secret put ${secretName}`)
+                        .join('\n')}
                     </pre>
                   </div>
                 )}
@@ -3628,7 +3636,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
                 Environment Variables Status (Live Backend Check):
               </div>
-              {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY'] as const).map(
+              {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIRESTORE_GCP', 'API_KEY_ENCRYPTION_SECRET'] as const).map(
                 (varName) => {
                   const found = systemHealth?.workerEnv.variables.find((v) => v.name === varName);
                   const isSet = found?.configured ?? false;

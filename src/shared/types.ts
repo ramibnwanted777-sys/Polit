@@ -843,13 +843,6 @@ export interface AiLatencyMetric {
   createdAt: string;
 }
 
-export type HealthDomainStatus =
-  | 'HEALTHY'
-  | 'DEGRADED'
-  | 'UNAVAILABLE'
-  | 'UNCONFIGURED'
-  | 'NOT ENABLED';
-
 export type EnvVariableClassification =
   | 'core_required'
   | 'feature_dependent'
@@ -860,7 +853,7 @@ export type EnvVariableClassification =
 export interface EnvVariablePresence {
   name: string;
   category: 'firestore' | 'firebase_auth' | 'security' | 'ai' | 'meta' | 'supabase' | 'app';
-  classification: EnvVariableClassification;
+  classification?: EnvVariableClassification;
   required: boolean;
   configured: boolean;
   note: string;
@@ -870,9 +863,9 @@ export interface AdminSystemHealthReport {
   ok: boolean;
   runtime: 'cloudflare-workers' | 'express-node';
   checkedAt: string;
-  overallStatus: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE';
+  overallStatus: 'healthy' | 'degraded' | 'error';
   firebaseAuth: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     expectedProjectId: string;
     activeProjectId: string;
     databaseId: string;
@@ -887,16 +880,19 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   firestoreServer: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     memoryFallbackActive: boolean;
     configured: boolean;
     mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+    configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
     authMethod: 'direct_wif' | 'in_memory' | 'none';
     provider: 'cloudflare_federated_credentials' | null;
     projectId: string;
     databaseId: string;
     hasWifBinding: boolean;
+    missingSecrets: string[];
     wifBindingDetails: {
+      binding: string;
       pool: string;
       provider: string;
       workloadIdentityProvider: string;
@@ -906,7 +902,6 @@ export interface AdminSystemHealthReport {
     cloudflareGuide: string[];
   };
   databaseProbe: {
-    status: HealthDomainStatus;
     tested: boolean;
     ok: boolean;
     configured: boolean;
@@ -920,7 +915,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   aiProviders: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'degraded' | 'unavailable';
     geminiEnvConfigured: boolean;
     encryptionSecretConfigured: boolean;
     encryptionSecretValid: boolean;
@@ -933,7 +928,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   metaIntegration: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'partial' | 'unconfigured' | 'error';
     configStatus: 'unconfigured' | 'partial' | 'configured' | 'error';
     hasAppId: boolean;
     hasAppSecret: boolean;
@@ -947,8 +942,8 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   subscriptionSystem: {
-    status: HealthDomainStatus;
-    persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
+    status: 'healthy' | 'degraded' | 'unavailable';
+    persistenceMode: 'wif_federated_credentials' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
     trialDurationDays?: number;
@@ -957,7 +952,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   webhooks: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'partial' | 'unconfigured';
     messengerWebhookUrl: string;
     verifyTokenConfigured: boolean;
     appSecretConfigured: boolean;
@@ -967,7 +962,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   workerEnv: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     variables: EnvVariablePresence[];
     missingCriticalSecrets: string[];
     wranglerCommands: string[];

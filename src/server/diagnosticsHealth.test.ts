@@ -11,16 +11,7 @@ import {
   getAdminSystemHealth,
   resetLastFirestoreProbeForTest,
   runAdminFirestoreLiveProbe,
-  type HealthDomainStatus,
 } from './systemHealth';
-
-const ALLOWED_STATUSES: HealthDomainStatus[] = [
-  'HEALTHY',
-  'DEGRADED',
-  'UNAVAILABLE',
-  'UNCONFIGURED',
-  'NOT ENABLED',
-];
 
 function mockWifFetcher(options?: { rejectAuth?: boolean }) {
   let lastProbeNonce = '';
@@ -47,10 +38,10 @@ function mockWifFetcher(options?: { rejectAuth?: boolean }) {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      return new Response(JSON.stringify({ name: 'projects/order-pilot-ai-972df/databases/(default)/documents/test/doc' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({ name: 'projects/order-pilot-ai-972df/databases/(default)/documents/test/doc' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
     },
   };
 }
@@ -83,69 +74,59 @@ test('Diagnostics Health Domains: Direct WIF detection, accurate statuses, and e
     assert.equal(fsDiag.wifBindingDetails.pool, 'cloudflare-pool');
     assert.equal(fsDiag.wifBindingDetails.provider, 'cloudflare-provider');
     assert.equal(fsDiag.wifBindingDetails.workerSubject, 'worker:04357f3184d14f82886e25a7b40aa406');
+    assert.deepEqual(fsDiag.missingSecrets, []);
 
     const report = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
-    assert.equal(report.firestoreServer.status, 'HEALTHY');
+    assert.equal(report.firestoreServer.status, 'healthy');
     assert.equal(report.firestoreServer.authMethod, 'direct_wif');
     assert.equal(report.firestoreServer.projectId, 'order-pilot-ai-972df');
     assert.equal(report.firestoreServer.databaseId, '(default)');
 
-    // No service account secret may be flagged as required/missing while Direct WIF is active.
+    // No Service Account secret may be required or flagged while Direct WIF is active.
     for (const name of ['FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY', 'FIREBASE_SERVICE_ACCOUNT_JSON']) {
       const v = report.workerEnv.variables.find((x) => x.name === name);
       assert.ok(v, `${name} must be listed in the inventory`);
       assert.equal(v.required, false);
       assert.equal(v.classification, 'not_required_active_auth');
-      assert.match(v.note, /Direct WIF/);
       assert.equal(report.workerEnv.missingCriticalSecrets.includes(name), false);
     }
+    const wifVar = report.workerEnv.variables.find((v) => v.name === 'FIRESTORE_GCP');
+    assert.equal(wifVar?.required, true);
+    assert.equal(wifVar?.configured, true);
+    assert.equal(wifVar?.classification, 'core_required');
     assert.equal(report.workerEnv.missingCriticalSecrets.includes('API_KEY_ENCRYPTION_SECRET'), false);
 
-    // No undefined/NaN/100%-with-no-samples leaks in the serialized report.
+    // No undefined/NaN leaks, and no fake 100% success when zero AI calls were recorded.
     const serialized = JSON.stringify(report);
     assert.equal(serialized.includes('undefined'), false);
     assert.equal(serialized.includes('NaN'), false);
     assert.equal(report.aiProviders.successRate, null);
     assert.equal(report.aiProviders.avgLatencyMs, null);
 
-    // Every one of the eight health domains uses the approved status vocabulary.
-    const domains = [
-      report.firebaseAuth.status,
-      report.firestoreServer.status,
-      report.databaseProbe.status,
-      report.aiProviders.status,
-      report.metaIntegration.status,
-      report.subscriptionSystem.status,
-      report.webhooks.status,
-      report.workerEnv.status,
-    ];
-    for (const status of domains) {
-      assert.ok(ALLOWED_STATUSES.includes(status), `Unexpected domain status: ${status}`);
-    }
-    assert.ok(['HEALTHY', 'DEGRADED', 'UNAVAILABLE'].includes(report.overallStatus));
-
-    // Probe must be HEALTHY only after live verification, and authOk only after a real accepted request.
-    assert.notEqual(report.databaseProbe.status, 'HEALTHY');
+    // Probe only becomes healthy after a live accepted write/read/delete cycle.
+    assert.notEqual(report.databaseProbe.tested, true);
     const probe = await runAdminFirestoreLiveProbe();
     assert.equal(probe.ok, true);
     assert.equal(probe.authOk, true);
     assert.equal(probe.writeOk, true);
     assert.equal(probe.readOk, true);
+    assert.equal(probe.deleteOk, true);
     const after = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
-    assert.equal(after.databaseProbe.status, 'HEALTHY');
+    assert.equal(after.databaseProbe.tested, true);
+    assert.equal(after.databaseProbe.ok, true);
   });
 
-  await t.test('2. WIF probe fails closed on 403 and never reports authOK', async () => {
+  await t.test('2. WIF probe fails closed on 403 and never reports authOk', async () => {
     setFirestoreGcpFetcherForTest(mockWifFetcher({ rejectAuth: true }));
     resetLastFirestoreProbeForTest();
     const probe = await testFirestoreServerPersistence();
     assert.equal(probe.ok, false);
     assert.equal(probe.authOk, false);
     assert.equal(probe.writeOk, false);
-    assert.match(probe.error || '', /WIF authentication failed/);
+    assert.match(probe.error || '', /WIF auth\/permission rejected/);
   });
 
-  await t.test('3. Missing WIF binding is UNCONFIGURED and fail-closed', async () => {
+  await t.test('3. Missing WIF binding is reported as unconfigured/error and fail-closed', async () => {
     setFirestoreGcpFetcherForTest(null);
     enableInMemoryServerStoreForTest(false);
     resetLastFirestoreProbeForTest();
@@ -153,18 +134,22 @@ test('Diagnostics Health Domains: Direct WIF detection, accurate statuses, and e
     const report = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
     assert.equal(report.firestoreServer.configured, false);
     assert.equal(report.firestoreServer.authMethod, 'none');
-    assert.equal(report.firestoreServer.status, 'UNCONFIGURED');
-    assert.equal(report.databaseProbe.status, 'UNCONFIGURED');
-    assert.equal(report.overallStatus, 'UNAVAILABLE');
+    assert.equal(report.firestoreServer.provider, null);
+    assert.equal(report.firestoreServer.status, 'error');
+    assert.equal(report.overallStatus, 'error');
+    const wifVar = report.workerEnv.variables.find((v) => v.name === 'FIRESTORE_GCP');
+    assert.equal(wifVar?.configured, false);
+    assert.equal(report.workerEnv.missingCriticalSecrets.includes('FIRESTORE_GCP'), true);
   });
 
-  await t.test('4. In-memory test store is reported as DEGRADED, never HEALTHY', async () => {
+  await t.test('4. In-memory test store is reported as degraded warning, never healthy', async () => {
     setFirestoreGcpFetcherForTest(null);
     resetInMemoryServerStoreForTest();
     const report = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
     assert.equal(report.firestoreServer.mode, 'in_memory');
     assert.equal(report.firestoreServer.authMethod, 'in_memory');
-    assert.equal(report.firestoreServer.status, 'DEGRADED');
+    assert.equal(report.firestoreServer.configured, false);
+    assert.equal(report.firestoreServer.status, 'warning');
     assert.equal(report.subscriptionSystem.persistenceMode, 'memory_dev');
   });
 });

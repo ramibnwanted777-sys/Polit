@@ -22,13 +22,6 @@ import {
   getPlatformSubscriptionSettings,
 } from './superAdminSystem';
 
-export type HealthDomainStatus =
-  | 'HEALTHY'
-  | 'DEGRADED'
-  | 'UNAVAILABLE'
-  | 'UNCONFIGURED'
-  | 'NOT ENABLED';
-
 export type EnvVariableClassification =
   | 'core_required'
   | 'feature_dependent'
@@ -49,9 +42,9 @@ export interface AdminSystemHealthReport {
   ok: boolean;
   runtime: 'cloudflare-workers' | 'express-node';
   checkedAt: string;
-  overallStatus: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE';
+  overallStatus: 'healthy' | 'degraded' | 'error';
   firebaseAuth: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     expectedProjectId: string;
     activeProjectId: string;
     databaseId: string;
@@ -66,15 +59,14 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   firestoreServer: FirestoreServerDiagnostics & {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     memoryFallbackActive: boolean;
   };
   databaseProbe: {
-    status: HealthDomainStatus;
     tested: boolean;
     ok: boolean;
     configured: boolean;
-    mode: FirestoreServerDiagnostics['mode'];
+    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
     authOk: boolean;
     writeOk: boolean;
     readOk: boolean;
@@ -84,7 +76,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   aiProviders: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'degraded' | 'unavailable';
     geminiEnvConfigured: boolean;
     encryptionSecretConfigured: boolean;
     encryptionSecretValid: boolean;
@@ -97,7 +89,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   metaIntegration: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'partial' | 'unconfigured' | 'error';
     configStatus: 'unconfigured' | 'partial' | 'configured' | 'error';
     hasAppId: boolean;
     hasAppSecret: boolean;
@@ -111,8 +103,8 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   subscriptionSystem: {
-    status: HealthDomainStatus;
-    persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
+    status: 'healthy' | 'degraded' | 'unavailable';
+    persistenceMode: 'wif_federated_credentials' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
     trialDurationDays?: number;
@@ -121,7 +113,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   webhooks: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'partial' | 'unconfigured';
     messengerWebhookUrl: string;
     verifyTokenConfigured: boolean;
     appSecretConfigured: boolean;
@@ -131,7 +123,7 @@ export interface AdminSystemHealthReport {
     error?: string;
   };
   workerEnv: {
-    status: HealthDomainStatus;
+    status: 'healthy' | 'warning' | 'error';
     variables: EnvVariablePresence[];
     missingCriticalSecrets: string[];
     wranglerCommands: string[];
@@ -163,12 +155,74 @@ function buildEnvPresenceList(): {
 } {
   const fsDiag = getFirestoreServerDiagnostics();
   const encVal = (getEnvVar('API_KEY_ENCRYPTION_SECRET') || '').trim();
+
   const wifActive = fsDiag.hasWifBinding && fsDiag.mode === 'wif_federated_credentials';
-  const serviceAccountNote = wifActive
+  const saNote = wifActive
     ? 'Not required: Direct WIF (FIRESTORE_GCP) is the active Firestore auth method.'
     : 'Legacy: not used by the Firestore REST client. Direct WIF is the supported auth method.';
 
   const variables: EnvVariablePresence[] = [
+    {
+      name: 'FIRESTORE_GCP',
+      category: 'firestore',
+      classification: 'core_required',
+      required: true,
+      configured: fsDiag.hasWifBinding,
+      note: fsDiag.hasWifBinding
+        ? `Direct WIF binding active (${fsDiag.wifBindingDetails.pool}/${fsDiag.wifBindingDetails.provider})`
+        : 'Cloudflare Direct WIF federated_credentials binding required for live Firestore REST auth',
+    },
+    {
+      name: 'FIREBASE_SERVICE_ACCOUNT_EMAIL',
+      category: 'firestore',
+      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      required: false,
+      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_EMAIL'),
+      note: saNote,
+    },
+    {
+      name: 'FIREBASE_PRIVATE_KEY',
+      category: 'firestore',
+      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      required: false,
+      configured: isEnvPresent('FIREBASE_PRIVATE_KEY'),
+      note: saNote,
+    },
+    {
+      name: 'FIREBASE_SERVICE_ACCOUNT_JSON',
+      category: 'firestore',
+      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      required: false,
+      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_JSON'),
+      note: saNote,
+    },
+    {
+      name: 'API_KEY_ENCRYPTION_SECRET',
+      category: 'security',
+      classification: 'core_required',
+      required: true,
+      configured: encVal.length >= 16,
+      note:
+        encVal.length > 0 && encVal.length < 16
+          ? 'Present but shorter than 16 characters'
+          : 'AES-256-GCM vault key for store & platform secrets',
+    },
+    {
+      name: 'GEMINI_API_KEY',
+      category: 'ai',
+      classification: 'feature_dependent',
+      required: false,
+      configured: isGeminiConfiguredOnServer(),
+      note: 'Needed only when Gemini is the selected active AI provider (Platform AI & voice services)',
+    },
+    {
+      name: 'SUPER_ADMIN_EMAIL',
+      category: 'security',
+      classification: 'optional',
+      required: false,
+      configured: isEnvPresent('SUPER_ADMIN_EMAIL'),
+      note: 'Optional extra Super Admin email; built-in allowlist and /admins roles stay active',
+    },
     {
       name: 'FIREBASE_PROJECT_ID',
       category: 'firebase_auth',
@@ -186,39 +240,12 @@ function buildEnvPresenceList(): {
       note: `Database ID: ${fsDiag.databaseId} (default (default) when unset)`,
     },
     {
-      name: 'API_KEY_ENCRYPTION_SECRET',
-      category: 'security',
-      classification: 'core_required',
-      required: true,
-      configured: encVal.length >= 16,
-      note:
-        encVal.length > 0 && encVal.length < 16
-          ? 'Present but shorter than 16 characters'
-          : 'AES-256-GCM vault key for store & platform secrets (Meta config, AI provider keys)',
-    },
-    {
-      name: 'GEMINI_API_KEY',
-      category: 'ai',
-      classification: 'feature_dependent',
-      required: false,
-      configured: isGeminiConfiguredOnServer(),
-      note: 'Needed only when Gemini is the selected active AI provider (Platform AI & voice services)',
-    },
-    {
       name: 'FIREBASE_API_KEY',
       category: 'firebase_auth',
       classification: 'feature_dependent',
       required: false,
       configured: isEnvPresent('FIREBASE_API_KEY') || isEnvPresent('VITE_FIREBASE_API_KEY'),
-      note: 'Optional: enables Identity Toolkit live token revocation check alongside Google X.509 certs',
-    },
-    {
-      name: 'SUPER_ADMIN_EMAIL',
-      category: 'security',
-      classification: 'optional',
-      required: false,
-      configured: isEnvPresent('SUPER_ADMIN_EMAIL'),
-      note: 'Optional extra Super Administrator email; built-in allowlist and /admins roles stay active',
+      note: 'Optional: enables Identity Toolkit live token status check alongside Google X.509 certs',
     },
     {
       name: 'ADMIN_EMAILS',
@@ -234,15 +261,7 @@ function buildEnvPresenceList(): {
       classification: 'optional',
       required: false,
       configured: isEnvPresent('SUPER_ADMIN_BOOTSTRAP_SECRET'),
-      note: 'Secret required for the one-time Super Admin bootstrap endpoint',
-    },
-    {
-      name: 'APP_URL',
-      category: 'app',
-      classification: 'feature_dependent',
-      required: false,
-      configured: isEnvPresent('APP_URL'),
-      note: 'Canonical public origin for Meta OAuth redirect and webhook URLs',
+      note: 'Secret required for one-time Super Admin bootstrap endpoint',
     },
     {
       name: 'META_APP_ID',
@@ -250,7 +269,7 @@ function buildEnvPresenceList(): {
       classification: 'feature_dependent',
       required: false,
       configured: isEnvPresent('META_APP_ID'),
-      note: 'Meta App ID fallback when not configured in the Super Admin vault',
+      note: 'Meta App ID fallback when not configured in Super Admin vault',
     },
     {
       name: 'META_APP_SECRET',
@@ -258,7 +277,7 @@ function buildEnvPresenceList(): {
       classification: 'feature_dependent',
       required: false,
       configured: isEnvPresent('META_APP_SECRET'),
-      note: 'Meta App Secret for OAuth and HMAC webhook signature validation',
+      note: 'Meta App Secret for OAuth & HMAC webhook validation',
     },
     {
       name: 'META_WEBHOOK_VERIFY_TOKEN',
@@ -277,30 +296,6 @@ function buildEnvPresenceList(): {
       note: 'Overrides the default daily Platform AI quota per business',
     },
     {
-      name: 'FIREBASE_SERVICE_ACCOUNT_EMAIL',
-      category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
-      required: false,
-      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_EMAIL'),
-      note: serviceAccountNote,
-    },
-    {
-      name: 'FIREBASE_PRIVATE_KEY',
-      category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
-      required: false,
-      configured: isEnvPresent('FIREBASE_PRIVATE_KEY'),
-      note: serviceAccountNote,
-    },
-    {
-      name: 'FIREBASE_SERVICE_ACCOUNT_JSON',
-      category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
-      required: false,
-      configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_JSON'),
-      note: serviceAccountNote,
-    },
-    {
       name: 'SUPABASE_URL',
       category: 'supabase',
       classification: 'legacy',
@@ -316,13 +311,23 @@ function buildEnvPresenceList(): {
       configured: isEnvPresent('SUPABASE_SERVICE_ROLE_KEY'),
       note: 'Optional/legacy: not needed while Firestore handles persistence',
     },
+    {
+      name: 'APP_URL',
+      category: 'app',
+      classification: 'feature_dependent',
+      required: false,
+      configured: isEnvPresent('APP_URL'),
+      note: 'Canonical public origin used for OAuth redirect & webhook URLs',
+    },
   ];
 
   const missingCriticalSecrets = variables
     .filter((v) => v.required && !v.configured)
     .map((v) => v.name);
 
-  const wranglerCommands = missingCriticalSecrets.map((name) => `npx wrangler secret put ${name}`);
+  const wranglerCommands = missingCriticalSecrets
+    .filter((name) => name !== 'FIRESTORE_GCP')
+    .map((name) => `npx wrangler secret put ${name}`);
 
   return { variables, missingCriticalSecrets, wranglerCommands };
 }
@@ -355,13 +360,12 @@ export async function getAdminSystemHealth(params: {
           (p) => p.enabled && !p.paused && p.hasCredentials
         ).length;
 
-        // A provider is only HEALTHY when it has credentials AND the vault key is valid.
-        const status: HealthDomainStatus =
+        const status: AdminSystemHealthReport['aiProviders']['status'] =
           connectedProviders > 0 && encryptionSecretValid
-            ? 'HEALTHY'
+            ? 'healthy'
             : geminiEnvConfigured || connectedProviders > 0
-            ? 'DEGRADED'
-            : 'UNCONFIGURED';
+            ? 'degraded'
+            : 'unavailable';
 
         const hasSamples = latencyRes.totalRecorded > 0;
 
@@ -380,7 +384,7 @@ export async function getAdminSystemHealth(params: {
         };
       } catch (err) {
         return {
-          status: geminiEnvConfigured ? 'DEGRADED' : 'UNAVAILABLE',
+          status: geminiEnvConfigured ? 'degraded' : 'unavailable',
           geminiEnvConfigured,
           encryptionSecretConfigured,
           encryptionSecretValid,
@@ -397,16 +401,15 @@ export async function getAdminSystemHealth(params: {
     (async (): Promise<AdminSystemHealthReport['metaIntegration']> => {
       try {
         const cfg = await getSanitizedMetaConfig();
-        const status: HealthDomainStatus =
-          cfg.configStatus === 'configured'
-            ? 'HEALTHY'
-            : cfg.configStatus === 'partial'
-            ? 'DEGRADED'
-            : cfg.configStatus === 'error'
-            ? 'UNAVAILABLE'
-            : 'UNCONFIGURED';
         return {
-          status,
+          status:
+            cfg.configStatus === 'configured'
+              ? 'healthy'
+              : cfg.configStatus === 'partial'
+              ? 'partial'
+              : cfg.configStatus === 'error'
+              ? 'error'
+              : 'unconfigured',
           configStatus: cfg.configStatus,
           hasAppId: Boolean(cfg.appId),
           hasAppSecret: cfg.hasAppSecret,
@@ -436,7 +439,7 @@ export async function getAdminSystemHealth(params: {
             : 'unconfigured';
 
         return {
-          status: cfgStatus === 'configured' ? 'HEALTHY' : cfgStatus === 'partial' ? 'DEGRADED' : 'UNCONFIGURED',
+          status: cfgStatus === 'configured' ? 'healthy' : cfgStatus,
           configStatus: cfgStatus,
           hasAppId,
           hasAppSecret,
@@ -457,25 +460,19 @@ export async function getAdminSystemHealth(params: {
         ]);
         const enabledPlansCount = plans.filter((p) => p.enabled).length;
         const persistenceMode: AdminSystemHealthReport['subscriptionSystem']['persistenceMode'] =
-          fsDiag.configured && fsDiag.mode === 'wif_federated_credentials'
-            ? 'firestore_rest'
-            : fsDiag.configured
-            ? 'memory_dev'
+          fsDiag.mode === 'wif_federated_credentials'
+            ? 'wif_federated_credentials'
             : memoryFallbackActive
             ? 'memory_dev'
             : 'unavailable';
 
-        const status: HealthDomainStatus =
-          persistenceMode === 'firestore_rest' && enabledPlansCount > 0
-            ? 'HEALTHY'
-            : persistenceMode === 'firestore_rest'
-            ? 'DEGRADED'
-            : persistenceMode === 'memory_dev'
-            ? 'DEGRADED'
-            : 'UNAVAILABLE';
-
         return {
-          status,
+          status:
+            persistenceMode === 'wif_federated_credentials' && enabledPlansCount > 0
+              ? 'healthy'
+              : persistenceMode === 'memory_dev'
+              ? 'degraded'
+              : 'unavailable',
           persistenceMode,
           plansCount: plans.length,
           enabledPlansCount,
@@ -485,7 +482,7 @@ export async function getAdminSystemHealth(params: {
         };
       } catch (err) {
         return {
-          status: 'UNAVAILABLE',
+          status: 'unavailable',
           persistenceMode: 'unavailable',
           plansCount: 0,
           enabledPlansCount: 0,
@@ -515,14 +512,12 @@ export async function getAdminSystemHealth(params: {
         const stores = await listMessengerStoreSummaries();
         const validTokenPagesCount = stores.filter((s) => s.tokenStatus === 'valid').length;
         const verifiedWebhookPagesCount = stores.filter((s) => s.webhookVerified).length;
-        const status: HealthDomainStatus =
+        const status: AdminSystemHealthReport['webhooks']['status'] =
           verifyTokenConfigured && appSecretConfigured
-            ? stores.length > 0
-              ? 'HEALTHY'
-              : 'DEGRADED'
+            ? 'healthy'
             : verifyTokenConfigured || appSecretConfigured
-            ? 'DEGRADED'
-            : 'UNCONFIGURED';
+            ? 'partial'
+            : 'unconfigured';
         return {
           status,
           messengerWebhookUrl,
@@ -535,7 +530,11 @@ export async function getAdminSystemHealth(params: {
       } catch (err) {
         return {
           status:
-            verifyTokenConfigured || appSecretConfigured ? 'DEGRADED' : 'UNCONFIGURED',
+            verifyTokenConfigured && appSecretConfigured
+              ? 'partial'
+              : verifyTokenConfigured || appSecretConfigured
+              ? 'partial'
+              : 'unconfigured',
           messengerWebhookUrl,
           verifyTokenConfigured,
           appSecretConfigured,
@@ -552,55 +551,41 @@ export async function getAdminSystemHealth(params: {
   const workerEnvDetails = buildEnvPresenceList();
   const lastProbe = globalProbeHolder.__opLastFirestoreProbe;
 
-  // Domain 1: Firebase Auth & JWT (Google X.509 verification is the active path).
-  const firebaseAuthStatus: HealthDomainStatus =
-    fbDiag.projectMismatch
-      ? 'UNAVAILABLE'
-      : certsHealth.reachable
-      ? 'HEALTHY'
+  const firebaseAuthStatus: AdminSystemHealthReport['firebaseAuth']['status'] =
+    fbDiag.projectMismatch || !certsHealth.reachable
+      ? 'error'
       : fbDiag.hasServerApiKey
-      ? 'DEGRADED'
-      : 'UNAVAILABLE';
+      ? 'healthy'
+      : 'warning';
 
-  // Domain 2: Firestore Server Auth (Direct WIF).
-  const firestoreStatus: HealthDomainStatus = fsDiag.hasWifBinding
+  const firestoreStatus: AdminSystemHealthReport['firestoreServer']['status'] = fsDiag.configured
     ? fsDiag.error
-      ? 'DEGRADED'
-      : 'HEALTHY'
-    : fsDiag.mode === 'in_memory'
-    ? 'DEGRADED'
-    : 'UNCONFIGURED';
+      ? 'warning'
+      : 'healthy'
+    : memoryFallbackActive
+    ? 'warning'
+    : 'error';
 
-  // Domain 3: Database Persistence Probe. HEALTHY only after real runtime verification.
-  const databaseProbeStatus: HealthDomainStatus = !fsDiag.configured
-    ? 'UNCONFIGURED'
-    : lastProbe
-    ? lastProbe.ok
-      ? 'HEALTHY'
-      : 'UNAVAILABLE'
-    : 'DEGRADED';
-
-  // Domain 8: Worker Environment Secrets.
-  const workerEnvStatus: HealthDomainStatus =
+  const workerEnvStatus: AdminSystemHealthReport['workerEnv']['status'] =
     workerEnvDetails.missingCriticalSecrets.length === 0
-      ? 'HEALTHY'
+      ? 'healthy'
       : fsDiag.configured
-      ? 'DEGRADED'
-      : 'UNAVAILABLE';
+      ? 'warning'
+      : 'error';
 
   const overallStatus: AdminSystemHealthReport['overallStatus'] =
-    firestoreStatus === 'UNCONFIGURED' ||
-    firebaseAuthStatus === 'UNAVAILABLE' ||
-    subSection.status === 'UNAVAILABLE'
-      ? 'UNAVAILABLE'
-      : workerEnvStatus !== 'HEALTHY' ||
-        aiSection.status !== 'HEALTHY' ||
-        firebaseAuthStatus === 'DEGRADED'
-      ? 'DEGRADED'
-      : 'HEALTHY';
+    firestoreStatus === 'error' ||
+    firebaseAuthStatus === 'error' ||
+    subSection.status === 'unavailable'
+      ? 'error'
+      : workerEnvStatus !== 'healthy' ||
+        aiSection.status !== 'healthy' ||
+        firebaseAuthStatus !== 'healthy'
+      ? 'degraded'
+      : 'healthy';
 
   return {
-    ok: overallStatus !== 'UNAVAILABLE',
+    ok: overallStatus !== 'error',
     runtime: params.runtime,
     checkedAt,
     overallStatus,
@@ -626,7 +611,6 @@ export async function getAdminSystemHealth(params: {
     },
     databaseProbe: lastProbe
       ? {
-          status: databaseProbeStatus,
           tested: true,
           ok: lastProbe.ok,
           configured: lastProbe.configured,
@@ -640,7 +624,6 @@ export async function getAdminSystemHealth(params: {
           error: lastProbe.error,
         }
       : {
-          status: databaseProbeStatus,
           tested: false,
           ok: false,
           configured: fsDiag.configured,
@@ -650,7 +633,7 @@ export async function getAdminSystemHealth(params: {
           readOk: false,
           deleteOk: false,
           error: fsDiag.configured
-            ? 'Run the live Firestore persistence probe to verify end-to-end write/read.'
+            ? 'Run live Firestore persistence probe to verify end-to-end WIF write/read/delete.'
             : fsDiag.error,
         },
     aiProviders: aiSection,

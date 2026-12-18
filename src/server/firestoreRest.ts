@@ -1,4 +1,4 @@
-import { getEnvVar, getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcpFetcher } from './runtimeEnv';
+import { getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcpFetcher } from './runtimeEnv';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -7,12 +7,15 @@ export type FirestoreServerAuthMethod = 'direct_wif' | 'in_memory' | 'none';
 export interface FirestoreServerDiagnostics {
   configured: boolean;
   mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+  configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
   authMethod: FirestoreServerAuthMethod;
   provider: 'cloudflare_federated_credentials' | null;
   projectId: string;
   databaseId: string;
   hasWifBinding: boolean;
+  missingSecrets: string[];
   wifBindingDetails: {
+    binding: string;
     pool: string;
     provider: string;
     workloadIdentityProvider: string;
@@ -21,10 +24,6 @@ export interface FirestoreServerDiagnostics {
   error?: string;
   cloudflareGuide: string[];
 }
-
-export const WIF_WORKLOAD_IDENTITY_PROVIDER =
-  'projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider';
-export const WIF_WORKER_SUBJECT = 'worker:04357f3184d14f82886e25a7b40aa406';
 
 export interface FirestoreLiveProbeResult {
   ok: boolean;
@@ -71,8 +70,12 @@ export function resetInMemoryServerStoreForTest(): void {
   globalStoreHolder.__opServerMemoryStore = new Map();
 }
 
+export function hasRealFirestoreWifBinding(): boolean {
+  return getFirestoreGcpFetcher() !== null;
+}
+
 export function isFirestoreServerConfigured(): boolean {
-  return getFirestoreGcpFetcher() !== null || isInMemoryServerStoreEnabledForTest();
+  return hasRealFirestoreWifBinding() || isInMemoryServerStoreEnabledForTest();
 }
 
 export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
@@ -82,40 +85,48 @@ export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
   const databaseId = getFirebaseDatabaseId();
 
   let mode: FirestoreServerDiagnostics['mode'] = 'unconfigured';
+  let configSource: FirestoreServerDiagnostics['configSource'] = 'none';
   let authMethod: FirestoreServerAuthMethod = 'none';
   let provider: FirestoreServerDiagnostics['provider'] = null;
   if (fetcher !== null) {
     mode = 'wif_federated_credentials';
+    configSource = 'wif_federated_credentials';
     authMethod = 'direct_wif';
     provider = 'cloudflare_federated_credentials';
   } else if (memoryAllowed) {
     mode = 'in_memory';
+    configSource = 'in_memory';
     authMethod = 'in_memory';
   }
 
   return {
-    configured: mode !== 'unconfigured',
+    configured: mode === 'wif_federated_credentials',
     mode,
+    configSource,
     authMethod,
     provider,
     projectId,
     databaseId,
     hasWifBinding: fetcher !== null,
+    missingSecrets: fetcher !== null ? [] : ['FIRESTORE_GCP'],
     wifBindingDetails: {
+      binding: 'FIRESTORE_GCP',
       pool: 'cloudflare-pool',
       provider: 'cloudflare-provider',
-      workloadIdentityProvider: WIF_WORKLOAD_IDENTITY_PROVIDER,
-      workerSubject: WIF_WORKER_SUBJECT,
+      workloadIdentityProvider:
+        'projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider',
+      workerSubject: 'worker:04357f3184d14f82886e25a7b40aa406',
     },
     error:
       mode === 'unconfigured'
         ? 'FIRESTORE_SERVER_NOT_CONFIGURED / FIRESTORE_WIF_NOT_CONFIGURED: FIRESTORE_GCP federated credential binding is missing from Worker environment.'
+        : mode === 'in_memory'
+        ? 'Using local in-memory test store (FIRESTORE_GCP WIF binding not attached).'
         : undefined,
     cloudflareGuide: [
-      'Cloudflare Direct Workload Identity Federation (WIF) is the active Firestore authentication method (wrangler.jsonc -> federated_credentials).',
-      `Binding: FIRESTORE_GCP -> ${WIF_WORKLOAD_IDENTITY_PROVIDER}`,
-      `Worker subject: ${WIF_WORKER_SUBJECT} (GCP role roles/datastore.user on project order-pilot-ai-972df).`,
-      'No Service Account email, private key, or JSON is required while Direct WIF is bound.',
+      'Cloudflare Direct Workload Identity Federation (WIF) is configured via wrangler.jsonc federated_credentials.',
+      'Ensure FIRESTORE_GCP binding is bound to projects/562604228245/locations/global/workloadIdentityPools/cloudflare-pool/providers/cloudflare-provider.',
+      'No manual Service Account private keys or JWT exchanges are used in production.',
     ],
   };
 }
@@ -435,17 +446,26 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
     });
     if (writeResp.status === 401 || writeResp.status === 403) {
       const txt = await writeResp.text().catch(() => '');
-      throw new Error(`Firestore WIF authentication failed (${writeResp.status}): ${txt.slice(0, 300)}`);
+      throw new Error(
+        `Firestore WIF auth/permission rejected (${writeResp.status}): ${txt.slice(0, 300)}`
+      );
     }
     if (!writeResp.ok) {
+      authOk = true;
       const txt = await writeResp.text().catch(() => '');
       throw new Error(`Firestore write probe failed (${writeResp.status}): ${txt.slice(0, 300)}`);
     }
-    // Authentication is only reported as passed after Firestore accepted the request.
     authOk = true;
     writeOk = true;
 
     const readResp = await firestoreWifFetch(docUrl, { method: 'GET' });
+    if (readResp.status === 401 || readResp.status === 403) {
+      authOk = false;
+      const txt = await readResp.text().catch(() => '');
+      throw new Error(
+        `Firestore WIF read auth/permission rejected (${readResp.status}): ${txt.slice(0, 300)}`
+      );
+    }
     if (!readResp.ok) {
       const txt = await readResp.text().catch(() => '');
       throw new Error(`Firestore read probe failed (${readResp.status}): ${txt.slice(0, 300)}`);
@@ -458,10 +478,13 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
     readOk = true;
 
     const delResp = await firestoreWifFetch(docUrl, { method: 'DELETE' });
+    if (delResp.status === 401 || delResp.status === 403) {
+      authOk = false;
+    }
     deleteOk = delResp.ok || delResp.status === 404;
 
     return {
-      ok: authOk && writeOk && readOk,
+      ok: authOk && writeOk && readOk && deleteOk,
       configured: true,
       mode: 'wif_federated_credentials',
       projectId,
@@ -472,6 +495,9 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
       deleteOk,
       latencyMs: Date.now() - startedAt,
       checkedAt,
+      error: !deleteOk
+        ? `Firestore probe cleanup DELETE failed (${delResp.status}).`
+        : undefined,
     };
   } catch (err) {
     return {

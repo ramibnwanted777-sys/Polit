@@ -58,8 +58,15 @@ export function setWorkerEnv(env?: WorkerEnv | Record<string, unknown>): void {
     }
   }
   globalEnvHolder.__orderPilotWorkerEnv = next;
-  if ('FIRESTORE_GCP' in env && env.FIRESTORE_GCP && typeof (env.FIRESTORE_GCP as any).fetch === 'function') {
+  if (
+    'FIRESTORE_GCP' in env &&
+    env.FIRESTORE_GCP &&
+    typeof (env.FIRESTORE_GCP as { fetch?: unknown }).fetch === 'function'
+  ) {
     globalEnvHolder.__orderPilotFirestoreGcpFetcher = env.FIRESTORE_GCP as FirestoreFetcher;
+  } else {
+    // Fail-closed: never leak a previous request's WIF binding if the current env lacks FIRESTORE_GCP.
+    globalEnvHolder.__orderPilotFirestoreGcpFetcher = null;
   }
 }
 
