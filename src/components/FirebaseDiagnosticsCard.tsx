@@ -46,6 +46,8 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
   onHealthUpdated,
 }) => {
   const isAr = language === 'ar';
+  const isFr = language === 'fr';
+  const L = (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en);
   const diag = getFirebaseRuntimeDiagnostics();
   const [modalOpen, setModalOpen] = useState(false);
   const [testingClient, setTestingClient] = useState(false);
@@ -76,12 +78,16 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
       setClientStatus({
         ok,
         detail: ok
-          ? isAr
-            ? 'اتصال المتصفح (Client SDK) بـ Firestore يعمل بنجاح.'
-            : 'Browser client SDK connection to Firestore verified.'
-          : isAr
-          ? 'تعذر الاتصال بـ Firestore من المتصفح.'
-          : 'Browser client SDK Firestore test failed.',
+          ? L(
+              'اتصال المتصفح (Client SDK) بـ Firestore يعمل بنجاح.',
+              'Connexion du SDK client (navigateur) à Firestore vérifiée.',
+              'Browser client SDK connection to Firestore verified.'
+            )
+          : L(
+              'تعذر الاتصال بـ Firestore من المتصفح.',
+              'Échec du test Firestore du SDK client.',
+              'Browser client SDK Firestore test failed.'
+            ),
       });
     } catch (err) {
       setClientStatus({
@@ -122,13 +128,17 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
         latencyMs: data.latencyMs,
         detail:
           res.ok && data.ok
-            ? isAr
-              ? `نجحت مصادقة Direct WIF والكتابة والقراءة والحذف الحقيقي في Firestore (${data.latencyMs ?? 0}ms).`
-              : `Direct WIF auth + real Firestore write, readback, and cleanup succeeded (${data.latencyMs ?? 0}ms).`
+            ? L(
+                `نجحت مصادقة Direct WIF والكتابة والقراءة والحذف الحقيقي في Firestore (${data.latencyMs ?? 0}ms).`,
+                `Authentification Direct WIF + écriture, relecture et suppression Firestore réelles réussies (${data.latencyMs ?? 0}ms).`,
+                `Direct WIF auth + real Firestore write, readback, and cleanup succeeded (${data.latencyMs ?? 0}ms).`
+              )
             : data.error ||
-              (isAr
-                ? 'فشل اختبار الكتابة والقراءة الحقيقي على الخادم.'
-                : 'Live server Firestore write/read probe failed.'),
+              L(
+                'فشل اختبار الكتابة والقراءة الحقيقي على الخادم.',
+                'Le test réel d’écriture/lecture Firestore côté serveur a échoué.',
+                'Live server Firestore write/read probe failed.'
+              ),
       });
       await onHealthUpdated?.();
     } catch (err) {
@@ -152,21 +162,36 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
     ? 'warning'
     : 'danger';
 
+  const probe = systemHealth?.databaseProbe;
+  const authVerified = Boolean(
+    fsServer?.configured &&
+      (fsServer.authenticationVerified || (probe?.tested && probe?.authOk))
+  );
+  const persistenceVerified = Boolean(
+    fsServer?.configured && (fsServer.persistenceVerified || probe?.ok)
+  );
+  const lastSuccessAt =
+    fsServer?.lastSuccessfulProbeAt || (probe?.ok ? probe?.checkedAt || probe?.lastSuccessAt : probe?.lastSuccessAt);
+
   const serverStatusText = !fsServer
-    ? isAr
-      ? 'بانتظار فحص الخادم'
-      : 'Pending Server Check'
-    : fsServer.configured
-    ? isAr
-      ? 'موثّق (Direct WIF)'
-      : 'Authenticated (Direct WIF)'
-    : fsServer.memoryFallbackActive
-    ? isAr
-      ? 'وضع التطوير المحلي'
-      : 'Local Dev Memory'
-    : isAr
-    ? 'ربط WIF غير مهيأ'
-    : 'FIRESTORE_WIF_NOT_CONFIGURED';
+    ? L('بانتظار فحص الخادم', 'Vérification serveur en attente', 'Pending Server Check')
+    : !fsServer.configured
+    ? fsServer.memoryFallbackActive
+      ? L('وضع التطوير المحلي', 'Mémoire locale de développement', 'Local Dev Memory')
+      : 'FIRESTORE_WIF_NOT_CONFIGURED'
+    : authVerified && persistenceVerified
+    ? L('موثّق ومُتحقق (Direct WIF)', 'Authentifié et vérifié (Direct WIF)', 'Authenticated & Verified (Direct WIF)')
+    : authVerified
+    ? L(
+        'موثّق (التخزين غير مُتحقق)',
+        'Authentifié (persistance non vérifiée)',
+        'Authenticated (Persistence Not Verified)'
+      )
+    : L(
+        'ربط WIF مهيأ (المصادقة غير مُتحققة)',
+        'Liaison WIF configurée (auth non vérifiée)',
+        'WIF Binding Configured (Auth Not Verified)'
+      );
 
   return (
     <>
@@ -175,7 +200,11 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
           <div className="flex items-center gap-2">
             <Flame className="w-5 h-5 text-[#FF7A36]" />
             <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
-              {isAr ? 'تشخيص مصادقة Firebase و Firestore على الخادم' : 'Firebase Auth & Server Firestore Diagnostics'}
+              {L(
+                'تشخيص مصادقة Firebase و Firestore على الخادم',
+                'Diagnostic Firebase Auth et Firestore côté serveur',
+                'Firebase Auth & Server Firestore Diagnostics'
+              )}
             </h2>
           </div>
           <StatusLabel tone={serverTone} label={serverStatusText} />
@@ -184,7 +213,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'المشروع المعتمد / النشط' : 'Expected / Active Project'}
+              {L('المشروع / قاعدة البيانات', 'Projet / Base de données', 'Project / Database')}
             </div>
             <div className="font-mono font-bold truncate">
               {fbAuth?.activeProjectId || diag.activeProjectId || EXPECTED_FIREBASE_PROJECT_ID}
@@ -196,33 +225,37 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
 
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'مصادقة الخادم (Direct WIF)' : 'Server Firestore Auth (Direct WIF)'}
+              {L('طريقة المصادقة', 'Méthode d’authentification', 'Authentication Method')}
             </div>
             <div className="font-semibold">
               {fsServer
-                ? fsServer.hasWifBinding
-                  ? `WIF (${fsServer.wifBindingDetails?.binding || 'FIRESTORE_GCP'})`
+                ? fsServer.authMethod === 'direct_wif'
+                  ? 'Direct WIF'
                   : fsServer.memoryFallbackActive
-                  ? isAr
-                    ? 'ذاكرة محلية للاختبار'
-                    : 'Local In-Memory Store'
-                  : isAr
-                  ? 'ربط FIRESTORE_GCP مفقود'
-                  : 'Missing FIRESTORE_GCP Binding'
+                  ? L('ذاكرة محلية للاختبار', 'Mémoire locale de test', 'Local In-Memory Store')
+                  : fsServer.authMethod === 'in_memory'
+                  ? 'In-Memory (Test)'
+                  : L('غير مهيأ', 'Non configuré', 'Not Configured')
+                : '—'}
+            </div>
+            <div className="text-[11px] text-[#667085] truncate">
+              Provider:{' '}
+              {fsServer?.provider === 'cloudflare_federated_credentials'
+                ? 'Cloudflare Federated Credentials'
+                : fsServer?.hasWifBinding
+                ? 'Cloudflare Federated Credentials'
                 : '—'}
             </div>
             <div className="text-[11px] text-[#667085] truncate">
               {fsServer?.wifBindingDetails
-                ? `${fsServer.wifBindingDetails.pool}/${fsServer.wifBindingDetails.provider}`
-                : isAr
-                ? 'بدون مفتاح خاص (No Private Key)'
-                : 'No private key / JWT'}
+                ? `${fsServer.wifBindingDetails.binding}: ${fsServer.wifBindingDetails.pool}/${fsServer.wifBindingDetails.provider}`
+                : L('بدون مفتاح خاص', 'Sans clé privée', 'No private key')}
             </div>
           </div>
 
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'وضع التحقق من التوكن' : 'JWT Verifier Mode'}
+              {L('وضع التحقق من التوكن', 'Mode de vérification JWT', 'JWT Verifier Mode')}
             </div>
             <div className="font-mono text-[11px] font-semibold">
               {fbAuth?.jwtVerificationMode || publicDiag?.jwtVerificationMode || '—'}
@@ -234,24 +267,69 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
                   : 'X.509 Certs unreachable'
                 : `${authMode}${authEmail ? ` (${authEmail})` : ''}`}
             </div>
+            <div className="text-[11px] text-[#667085] truncate">
+              {L('مفتاح الخادم الاختياري FIREBASE_API_KEY:', 'Clé serveur optionnelle FIREBASE_API_KEY :', 'Optional server FIREBASE_API_KEY:')}{' '}
+              {fbAuth ? (fbAuth.hasServerApiKey ? 'SET' : 'NOT SET') : '—'}
+            </div>
           </div>
 
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'تطبيق الويب (Client SDK)' : 'Web App Client SDK'}
+              {L('تطبيق الويب (Client SDK)', 'Application Web (SDK client)', 'Web App Client SDK')}
             </div>
             <div className="font-semibold">
               {diag.isConfigured
-                ? isAr
-                  ? 'مفاتيح المتصفح مهيأة'
-                  : 'Client Config Ready'
-                : diag.status}
+                ? L('مفاتيح المتصفح مهيأة', 'Configuration client prête', 'Client Config Ready')
+                : diag.status === 'project_mismatch'
+                ? L('مشروع غير مطابق', 'Projet incorrect', 'Project Mismatch')
+                : L('إعداد Web App ناقص', 'Configuration Web App manquante', 'Web App Config Missing')}
             </div>
             <div className="text-[11px] text-[#667085]">
-              {authEmail || authMode}
+              {diag.isConfigured
+                ? `Project: ${diag.activeProjectId}${authEmail ? ` · ${authEmail}` : ''}`
+                : `${!diag.hasApiKey ? 'apiKey ' : ''}${!diag.hasAppId ? 'appId ' : ''}${
+                    !diag.hasApiKey || !diag.hasAppId ? L('مفقود', 'manquant', 'missing') : ''
+                  } · ${diag.activeProjectId || L('غير مضبوط', 'non défini', 'unset')}`}
             </div>
           </div>
         </div>
+
+        {fsServer && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
+              <div className="text-[#667085] dark:text-[#A8B3C7]">
+                {L('مصادقة WIF (طلب حقيقي)', 'Auth WIF (requête réelle)', 'WIF Auth (Real Request)')}
+              </div>
+              <div className={authVerified ? 'font-bold text-emerald-700 dark:text-emerald-300' : 'font-bold text-amber-700 dark:text-amber-300'}>
+                {authVerified ? L('مُتحققة', 'Vérifiée', 'Verified') : L('غير مُتحققة بعد', 'Non vérifiée', 'Not Verified Yet')}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
+              <div className="text-[#667085] dark:text-[#A8B3C7]">
+                {L('استمرارية Firestore (كتابة/قراءة/حذف)', 'Persistance Firestore (écriture/lecture/suppression)', 'Firestore Persistence (Write/Read/Delete)')}
+              </div>
+              <div className={persistenceVerified ? 'font-bold text-emerald-700 dark:text-emerald-300' : 'font-bold text-amber-700 dark:text-amber-300'}>
+                {persistenceVerified ? L('مُتحققة', 'Vérifiée', 'Verified') : L('غير مُتحققة', 'Non vérifiée', 'Not Verified')}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
+              <div className="text-[#667085] dark:text-[#A8B3C7]">
+                {L('آخر فحص ناجح', 'Dernier test réussi', 'Last Successful Probe')}
+              </div>
+              <div className="font-mono text-[11px] font-semibold">
+                {lastSuccessAt ? new Date(lastSuccessAt).toLocaleString() : L('لا يوجد', 'Aucun', 'N/A')}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
+              <div className="text-[#667085] dark:text-[#A8B3C7]">
+                {L('سبب الفشل', 'Raison de l’échec', 'Failure Reason')}
+              </div>
+              <div className="text-[11px] font-semibold break-words">
+                {probe?.error || fsServer.error || L('لا يوجد', 'Aucune', 'None')}
+              </div>
+            </div>
+          </div>
+        )}
 
         {fsServer && !fsServer.configured && (
           <div className="p-4 rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-red-950/30 text-xs space-y-2.5">
@@ -265,7 +343,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             </div>
             {(fsServer.missingSecrets ?? []).length > 0 && (
               <div className="text-[#7A271A] dark:text-red-200">
-                {isAr ? 'الربط المطلوب في Cloudflare Worker:' : 'Required Cloudflare Worker binding:'}{' '}
+                {L('الربط المطلوب في Cloudflare Worker:', 'Liaison Cloudflare Worker requise :', 'Required Cloudflare Worker binding:')}{' '}
                 <span className="font-mono font-bold">{(fsServer.missingSecrets ?? []).join(', ')}</span>
               </div>
             )}
@@ -298,10 +376,10 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
               <span>{serverProbe.detail}</span>
             </div>
             <div className="flex flex-wrap gap-3 text-[11px]">
-              <span>OAuth2 Auth: {serverProbe.authOk ? 'PASS' : 'FAIL'}</span>
-              <span>Write: {serverProbe.writeOk ? 'PASS' : 'FAIL'}</span>
-              <span>Readback: {serverProbe.readOk ? 'PASS' : 'FAIL'}</span>
-              <span>Cleanup Delete: {serverProbe.deleteOk ? 'PASS' : 'FAIL'}</span>
+              <span>{L('المصادقة', 'Auth', 'Auth')}: {serverProbe.authOk === true ? 'PASS' : serverProbe.authOk === false ? 'FAIL' : 'N/A'}</span>
+              <span>{L('الكتابة', 'Écriture', 'Write')}: {serverProbe.writeOk === true ? 'PASS' : serverProbe.writeOk === false ? 'FAIL' : 'N/A'}</span>
+              <span>{L('إعادة القراءة', 'Relecture', 'Readback')}: {serverProbe.readOk === true ? 'PASS' : serverProbe.readOk === false ? 'FAIL' : 'N/A'}</span>
+              <span>{L('حذف التنظيف', 'Suppression', 'Cleanup Delete')}: {serverProbe.deleteOk === true ? 'PASS' : serverProbe.deleteOk === false ? 'FAIL' : 'N/A'}</span>
             </div>
           </div>
         )}
@@ -332,7 +410,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             onClick={handleTestServerPersistence}
             icon={<Database className="w-3.5 h-3.5" />}
           >
-            {isAr ? 'اختبار كتابة/قراءة Firestore على الخادم' : 'Run Live Server DB Test'}
+            {L('اختبار كتابة/قراءة Firestore على الخادم', 'Tester écriture/lecture Firestore sur le serveur', 'Run Live Server DB Test')}
           </Button>
           <Button
             type="button"
@@ -342,7 +420,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             onClick={handleTestClientSdk}
             icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            {isAr ? 'اختبار اتصال المتصفح' : 'Test Client SDK'}
+            {L('اختبار اتصال المتصفح', 'Tester le SDK client', 'Test Client SDK')}
           </Button>
           <Button
             type="button"
@@ -351,7 +429,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             onClick={() => setModalOpen(true)}
             icon={<Settings2 className="w-3.5 h-3.5" />}
           >
-            {isAr ? 'إعدادات تطبيق الويب' : 'Web App Config'}
+            {L('إعدادات تطبيق الويب', 'Configuration Web App', 'Web App Config')}
           </Button>
         </div>
       </Card>

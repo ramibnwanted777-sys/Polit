@@ -140,6 +140,7 @@ import {
   getPaymentInstructions,
   getPlanById,
   getPlatformSubscriptionSettings,
+  getAllRegisteredBusinesses,
   getRegisteredBusiness,
   grantAdminRole,
   listStoreNotifications,
@@ -823,6 +824,10 @@ export function createWorkerApp() {
     return c.json({ ok: true, users: await getAllUsersSummary() });
   });
 
+  app.get('/api/admin/businesses', requireAdmin, async (c) => {
+    return c.json({ ok: true, businesses: await getAllRegisteredBusinesses() });
+  });
+
   app.post('/api/admin/users/status', requireSuper, async (c) => {
     const admin = c.get('adminUser');
     const { uid, status, reason } = await readJsonBody<{
@@ -1118,7 +1123,7 @@ export function createWorkerApp() {
     return c.json({ ok: true, subscriptions: await getAllSubscriptions() });
   });
 
-  app.post('/api/admin/subscriptions/assign', requireAdmin, async (c) => {
+  app.post('/api/admin/subscriptions/assign', requireSuper, async (c) => {
     const admin = c.get('adminUser');
     const body = await readJsonBody<{
       businessId?: string;
@@ -1146,7 +1151,7 @@ export function createWorkerApp() {
     return c.json({ ok: true, subscription: sub });
   });
 
-  app.post('/api/admin/subscriptions/status', requireAdmin, async (c) => {
+  app.post('/api/admin/subscriptions/status', requireSuper, async (c) => {
     const admin = c.get('adminUser');
     const body = await readJsonBody<{
       businessId?: string;
@@ -1237,7 +1242,7 @@ export function createWorkerApp() {
     return c.json({ ok: true, requests: await getAllPaymentRequests() });
   });
 
-  app.post('/api/admin/payment-requests/:id/review', requireAdmin, async (c) => {
+  app.post('/api/admin/payment-requests/:id/review', requireSuper, async (c) => {
     const admin = c.get('adminUser');
     const body = await readJsonBody<{
       status?: 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';

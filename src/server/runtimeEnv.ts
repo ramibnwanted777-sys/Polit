@@ -92,20 +92,19 @@ export function getEnvVar(key: string): string | undefined {
 }
 
 export function getFirebaseProjectId(): string {
-  const raw = (
-    getEnvVar('FIREBASE_PROJECT_ID') ||
-    getEnvVar('VITE_FIREBASE_PROJECT_ID') ||
-    ''
-  ).trim();
-  if (!raw || raw.includes('gen-lang-client-0647965242') || raw.includes('ai-studio-polit-')) {
+  // Backend always targets the production project. Ignore frontend VITE_* values
+  // and never route Firestore REST calls to a legacy or unexpected project.
+  const raw = (getEnvVar('FIREBASE_PROJECT_ID') || '').trim();
+  if (raw !== DEFAULT_FIREBASE_PROJECT_ID) {
     return DEFAULT_FIREBASE_PROJECT_ID;
   }
   return raw;
 }
 
 export function getFirebaseDatabaseId(): string {
-  return (
-    (getEnvVar('FIREBASE_DATABASE_ID') || getEnvVar('VITE_FIREBASE_DATABASE_ID') || '').trim() ||
-    DEFAULT_FIREBASE_DATABASE_ID
-  );
+  const raw = (getEnvVar('FIREBASE_DATABASE_ID') || '').trim();
+  if (!raw || raw.includes('ai-studio-polit-')) {
+    return DEFAULT_FIREBASE_DATABASE_ID;
+  }
+  return raw;
 }

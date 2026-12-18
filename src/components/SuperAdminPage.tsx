@@ -75,19 +75,9 @@ import type {
 import { getTranslations } from '../shared/i18n';
 import { AdminAiControlPage } from './AdminAiControlPage';
 import {
-  assignBusinessSubscriptionInFirestore,
   checkCurrentUserAdminStatusInFirestore,
-  deleteSubscriptionPlanInFirestore,
-  extendBusinessSubscriptionInFirestore,
-  grantAdminRoleInFirestore,
   loadAdminRolesFromFirestore,
   loadSuperAdminDashboardFromFirestore,
-  reviewPaymentRequestInFirestore,
-  revokeAdminRoleInFirestore,
-  seedDefaultPlansInFirestore,
-  updateBusinessSuspensionInFirestore,
-  updateUserStatusInFirestore,
-  upsertSubscriptionPlanInFirestore,
 } from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 import { MetaDiagnosticsModal } from './MetaDiagnosticsModal';
@@ -122,6 +112,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [users, setUsers] = useState<UserAccountSummary[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [subscriptions, setSubscriptions] = useState<BusinessSubscriptionRecord[]>([]);
+  const [businesses, setBusinesses] = useState<
+    Array<{
+      id: string;
+      ownerId: string;
+      ownerEmail?: string;
+      name: string;
+      category: string;
+      isSuspended: boolean;
+      suspendedReason?: string;
+      updatedAt?: string;
+      subscription?: BusinessSubscriptionRecord;
+    }>
+  >([]);
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [adminRoles, setAdminRoles] = useState<AdminUserRecord[]>([]);
@@ -349,29 +352,62 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const healthData = healthRes?.ok ? await healthRes.json().catch(() => ({})) : {};
       const platformAiAvailable = Boolean(healthData.platformAiAvailable ?? true);
 
-      // 2. Seed default plans in Firestore if empty (for Super Admin)
-      if (isSuper) {
-        await seedDefaultPlansInFirestore().catch(() => {});
-      }
-
-      // 3. Load live dashboard data from Firestore + backend stats/audit logs
+      // 2. Load live dashboard data. Server API data is authoritative and works even
+      // when browser Firestore reads are blocked or incomplete.
+      const emptyFirestoreDashboard = {
+        stats: {
+          totalUsers: 0,
+          totalBusinesses: 0,
+          activeBusinesses: 0,
+          suspendedBusinesses: 0,
+          activeSubscriptions: 0,
+          expiredSubscriptions: 0,
+          trialingSubscriptions: 0,
+          pendingPaymentRequests: 0,
+          totalRevenue: 0,
+          currency: 'DZD' as Currency,
+          platformAiAvailable,
+          totalAiRequests24h: 0,
+          totalAiTokens24h: 0,
+        },
+        users: [] as UserAccountSummary[],
+        businesses: [] as Array<{
+          id: string;
+          ownerId: string;
+          name: string;
+          category: string;
+          isSuspended: boolean;
+          suspendedReason?: string;
+          subscription?: BusinessSubscriptionRecord;
+        }>,
+        plans: [] as SubscriptionPlan[],
+        subscriptions: [] as BusinessSubscriptionRecord[],
+        paymentRequests: [] as PaymentRequest[],
+        auditLogs: [] as AdminAuditLog[],
+      };
       const [
         dashboard,
         serverStatsRes,
         serverAuditRes,
         serverSubsRes,
         serverPaymentsRes,
+        serverUsersRes,
+        serverPlansRes,
+        serverBusinessesRes,
         paymentInstrRes,
         trialSettingsRes,
         supportRes,
         latencyRes,
         systemHealthRes,
       ] = await Promise.all([
-        loadSuperAdminDashboardFromFirestore(platformAiAvailable),
+        loadSuperAdminDashboardFromFirestore(platformAiAvailable).catch(() => emptyFirestoreDashboard),
         authFetch('/api/admin/stats').catch(() => null),
         authFetch('/api/admin/audit-logs').catch(() => null),
         authFetch('/api/admin/subscriptions').catch(() => null),
         authFetch('/api/admin/payment-requests').catch(() => null),
+        authFetch('/api/admin/users').catch(() => null),
+        authFetch('/api/admin/plans').catch(() => null),
+        authFetch('/api/admin/businesses').catch(() => null),
         authFetch('/api/payment-instructions').catch(() => null),
         fetch('/api/subscription-settings').catch(() => null),
         authFetch('/api/admin/support/conversations').catch(() => null),
@@ -416,15 +452,89 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         (r) => r.status === 'PENDING' || r.status === 'PAYMENT_SUBMITTED' || r.status === 'UNDER_REVIEW'
       ).length;
 
+      const serverUsersData = serverUsersRes?.ok
+        ? ((await serverUsersRes.json().catch(() => ({}))) as { users?: UserAccountSummary[] })
+        : {};
+      const mergedUsersMap = new Map<string, UserAccountSummary>();
+      for (const u of dashboard.users) mergedUsersMap.set(u.uid, u);
+      for (const u of serverUsersData.users || []) {
+        mergedUsersMap.set(u.uid, { ...(mergedUsersMap.get(u.uid) || {}), ...u });
+      }
+      const mergedUsers = Array.from(mergedUsersMap.values());
+
+      const serverPlansData = serverPlansRes?.ok
+        ? ((await serverPlansRes.json().catch(() => ({}))) as { plans?: SubscriptionPlan[] })
+        : {};
+      const mergedPlansMap = new Map<string, SubscriptionPlan>();
+      for (const p of dashboard.plans) mergedPlansMap.set(p.id, p);
+      for (const p of serverPlansData.plans || []) mergedPlansMap.set(p.id, p);
+      const mergedPlans = Array.from(mergedPlansMap.values()).sort(
+        (a, b) => a.priceMonthly - b.priceMonthly
+      );
+
+      const serverBusinessesData = serverBusinessesRes?.ok
+        ? ((await serverBusinessesRes.json().catch(() => ({}))) as {
+            businesses?: Array<{
+              id: string;
+              ownerId: string;
+              ownerEmail?: string;
+              name: string;
+              category: string;
+              isSuspended: boolean;
+              suspendedReason?: string;
+              updatedAt?: string;
+              subscription?: BusinessSubscriptionRecord;
+            }>;
+          })
+        : {};
+      const mergedBusinessesMap = new Map<
+        string,
+        {
+          id: string;
+          ownerId: string;
+          ownerEmail?: string;
+          name: string;
+          category: string;
+          isSuspended: boolean;
+          suspendedReason?: string;
+          updatedAt?: string;
+          subscription?: BusinessSubscriptionRecord;
+        }
+      >();
+      for (const b of dashboard.businesses) mergedBusinessesMap.set(b.id, b);
+      for (const b of serverBusinessesData.businesses || []) {
+        mergedBusinessesMap.set(b.id, { ...(mergedBusinessesMap.get(b.id) || {}), ...b });
+      }
+      for (const s of mergedSubs) {
+        if (!mergedBusinessesMap.has(s.businessId)) {
+          mergedBusinessesMap.set(s.businessId, {
+            id: s.businessId,
+            ownerId: s.ownerId,
+            ownerEmail: s.ownerEmail,
+            name: s.businessName,
+            category: 'General',
+            isSuspended: s.status === 'suspended',
+            suspendedReason: s.suspendedReason,
+            updatedAt: s.updatedAt,
+            subscription: s,
+          });
+        } else {
+          const existing = mergedBusinessesMap.get(s.businessId)!;
+          if (!existing.subscription) existing.subscription = s;
+        }
+      }
+
       setStats({
         ...dashboard.stats,
+        ...(serverStatsData?.stats || {}),
         pendingPaymentRequests: pendingPaymentsCount,
         platformAiAvailable: aiStats?.platformAiAvailable ?? platformAiAvailable,
         totalAiRequests24h: aiStats?.totalAiRequests24h ?? 0,
         totalAiTokens24h: aiStats?.totalAiTokens24h ?? 0,
       });
-      setUsers(dashboard.users);
-      setPlans(dashboard.plans);
+      setUsers(mergedUsers);
+      setPlans(mergedPlans);
+      setBusinesses(Array.from(mergedBusinessesMap.values()));
       setSubscriptions(mergedSubs);
       setPaymentRequests(mergedPayments);
       setAuditLogs(mergedAuditLogs);
@@ -474,7 +584,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
       if (isSuper) {
         const [rolesList, , messengerDiagRes] = await Promise.all([
-          loadAdminRolesFromFirestore().catch(() => []),
+          authFetch('/api/admin/roles')
+            .then(async (r) =>
+              r.ok
+                ? (((await r.json().catch(() => ({}))) as { roles?: AdminUserRecord[] }).roles || [])
+                : await loadAdminRolesFromFirestore().catch(() => [])
+            )
+            .catch(() => loadAdminRolesFromFirestore().catch(() => [])),
           loadMetaAdminConfig(),
           authFetch('/api/admin/meta/messenger-diagnostics', {
             method: 'POST',
@@ -584,14 +700,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }
       ).catch(() => null);
 
-      const reviewData = reviewRes
-        ? ((await reviewRes.json().catch(() => ({}))) as { ok?: boolean; error?: string })
-        : {};
-
-      const missingOnServer =
-        reviewRes && !reviewRes.ok && reviewData.error === 'Payment request not found.';
-
-      if (reviewRes && !reviewRes.ok && !missingOnServer) {
+      if (!reviewRes) {
+        onToast(
+          language === 'ar'
+            ? 'تعذر الاتصال بالخادم. لم يتم اعتماد طلب الدفع.'
+            : 'Server unreachable. Payment was not approved.',
+          'error'
+        );
+        return;
+      }
+      const reviewData = (await reviewRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!reviewRes.ok || reviewData.ok === false) {
         onToast(
           reviewData.error ||
             (language === 'ar' ? 'رفض الخادم اعتماد طلب الدفع.' : 'Server rejected payment approval.'),
@@ -600,36 +722,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         return;
       }
 
-      // Sync to Firestore client view (best effort if server already persisted or authoritative when request was Firestore-only)
-      try {
-        await reviewPaymentRequestInFirestore({
-          request: approvalModalRequest,
-          status: 'APPROVED',
-          adminNotes: notes,
-          durationDays: approvalDuration,
-          plans,
-        });
-      } catch (fsErr) {
-        if (missingOnServer || !reviewRes) {
-          throw fsErr;
-        }
-      }
-
-      if (missingOnServer) {
-        await authFetch('/api/admin/subscriptions/assign', {
-          method: 'POST',
-          body: JSON.stringify({
-            businessId: approvalModalRequest.businessId,
-            businessName: approvalModalRequest.businessName,
-            ownerEmail: approvalModalRequest.ownerEmail,
-            planId: approvalModalRequest.planId,
-            billingCycle: approvalModalRequest.billingCycle,
-            durationDays: approvalDuration,
-            notes,
-          }),
-        }).catch(() => {});
-      }
-
+      // Server is authoritative. Do not mirror to Firestore or report success on failure.
       onToast(
         language === 'ar'
           ? `تم تأكيد الدفع وتفعيل اشتراك ${approvalModalRequest.businessName} بنجاح!`
@@ -668,28 +761,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }
       ).catch(() => null);
 
-      const reviewData = reviewRes
-        ? ((await reviewRes.json().catch(() => ({}))) as { ok?: boolean; error?: string })
-        : {};
-      const missingOnServer =
-        reviewRes && !reviewRes.ok && reviewData.error === 'Payment request not found.';
-
-      if (reviewRes && !reviewRes.ok && !missingOnServer) {
-        onToast(reviewData.error || 'Failed to reject payment request.', 'error');
+      if (!reviewRes) {
+        onToast(
+          language === 'ar'
+            ? 'تعذر الاتصال بالخادم. لم يتم رفض طلب الدفع.'
+            : 'Server unreachable. Payment request was not rejected.',
+          'error'
+        );
         return;
       }
-
-      try {
-        await reviewPaymentRequestInFirestore({
-          request: rejectionModalRequest,
-          status: 'REJECTED',
-          adminNotes: rejectionNotes.trim(),
-          plans,
-        });
-      } catch (fsErr) {
-        if (missingOnServer || !reviewRes) {
-          throw fsErr;
-        }
+      const reviewData = (await reviewRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!reviewRes.ok || reviewData.ok === false) {
+        onToast(reviewData.error || 'Failed to reject payment request.', 'error');
+        return;
       }
 
       onToast(language === 'ar' ? 'تم رفض طلب الدفع مع تسجيل السبب.' : 'Payment request rejected.', 'info');
@@ -883,13 +970,12 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
     setActionBusy(true);
     try {
-      const saved = await upsertSubscriptionPlanInFirestore(editingPlan as SubscriptionPlan);
       const res = await authFetch('/api/admin/plans', {
         method: 'POST',
-        body: JSON.stringify(saved),
+        body: JSON.stringify(editingPlan),
       });
       await assertServerOk(res);
-      onToast(language === 'ar' ? 'تم حفظ الخطة في Firebase بنجاح.' : 'Subscription plan saved successfully.', 'success');
+      onToast(language === 'ar' ? 'تم حفظ الخطة بنجاح.' : 'Subscription plan saved successfully.', 'success');
       setPlanModalOpen(false);
       setEditingPlan(null);
       void refreshDashboard();
@@ -904,12 +990,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     setActionBusy(true);
     try {
       const serverRes = await authFetch(`/api/admin/plans/${planId}`, { method: 'DELETE' });
-      await assertServerOk(serverRes, true);
-      const res = await deleteSubscriptionPlanInFirestore(planId);
-      if (!res.ok) {
-        onToast(res.error || 'Failed to delete plan.', 'error');
-        return;
-      }
+      await assertServerOk(serverRes);
       onToast(language === 'ar' ? 'تم حذف الخطة.' : 'Plan deleted.', 'success');
       void refreshDashboard();
     } catch (err) {
@@ -932,11 +1013,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }),
       });
       await assertServerOk(res);
-      await updateUserStatusInFirestore({
-        uid: userActionModal.user.uid,
-        status: userActionModal.targetStatus,
-        reason: suspensionReason.trim(),
-      });
 
       onToast(
         language === 'ar'
@@ -958,7 +1034,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!assignSubModal) return;
     setActionBusy(true);
     try {
-      const plan = plans.find((p) => p.id === assignPlanId) || plans[0];
       const durationDays = assignCycle === 'yearly' ? 365 : 30;
       const res = await authFetch('/api/admin/subscriptions/assign', {
         method: 'POST',
@@ -971,13 +1046,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }),
       });
       await assertServerOk(res);
-      await assignBusinessSubscriptionInFirestore({
-        businessId: assignSubModal.businessId,
-        businessName: assignSubModal.businessName,
-        plan,
-        billingCycle: assignCycle,
-        durationDays,
-      });
 
       onToast(language === 'ar' ? 'تم تعيين الخطة وتفعيلها للمتجر بنجاح.' : 'Plan assigned and activated.', 'success');
       setAssignSubModal(null);
@@ -1002,11 +1070,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }),
       });
       await assertServerOk(res);
-      await extendBusinessSubscriptionInFirestore({
-        businessId: extendSubModal.businessId,
-        extendDays,
-        status: 'active',
-      });
 
       onToast(
         language === 'ar'
@@ -1033,7 +1096,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         body: JSON.stringify({ email: grantEmail.trim(), role: grantRole }),
       });
       await assertServerOk(res);
-      await grantAdminRoleInFirestore({ email: grantEmail.trim(), role: grantRole });
       onToast(language === 'ar' ? `تم منح صلاحيات ${grantRole} للمستخدم.` : `Admin privileges granted to ${grantEmail}.`, 'success');
       setGrantModalOpen(false);
       setGrantEmail('');
@@ -1052,8 +1114,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         method: 'POST',
         body: JSON.stringify({ email: admin.email }),
       });
-      await assertServerOk(res, true);
-      await revokeAdminRoleInFirestore(admin.uid, admin.email);
+      await assertServerOk(res);
       onToast(language === 'ar' ? 'تم إلغاء الصلاحية.' : 'Admin role revoked.', 'success');
       void refreshDashboard();
     } catch (err) {
@@ -1076,11 +1137,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         }),
       });
       await assertServerOk(res);
-      await updateBusinessSuspensionInFirestore({
-        businessId: bizSuspendModal.businessId,
-        suspended: true,
-        reason: bizSuspendReason.trim() || 'Suspended by administrator',
-      });
       onToast(language === 'ar' ? 'تم إيقاف المتجر مؤقتاً مع حفظ البيانات.' : 'Business suspended safely.', 'info');
       setBizSuspendModal(null);
       setBizSuspendReason('');
@@ -1809,7 +1865,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       </td>
                       <td className="p-3">
                         <span className="font-medium text-[#FF7A36]">
-                          {u.activeSubscription?.planName || 'Free Starter'}
+                          {u.activeSubscription?.planName || (language === 'ar' ? 'لا يوجد اشتراك' : 'No subscription')}
                         </span>
                       </td>
                       <td className="p-3 text-[#667085] font-mono-num">
@@ -1864,89 +1920,109 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {subscriptions.map((sub) => {
-              const isSuspended = sub.status === 'suspended';
-              return (
-                <Card key={sub.id} padding="md" className="space-y-3 border">
-                  <div className="flex items-center justify-between">
-                    <div className="font-bold text-sm text-[#172033] dark:text-[#F8FAFC]">
-                      {sub.businessName}
-                    </div>
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                        isSuspended
-                          ? 'bg-[#E5484D]/10 text-[#E5484D]'
-                          : sub.status === 'active'
-                          ? 'bg-[#16A36A]/10 text-[#16A36A]'
-                          : 'bg-[#F5A623]/10 text-[#F5A623]'
-                      }`}
-                    >
-                      {sub.status.toUpperCase()}
-                    </span>
-                  </div>
-
-                  <div className="text-xs space-y-1 text-[#667085] dark:text-[#A8B3C7]">
-                    <div>
-                      {language === 'ar' ? 'الخطة:' : 'Plan:'}{' '}
-                      <strong className="text-[#FF7A36]">{sub.planName}</strong>
-                    </div>
-                    <div>
-                      {language === 'ar' ? 'تنتهي الصلاحية:' : 'Expires:'}{' '}
-                      <span className="font-mono-num">{new Date(sub.expiresAt).toLocaleDateString()}</span>
-                    </div>
-                    {sub.suspendedReason && (
-                      <div className="text-[#E5484D] text-[11px] font-medium">
-                        Reason: {sub.suspendedReason}
+            {businesses.length === 0 ? (
+              <div className="col-span-full p-6 text-center text-xs text-[#667085]">
+                {language === 'ar' ? 'لا توجد متاجر مسجلة حتى الآن.' : 'No registered businesses yet.'}
+              </div>
+            ) : (
+              businesses.map((biz) => {
+                const sub = biz.subscription;
+                const isSuspended = biz.isSuspended || sub?.status === 'suspended';
+                const statusLabel = isSuspended ? 'SUSPENDED' : (sub?.status || 'NO_SUBSCRIPTION').toUpperCase();
+                return (
+                  <Card key={biz.id} padding="md" className="space-y-3 border">
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                        {biz.name}
                       </div>
-                    )}
-                  </div>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                          isSuspended
+                            ? 'bg-[#E5484D]/10 text-[#E5484D]'
+                            : sub?.status === 'active'
+                            ? 'bg-[#16A36A]/10 text-[#16A36A]'
+                            : 'bg-[#F5A623]/10 text-[#F5A623]'
+                        }`}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
 
-                  <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setAssignSubModal({ businessId: sub.businessId, businessName: sub.businessName })}
-                    >
-                      {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
-                    </Button>
-                    {isSuspended ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={async () => {
-                          await updateBusinessSuspensionInFirestore({
-                            businessId: sub.businessId,
-                            suspended: false,
-                          });
-                          void authFetch('/api/admin/businesses/status', {
-                            method: 'POST',
-                            body: JSON.stringify({ businessId: sub.businessId, suspended: false }),
-                          }).catch(() => {});
-                          onToast(language === 'ar' ? 'تمت إعادة تفعيل المتجر.' : 'Business reactivated.', 'success');
-                          void refreshDashboard();
-                        }}
-                      >
-                        {language === 'ar' ? 'إعادة التفعيل' : 'Reactivate'}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => {
-                          setBizSuspendReason('');
-                          setBizSuspendModal({
-                            businessId: sub.businessId,
-                            businessName: sub.businessName,
-                          });
-                        }}
-                      >
-                        {language === 'ar' ? 'إيقاف المتجر' : 'Suspend'}
-                      </Button>
-                    )}
-                  </div>
-                </Card>
-              );
-            })}
+                    <div className="text-xs space-y-1 text-[#667085] dark:text-[#A8B3C7]">
+                      <div>
+                        {language === 'ar' ? 'الخطة:' : 'Plan:'}{' '}
+                        <strong className="text-[#FF7A36]">
+                          {sub?.planName || (language === 'ar' ? 'لا يوجد اشتراك' : 'No subscription')}
+                        </strong>
+                      </div>
+                      {sub?.expiresAt && (
+                        <div>
+                          {language === 'ar' ? 'تنتهي الصلاحية:' : 'Expires:'}{' '}
+                          <span className="font-mono-num">{new Date(sub.expiresAt).toLocaleDateString()}</span>
+                        </div>
+                      )}
+                      {biz.ownerEmail && (
+                        <div className="font-mono-num text-[11px]">{biz.ownerEmail}</div>
+                      )}
+                      {biz.suspendedReason && (
+                        <div className="text-[#E5484D] text-[11px] font-medium">
+                          Reason: {biz.suspendedReason}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
+                      {adminProfile?.isSuperAdmin ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setAssignSubModal({ businessId: biz.id, businessName: biz.name })}
+                        >
+                          {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
+                        </Button>
+                      ) : (
+                        <span className="text-[10px] text-[#667085]">Super Admin only</span>
+                      )}
+                      {isSuspended ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={async () => {
+                            try {
+                              const res = await authFetch('/api/admin/businesses/status', {
+                                method: 'POST',
+                                body: JSON.stringify({ businessId: biz.id, suspended: false }),
+                              });
+                              await assertServerOk(res);
+                              onToast(language === 'ar' ? 'تمت إعادة تفعيل المتجر.' : 'Business reactivated.', 'success');
+                              void refreshDashboard();
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : 'Error reactivating business.', 'error');
+                            }
+                          }}
+                        >
+                          {language === 'ar' ? 'إعادة التفعيل' : 'Reactivate'}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => {
+                            setBizSuspendReason('');
+                            setBizSuspendModal({
+                              businessId: biz.id,
+                              businessName: biz.name,
+                            });
+                          }}
+                        >
+                          {language === 'ar' ? 'إيقاف المتجر' : 'Suspend'}
+                        </Button>
+                      )}
+                    </div>
+                  </Card>
+                );
+              })
+            )}
           </div>
         </Card>
       )}
@@ -2010,14 +2086,18 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     <td className="p-3 font-mono-num text-[#667085]">{new Date(s.expiresAt).toLocaleDateString()}</td>
                     <td className="p-3 text-end">
                       <div className="flex items-center justify-end gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          icon={<Calendar className="w-3.5 h-3.5" />}
-                          onClick={() => setExtendSubModal(s)}
-                        >
-                          {language === 'ar' ? 'تمديد الصلاحية' : 'Extend'}
-                        </Button>
+                        {adminProfile?.isSuperAdmin ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<Calendar className="w-3.5 h-3.5" />}
+                            onClick={() => setExtendSubModal(s)}
+                          >
+                            {language === 'ar' ? 'تمديد الصلاحية' : 'Extend'}
+                          </Button>
+                        ) : (
+                          <span className="text-[10px] text-[#667085]">Super Admin only</span>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -2045,6 +2125,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <Button
               size="sm"
               variant="primary"
+              className={adminProfile?.isSuperAdmin ? '' : 'hidden'}
               icon={<Plus className="w-4 h-4" />}
               onClick={() => {
                 setEditingPlan({
@@ -2126,25 +2207,31 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 </div>
 
                 <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setEditingPlan({ ...p });
-                      setPlanModalOpen(true);
-                    }}
-                  >
-                    {language === 'ar' ? 'تعديل الخطة' : 'Edit Plan'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-[#E5484D] hover:bg-[#E5484D]/10"
-                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                    onClick={() => handleDeletePlan(p.id)}
-                  >
-                    {language === 'ar' ? 'حذف' : 'Delete'}
-                  </Button>
+                  {adminProfile?.isSuperAdmin ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditingPlan({ ...p });
+                          setPlanModalOpen(true);
+                        }}
+                      >
+                        {language === 'ar' ? 'تعديل الخطة' : 'Edit Plan'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-[#E5484D] hover:bg-[#E5484D]/10"
+                        icon={<Trash2 className="w-3.5 h-3.5" />}
+                        onClick={() => handleDeletePlan(p.id)}
+                      >
+                        {language === 'ar' ? 'حذف' : 'Delete'}
+                      </Button>
+                    </>
+                  ) : (
+                    <span className="text-[10px] text-[#667085]">Super Admin only</span>
+                  )}
                 </div>
               </Card>
             ))}
@@ -2250,7 +2337,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         </span>
                       </td>
                       <td className="p-3 text-end">
-                        {isPendingPaymentStatus(r.status) ? (
+                        {adminProfile?.isSuperAdmin && isPendingPaymentStatus(r.status) ? (
                           <div className="flex items-center justify-end gap-1.5">
                             <Button
                               size="sm"
@@ -2272,6 +2359,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                               {language === 'ar' ? 'رفض' : 'Reject'}
                             </Button>
                           </div>
+                        ) : isPendingPaymentStatus(r.status) ? (
+                          <div className="text-[11px] text-[#667085]">Super Admin only</div>
                         ) : (
                           <div className="text-[11px] text-[#667085]">
                             Reviewed by {r.reviewedBy?.split('@')[0] || 'admin'}
@@ -3274,10 +3363,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     {
                       title: '2. Firestore Server Auth',
                       status: systemHealth.firestoreServer.status,
-                      detail: systemHealth.firestoreServer.configured
-                        ? `Authenticated (${systemHealth.firestoreServer.configSource}) · Project ${systemHealth.firestoreServer.projectId}`
-                        : systemHealth.firestoreServer.error ||
-                          `Missing binding: ${(systemHealth.firestoreServer.missingSecrets ?? []).join(', ') || 'FIRESTORE_GCP'}`,
+                      detail: (() => {
+                        const fs = systemHealth.firestoreServer;
+                        if (!fs.configured) {
+                          return fs.error || `Missing binding: ${(fs.missingSecrets ?? []).join(', ') || 'FIRESTORE_GCP'}`;
+                        }
+                        const authText = fs.authenticationVerified
+                          ? language === 'ar' ? 'مُتحققة' : language === 'fr' ? 'Vérifiée' : 'Verified'
+                          : language === 'ar' ? 'غير مُتحققة بعد' : language === 'fr' ? 'Non vérifiée' : 'Not verified yet';
+                        const lastSuccess = fs.lastSuccessfulProbeAt
+                          ? ` · Last success: ${new Date(fs.lastSuccessfulProbeAt).toLocaleString()}`
+                          : '';
+                        return `Method: ${fs.authMethod === 'direct_wif' ? 'Direct WIF' : fs.authMethod} · Provider: Cloudflare Federated Credentials · Project: ${fs.projectId} · DB: ${fs.databaseId} · Auth: ${authText}${lastSuccess}${fs.error ? ` — ${fs.error}` : ''}`;
+                      })(),
                     },
                     {
                       title: '3. Database Persistence Probe',
@@ -3289,7 +3387,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           : 'error'
                         : 'warning',
                       detail: systemHealth.databaseProbe.tested
-                        ? `Write: ${systemHealth.databaseProbe.writeOk ? 'OK' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'OK' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'OK' : 'FAIL'}${systemHealth.databaseProbe.latencyMs ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
+                        ? `Auth: ${systemHealth.databaseProbe.authOk ? 'OK' : 'FAIL'} · Write: ${systemHealth.databaseProbe.writeOk ? 'OK' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'OK' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'OK' : 'FAIL'}${systemHealth.databaseProbe.latencyMs ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.lastSuccessAt ? ` · Last success: ${new Date(systemHealth.databaseProbe.lastSuccessAt).toLocaleString()}` : ' · Last success: N/A'}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
                         : systemHealth.databaseProbe.error || 'Not tested yet — run the Live Server DB Test above.',
                     },
                     {

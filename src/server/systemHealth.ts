@@ -61,6 +61,9 @@ export interface AdminSystemHealthReport {
   firestoreServer: FirestoreServerDiagnostics & {
     status: 'healthy' | 'warning' | 'error';
     memoryFallbackActive: boolean;
+    authenticationVerified: boolean;
+    persistenceVerified: boolean;
+    lastSuccessfulProbeAt?: string;
   };
   databaseProbe: {
     tested: boolean;
@@ -73,6 +76,7 @@ export interface AdminSystemHealthReport {
     deleteOk: boolean;
     latencyMs?: number;
     checkedAt?: string;
+    lastSuccessAt?: string;
     error?: string;
   };
   aiProviders: {
@@ -132,15 +136,20 @@ export interface AdminSystemHealthReport {
 
 const globalProbeHolder = globalThis as typeof globalThis & {
   __opLastFirestoreProbe?: FirestoreLiveProbeResult | null;
+  __opLastFirestoreProbeSuccessAt?: string | null;
 };
 
 export function resetLastFirestoreProbeForTest(): void {
   globalProbeHolder.__opLastFirestoreProbe = null;
+  globalProbeHolder.__opLastFirestoreProbeSuccessAt = null;
 }
 
 export async function runAdminFirestoreLiveProbe(): Promise<FirestoreLiveProbeResult> {
   const result = await testFirestoreServerPersistence();
   globalProbeHolder.__opLastFirestoreProbe = result;
+  if (result.ok) {
+    globalProbeHolder.__opLastFirestoreProbeSuccessAt = result.checkedAt;
+  }
   return result;
 }
 
@@ -244,8 +253,8 @@ function buildEnvPresenceList(): {
       category: 'firebase_auth',
       classification: 'feature_dependent',
       required: false,
-      configured: isEnvPresent('FIREBASE_API_KEY') || isEnvPresent('VITE_FIREBASE_API_KEY'),
-      note: 'Optional: enables Identity Toolkit live token status check alongside Google X.509 certs',
+      configured: isEnvPresent('FIREBASE_API_KEY'),
+      note: 'Optional server-only key for Identity Toolkit token check. Separate from the frontend Web App apiKey (VITE_FIREBASE_API_KEY), which does not enable this server check.',
     },
     {
       name: 'ADMIN_EMAILS',
@@ -550,18 +559,23 @@ export async function getAdminSystemHealth(params: {
 
   const workerEnvDetails = buildEnvPresenceList();
   const lastProbe = globalProbeHolder.__opLastFirestoreProbe;
+  const lastSuccessfulProbeAt = globalProbeHolder.__opLastFirestoreProbeSuccessAt || undefined;
+  const authenticationVerified = lastProbe?.authOk === true;
+  const persistenceVerified = lastProbe?.ok === true;
 
+  // The optional server FIREBASE_API_KEY is not required when X.509 cert verification works.
   const firebaseAuthStatus: AdminSystemHealthReport['firebaseAuth']['status'] =
-    fbDiag.projectMismatch || !certsHealth.reachable
-      ? 'error'
-      : fbDiag.hasServerApiKey
-      ? 'healthy'
-      : 'warning';
+    fbDiag.projectMismatch || !certsHealth.reachable ? 'error' : 'healthy';
 
+  // A WIF binding alone does not prove authentication. Require a successful authenticated probe.
   const firestoreStatus: AdminSystemHealthReport['firestoreServer']['status'] = fsDiag.configured
-    ? fsDiag.error
-      ? 'warning'
-      : 'healthy'
+    ? lastProbe
+      ? lastProbe.authOk && lastProbe.ok
+        ? 'healthy'
+        : lastProbe.authOk
+        ? 'warning'
+        : 'error'
+      : 'warning'
     : memoryFallbackActive
     ? 'warning'
     : 'error';
@@ -608,6 +622,9 @@ export async function getAdminSystemHealth(params: {
       ...fsDiag,
       status: firestoreStatus,
       memoryFallbackActive,
+      authenticationVerified,
+      persistenceVerified,
+      ...(lastSuccessfulProbeAt ? { lastSuccessfulProbeAt } : {}),
     },
     databaseProbe: lastProbe
       ? {
@@ -621,6 +638,7 @@ export async function getAdminSystemHealth(params: {
           deleteOk: lastProbe.deleteOk,
           latencyMs: lastProbe.latencyMs,
           checkedAt: lastProbe.checkedAt,
+          ...(lastSuccessfulProbeAt ? { lastSuccessAt: lastSuccessfulProbeAt } : {}),
           error: lastProbe.error,
         }
       : {

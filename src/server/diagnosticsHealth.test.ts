@@ -77,8 +77,12 @@ test('Diagnostics Health Domains: Direct WIF detection, accurate statuses, and e
     assert.deepEqual(fsDiag.missingSecrets, []);
 
     const report = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
-    assert.equal(report.firestoreServer.status, 'healthy');
+    // Binding exists, but auth is not proven until a real request succeeds.
+    assert.equal(report.firestoreServer.status, 'warning');
+    assert.equal(report.firestoreServer.authenticationVerified, false);
+    assert.equal(report.firestoreServer.persistenceVerified, false);
     assert.equal(report.firestoreServer.authMethod, 'direct_wif');
+    assert.equal(report.firestoreServer.provider, 'cloudflare_federated_credentials');
     assert.equal(report.firestoreServer.projectId, 'order-pilot-ai-972df');
     assert.equal(report.firestoreServer.databaseId, '(default)');
 
@@ -114,6 +118,11 @@ test('Diagnostics Health Domains: Direct WIF detection, accurate statuses, and e
     const after = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
     assert.equal(after.databaseProbe.tested, true);
     assert.equal(after.databaseProbe.ok, true);
+    assert.equal(after.databaseProbe.lastSuccessAt, after.databaseProbe.checkedAt);
+    assert.equal(after.firestoreServer.authenticationVerified, true);
+    assert.equal(after.firestoreServer.persistenceVerified, true);
+    assert.equal(after.firestoreServer.status, 'healthy');
+    assert.equal(after.firestoreServer.lastSuccessfulProbeAt, after.databaseProbe.checkedAt);
   });
 
   await t.test('2. WIF probe fails closed on 403 and never reports authOk', async () => {
@@ -151,5 +160,33 @@ test('Diagnostics Health Domains: Direct WIF detection, accurate statuses, and e
     assert.equal(report.firestoreServer.configured, false);
     assert.equal(report.firestoreServer.status, 'warning');
     assert.equal(report.subscriptionSystem.persistenceMode, 'memory_dev');
+  });
+
+  await t.test('5. Frontend Web App apiKey is separate from optional server FIREBASE_API_KEY', async () => {
+    setFirestoreGcpFetcherForTest(mockWifFetcher());
+    const prevViteKey = process.env['VITE_FIREBASE_API_KEY'];
+    const prevServerKey = process.env['FIREBASE_API_KEY'];
+    delete process.env['FIREBASE_API_KEY'];
+    process.env['VITE_FIREBASE_API_KEY'] = 'AIzaFrontendWebAppKeyOnlyForTest';
+    try {
+      const report = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
+      const keyVar = report.workerEnv.variables.find((v) => v.name === 'FIREBASE_API_KEY');
+      assert.equal(keyVar?.required, false);
+      assert.equal(keyVar?.classification, 'feature_dependent');
+      assert.equal(keyVar?.configured, false);
+      assert.equal(report.firebaseAuth.hasServerApiKey, false);
+      assert.equal(report.workerEnv.missingCriticalSecrets.includes('FIREBASE_API_KEY'), false);
+
+      process.env['FIREBASE_API_KEY'] = 'AIzaServerDiagnosticKeyOnlyForTest';
+      const withServerKey = await getAdminSystemHealth({ runtime: 'cloudflare-workers' });
+      const keyVar2 = withServerKey.workerEnv.variables.find((v) => v.name === 'FIREBASE_API_KEY');
+      assert.equal(keyVar2?.configured, true);
+      assert.equal(withServerKey.firebaseAuth.hasServerApiKey, true);
+    } finally {
+      if (prevViteKey === undefined) delete process.env['VITE_FIREBASE_API_KEY'];
+      else process.env['VITE_FIREBASE_API_KEY'] = prevViteKey;
+      if (prevServerKey === undefined) delete process.env['FIREBASE_API_KEY'];
+      else process.env['FIREBASE_API_KEY'] = prevServerKey;
+    }
   });
 });

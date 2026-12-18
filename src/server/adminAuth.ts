@@ -34,14 +34,20 @@ export function getBackendFirebaseConfig(options?: {
     options?.configFileContent !== undefined ? options.configFileContent : null;
 
   const fileProjectId = (parsedFile?.projectId || '').trim();
-  const envProjectId = readEnv('FIREBASE_PROJECT_ID') || readEnv('VITE_FIREBASE_PROJECT_ID');
-  const envApiKey = readEnv('FIREBASE_API_KEY') || readEnv('VITE_FIREBASE_API_KEY');
-  const envDatabaseId = readEnv('FIREBASE_DATABASE_ID') || readEnv('VITE_FIREBASE_DATABASE_ID');
+  // Server config uses FIREBASE_* only. Frontend VITE_FIREBASE_* values are build-time
+  // Web App values and must not control backend project or enable server diagnostics.
+  const envProjectId = readEnv('FIREBASE_PROJECT_ID');
+  const envApiKey = readEnv('FIREBASE_API_KEY');
+  const rawEnvDatabaseId = readEnv('FIREBASE_DATABASE_ID');
+  const envDatabaseId = rawEnvDatabaseId.includes('ai-studio-polit-') ? '' : rawEnvDatabaseId;
 
-  const activeProjectId = envProjectId || EXPECTED_FIREBASE_PROJECT_ID;
-  const fileMatchesExpected = fileProjectId === activeProjectId;
+  // Backend token verification is pinned to the production project. A wrong env value is
+  // reported as a mismatch and never replaces the expected project.
+  const activeProjectId = EXPECTED_FIREBASE_PROJECT_ID;
+  const envMatchesExpected = envProjectId === EXPECTED_FIREBASE_PROJECT_ID;
+  const fileMatchesExpected = fileProjectId === EXPECTED_FIREBASE_PROJECT_ID;
 
-  const configSource: BackendFirebaseConfigSummary['configSource'] = envProjectId
+  const configSource: BackendFirebaseConfigSummary['configSource'] = envMatchesExpected
     ? 'env'
     : fileMatchesExpected
     ? 'firebase-applet-config.json'
@@ -52,7 +58,10 @@ export function getBackendFirebaseConfig(options?: {
   const databaseId =
     envDatabaseId || (fileMatchesExpected ? (parsedFile?.firestoreDatabaseId || '').trim() : '') || '(default)';
 
-  const projectMismatch = Boolean(fileProjectId && fileProjectId !== EXPECTED_FIREBASE_PROJECT_ID && !envProjectId);
+  const projectMismatch = Boolean(
+    (envProjectId && !envMatchesExpected) ||
+      (fileProjectId && !fileMatchesExpected && !envMatchesExpected)
+  );
 
   return {
     expectedProjectId: EXPECTED_FIREBASE_PROJECT_ID,
@@ -686,7 +695,9 @@ export async function verifyAdminBearerToken(
   } catch {
     adminRoles = [];
   }
-  const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
+  const roleRecord = adminRoles.find(
+    (r) => r.email.toLowerCase() === email && r.status === 'active'
+  );
   const isSuperAdmin = isSuperAdminEnv || isRoleSuperAdmin || roleRecord?.role === 'super_admin';
   const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';
 

@@ -231,11 +231,9 @@ export async function testFirestoreConnection(): Promise<boolean> {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
-    }
-    return true;
+    // Report failure for every error. Only an accepted Firestore request proves access.
+    console.error('Firebase client Firestore check failed:', error instanceof Error ? error.message : String(error));
+    return false;
   }
 }
 
@@ -1532,19 +1530,26 @@ export async function loadSuperAdminDashboardFromFirestore(
   auditLogs: AdminAuditLog[];
 }> {
   try {
-    const [usersSnap, bizSnap, subsSnap, plansSnap, paySnap, logsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(100))),
-      getDocs(query(collection(db, 'businesses'), limit(100))),
-      getDocs(query(collection(db, 'businessSubscriptions'), limit(100))),
-      getDocs(query(collection(db, 'subscriptionPlans'), limit(50))),
-      getDocs(query(collection(db, 'paymentRequests'), limit(100))),
-      getDocs(query(collection(db, 'platformAuditLogs'), limit(100))),
+    const safeDocs = async <T extends { docs: unknown[] }>(p: Promise<T>): Promise<T['docs']> => {
+      try {
+        return (await p).docs;
+      } catch {
+        return [] as unknown as T['docs'];
+      }
+    };
+    const [userDocs, bizDocs, subsDocs, planDocs, payDocs, logDocs] = await Promise.all([
+      safeDocs(getDocs(query(collection(db, 'users'), limit(100)))),
+      safeDocs(getDocs(query(collection(db, 'businesses'), limit(100)))),
+      safeDocs(getDocs(query(collection(db, 'businessSubscriptions'), limit(100)))),
+      safeDocs(getDocs(query(collection(db, 'subscriptionPlans'), limit(50)))),
+      safeDocs(getDocs(query(collection(db, 'paymentRequests'), limit(100)))),
+      safeDocs(getDocs(query(collection(db, 'platformAuditLogs'), limit(100)))),
     ]);
 
     // Fetch isolated user emails from users/{uid}/private/info
     const emailMap = new Map<string, string>();
     await Promise.all(
-      usersSnap.docs.map(async (uDoc) => {
+      userDocs.map(async (uDoc) => {
         try {
           const privSnap = await getDoc(doc(db, 'users', uDoc.id, 'private', 'info'));
           if (privSnap.exists() && privSnap.data()?.email) {
@@ -1556,12 +1561,12 @@ export async function loadSuperAdminDashboardFromFirestore(
       })
     );
 
-    const subscriptions: BusinessSubscriptionRecord[] = subsSnap.docs.map((d) =>
+    const subscriptions: BusinessSubscriptionRecord[] = subsDocs.map((d) =>
       docToBusinessSubscription(d.id, d.data() as Record<string, unknown>)
     );
     const subByBizId = new Map(subscriptions.map((s) => [s.businessId, s]));
 
-    const businesses = bizSnap.docs.map((d) => {
+    const businesses = bizDocs.map((d) => {
       const data = d.data() as Record<string, unknown>;
       return {
         id: String(data.id || d.id),
@@ -1574,36 +1579,9 @@ export async function loadSuperAdminDashboardFromFirestore(
       };
     });
 
-    // Include businesses without a subscription doc yet as synthetic records in directory
-    for (const b of businesses) {
-      if (!subByBizId.has(b.id)) {
-        const nowIso = new Date().toISOString();
-        const trialEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-        const synthetic: BusinessSubscriptionRecord = {
-          id: b.id,
-          businessId: b.id,
-          businessName: b.name,
-          ownerId: b.ownerId,
-          ownerEmail: emailMap.get(b.ownerId) || '',
-          planId: 'free',
-          planName: 'Free Starter',
-          status: b.isSuspended ? 'suspended' : 'trialing',
-          billingCycle: 'monthly',
-          startDate: nowIso,
-          expiresAt: trialEnd,
-          pricePaid: 0,
-          currency: 'DZD',
-          autoRenew: false,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        subscriptions.push(synthetic);
-        subByBizId.set(b.id, synthetic);
-        b.subscription = synthetic;
-      }
-    }
-
-    const users: UserAccountSummary[] = usersSnap.docs.map((d) => {
+    // Do not invent subscription records for stores without one. The UI shows
+    // "No subscription" and raw counts reflect only persisted data.
+    const users: UserAccountSummary[] = userDocs.map((d) => {
       const data = d.data() as Record<string, unknown>;
       const uid = String(data.uid || d.id);
       const email = emailMap.get(uid) || '';
@@ -1632,17 +1610,17 @@ export async function loadSuperAdminDashboardFromFirestore(
       };
     });
 
-    const plans: SubscriptionPlan[] = plansSnap.empty
+    const plans: SubscriptionPlan[] = planDocs.length === 0
       ? getDefaultSubscriptionPlans()
-      : plansSnap.docs
+      : planDocs
           .map((d) => docToSubscriptionPlan(d.id, d.data() as Record<string, unknown>))
           .sort((a, b) => a.priceMonthly - b.priceMonthly);
 
-    const paymentRequests: PaymentRequest[] = paySnap.docs
+    const paymentRequests: PaymentRequest[] = payDocs
       .map((d) => docToPaymentRequest(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-    const auditLogs: AdminAuditLog[] = logsSnap.docs
+    const auditLogs: AdminAuditLog[] = logDocs
       .map((d) => {
         const data = d.data() as Record<string, unknown>;
         return {

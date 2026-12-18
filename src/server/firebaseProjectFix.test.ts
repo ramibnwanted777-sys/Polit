@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { deleteApp, initializeApp } from 'firebase/app';
 import {
   EXPECTED_FIREBASE_AUTH_DOMAIN,
   EXPECTED_FIREBASE_PROJECT_ID,
@@ -360,5 +361,135 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       true,
       'App.tsx must use explicit signInWithGooglePopup for Firebase Google Sign-In'
     );
+  });
+
+  await t.test('9. Committed firebase-applet-config.json targets order-pilot-ai-972df and ships no legacy values', async () => {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const raw = fs.readFileSync(configPath, 'utf8');
+    assert.equal(raw.includes(LEGACY_MISMATCHED_PROJECT_ID), false);
+    assert.equal(raw.includes('ai-studio-polit-'), false);
+
+    const parsed = JSON.parse(raw) as {
+      projectId?: string;
+      authDomain?: string;
+      apiKey?: string;
+      appId?: string;
+      storageBucket?: string;
+      messagingSenderId?: string;
+      firestoreDatabaseId?: string;
+    };
+    assert.equal(parsed.projectId, EXPECTED_FIREBASE_PROJECT_ID);
+    assert.equal(parsed.authDomain, EXPECTED_FIREBASE_AUTH_DOMAIN);
+    assert.equal(parsed.firestoreDatabaseId, '(default)');
+
+    // Either a safe empty template or a real order-pilot-ai-972df Web App config.
+    if (parsed.apiKey) assert.ok(parsed.apiKey.length > 10, 'apiKey must not be a placeholder');
+    if (parsed.appId) assert.match(parsed.appId, /^1:\d+:web:[a-z0-9]+$/i);
+
+    const resolved = resolveFirebaseConfig({
+      env: {},
+      baseConfig: parsed,
+      localOverride: null,
+    });
+    const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+    assert.equal(diag.activeProjectId, EXPECTED_FIREBASE_PROJECT_ID);
+    assert.equal(diag.isProjectMatch, true);
+    assert.equal(diag.isAuthDomainMatch, true);
+    if (!parsed.apiKey || !parsed.appId) {
+      assert.equal(diag.status, 'missing_config');
+      assert.equal(diag.isConfigured, false);
+      assert.throws(() => assertFirebaseDiagnosticsReady(diag), /FIREBASE_CONFIG_MISSING/);
+    } else {
+      assert.equal(diag.status, 'connected');
+      assert.equal(diag.isConfigured, true);
+    }
+
+    // Initialization must be safe even when only the template is present.
+    const app = initializeApp(resolved.config);
+    try {
+      assert.equal(app.options.projectId, EXPECTED_FIREBASE_PROJECT_ID);
+    } finally {
+      await deleteApp(app);
+    }
+  });
+
+  await t.test('11. Official order-pilot-ai-972df Web App values, (default) database, and single Firebase Auth init', async () => {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, string>;
+
+    assert.equal(parsed.projectId, 'order-pilot-ai-972df');
+    assert.equal(parsed.authDomain, 'order-pilot-ai-972df.firebaseapp.com');
+    assert.equal(parsed.storageBucket, 'order-pilot-ai-972df.firebasestorage.app');
+    assert.equal(parsed.messagingSenderId, '562604228245');
+    assert.equal(parsed.appId, '1:562604228245:web:c44979973ba74680ca259c');
+    assert.equal(parsed.measurementId, 'G-6BCR42NRX3');
+    assert.equal(parsed.firestoreDatabaseId, '(default)');
+
+    const resolved = resolveFirebaseConfig({ env: {}, baseConfig: parsed, localOverride: null });
+    assert.equal(resolved.config.projectId, parsed.projectId);
+    assert.equal(resolved.config.authDomain, parsed.authDomain);
+    assert.equal(resolved.config.storageBucket, parsed.storageBucket);
+    assert.equal(resolved.config.messagingSenderId, parsed.messagingSenderId);
+    assert.equal(resolved.config.appId, parsed.appId);
+    assert.equal(resolved.config.firestoreDatabaseId, '(default)');
+
+    const backendCfg = getBackendFirebaseConfig({ env: {}, configFileContent: parsed });
+    assert.equal(backendCfg.activeProjectId, parsed.projectId);
+    assert.equal(backendCfg.fileProjectId, parsed.projectId);
+    assert.equal(backendCfg.projectMismatch, false);
+    assert.equal(backendCfg.databaseId, '(default)');
+
+    if (!parsed.apiKey) {
+      const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+      assert.equal(diag.status, 'missing_config');
+      assert.equal(diag.isProjectMatch, true);
+      assert.equal(diag.isAuthDomainMatch, true);
+      assert.equal(diag.isConfigured, false);
+      assert.throws(() => assertFirebaseDiagnosticsReady(diag), /FIREBASE_CONFIG_MISSING/);
+    } else {
+      assert.match(parsed.apiKey, /^AIza[0-9A-Za-z_-]{20,}$/);
+      const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+      assert.equal(diag.status, 'connected');
+      assert.equal(diag.isConfigured, true);
+    }
+
+    const clientSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'services', 'firebaseClient.ts'),
+      'utf8'
+    );
+    assert.equal(clientSource.includes('getApps().length > 0 ? getApp() : initializeApp('), true);
+    assert.equal(clientSource.includes('export const auth = getAuth(app);'), true);
+    assert.equal(clientSource.includes("getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)"), true);
+    assert.equal(clientSource.includes("getFirestore(app);"), true);
+    assert.equal(clientSource.includes('getAnalytics'), false);
+  });
+
+  await t.test('10. Backend pins the production project and separates frontend VITE keys from server keys', () => {
+    const wrongEnv = getBackendFirebaseConfig({
+      env: {
+        FIREBASE_PROJECT_ID: LEGACY_MISMATCHED_PROJECT_ID,
+        VITE_FIREBASE_PROJECT_ID: LEGACY_MISMATCHED_PROJECT_ID,
+        VITE_FIREBASE_API_KEY: 'AIzaFrontendWebKeyMustNotEnableServerLookup',
+        FIREBASE_DATABASE_ID: 'ai-studio-polit-legacy-db',
+      },
+      configFileContent: null,
+    });
+    assert.equal(wrongEnv.activeProjectId, EXPECTED_FIREBASE_PROJECT_ID);
+    assert.equal(wrongEnv.projectMismatch, true);
+    assert.equal(wrongEnv.hasServerApiKey, false);
+    assert.equal(wrongEnv.databaseId, '(default)');
+    assert.equal(wrongEnv.configSource, 'default_expected');
+
+    const goodEnv = getBackendFirebaseConfig({
+      env: {
+        FIREBASE_PROJECT_ID: EXPECTED_FIREBASE_PROJECT_ID,
+        FIREBASE_API_KEY: 'AIzaServerDiagnosticKeyExample123',
+      },
+      configFileContent: null,
+    });
+    assert.equal(goodEnv.activeProjectId, EXPECTED_FIREBASE_PROJECT_ID);
+    assert.equal(goodEnv.projectMismatch, false);
+    assert.equal(goodEnv.hasServerApiKey, true);
+    assert.equal(goodEnv.configSource, 'env');
   });
 });

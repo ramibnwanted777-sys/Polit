@@ -7,9 +7,14 @@ import { resetInMemoryServerStoreForTest } from '../server/firestoreRest';
 import { saveMetaPlatformConfig } from '../server/metaConfigManager';
 import { discoverFreeModels } from '../server/providers';
 import {
+  createPaymentRequest,
   enforceBusinessSubscription,
+  getBusinessSubscription,
+  grantAdminRole,
   registerOrUpdateBusiness,
+  registerOrUpdateUser,
 } from '../server/superAdminSystem';
+import { setTokenVerifierForTest } from '../server/adminAuth';
 import {
   appendUserSupportMessage,
   createSupportConversation,
@@ -236,5 +241,152 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
     assert.equal(secondCheck.allowed, false);
     assert.equal(secondCheck.httpStatus, 402);
     assert.equal(secondCheck.reasonCode, 'PAYMENT_REQUIRED');
+  });
+
+  await t.test('7. Payment approval, subscriptions, and plans require verified Super Admin, not platform_admin', async () => {
+    const id = Date.now();
+    const merchantUid = `uid_merchant_rbac_${id}`;
+    const merchantEmail = `merchant_rbac_${id}@example.com`;
+    const businessId = `biz_rbac_${id}`;
+    const staffEmail = `staff_admin_${id}@example.com`;
+
+    setTokenVerifierForTest(async (authHeader) => {
+      const token = (authHeader || '').replace(/^Bearer\s+/i, '').trim();
+      if (token === 'platform-admin-token') {
+        return {
+          ok: true,
+          user: { uid: `uid_platform_${id}`, email: staffEmail, emailVerified: true, idToken: token },
+        };
+      }
+      if (token === 'super-admin-token') {
+        return {
+          ok: true,
+          user: { uid: 'uid_super_rbac', email: 'ramimc679@gmail.com', emailVerified: true, idToken: token },
+        };
+      }
+      if (token === 'merchant-token') {
+        return {
+          ok: true,
+          user: { uid: merchantUid, email: merchantEmail, emailVerified: true, idToken: token },
+        };
+      }
+      return { ok: false, status: 401, error: 'Unauthenticated test token.' };
+    });
+
+    try {
+      await registerOrUpdateUser({ uid: merchantUid, email: merchantEmail, displayName: 'Merchant RBAC' });
+      await registerOrUpdateBusiness({
+        id: businessId,
+        ownerId: merchantUid,
+        ownerEmail: merchantEmail,
+        name: 'RBAC Store',
+        category: 'Retail',
+        language: 'ar',
+        currency: 'DZD',
+      });
+      const granted = await grantAdminRole({
+        email: staffEmail,
+        role: 'platform_admin',
+        grantedByEmail: 'ramimc679@gmail.com',
+        grantedByUid: 'uid_super_rbac',
+      });
+      assert.equal(granted.ok, true);
+
+      const payReq = await createPaymentRequest({
+        businessId,
+        businessName: 'RBAC Store',
+        ownerId: merchantUid,
+        ownerEmail: merchantEmail,
+        planId: 'pro',
+        billingCycle: 'monthly',
+        referenceNumber: `RIP-RBAC-${id}`,
+      });
+
+      const asPlatform = { Authorization: 'Bearer platform-admin-token' };
+      const asSuper = { Authorization: 'Bearer super-admin-token' };
+
+      const platformSession = await workerApp.request('http://localhost/api/admin/ai/session', {
+        headers: asPlatform,
+      });
+      assert.equal(platformSession.status, 200);
+      const platformSessionJson = (await platformSession.json()) as { isAdmin: boolean; isSuperAdmin: boolean };
+      assert.equal(platformSessionJson.isAdmin, true);
+      assert.equal(platformSessionJson.isSuperAdmin, false);
+
+      const platformReview = await workerApp.request(
+        `http://localhost/api/admin/payment-requests/${payReq.id}/review`,
+        {
+          method: 'POST',
+          headers: { ...asPlatform, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'APPROVED', adminNotes: 'attempt by platform admin' }),
+        }
+      );
+      assert.equal(platformReview.status, 403);
+      assert.equal((await getBusinessSubscription(businessId)).status !== 'active', true);
+
+      const platformAssign = await workerApp.request('http://localhost/api/admin/subscriptions/assign', {
+        method: 'POST',
+        headers: { ...asPlatform, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessId, planId: 'pro', billingCycle: 'monthly' }),
+      });
+      assert.equal(platformAssign.status, 403);
+
+      const platformStatus = await workerApp.request('http://localhost/api/admin/subscriptions/status', {
+        method: 'POST',
+        headers: { ...asPlatform, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessId, status: 'active', extendDays: 30 }),
+      });
+      assert.equal(platformStatus.status, 403);
+
+      const platformPlan = await workerApp.request('http://localhost/api/admin/plans', {
+        method: 'POST',
+        headers: { ...asPlatform, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'pro', name: 'Hacked', priceMonthly: 1 }),
+      });
+      assert.equal(platformPlan.status, 403);
+
+      const platformRoles = await workerApp.request('http://localhost/api/admin/roles', {
+        headers: asPlatform,
+      });
+      assert.equal(platformRoles.status, 403);
+
+      // Read-only admin business directory still works for platform admins.
+      const platformBusinesses = await workerApp.request('http://localhost/api/admin/businesses', {
+        headers: asPlatform,
+      });
+      assert.equal(platformBusinesses.status, 200);
+      const platformBizJson = (await platformBusinesses.json()) as {
+        ok: boolean;
+        businesses: Array<{ id: string; name: string; subscription?: { businessId: string } }>;
+      };
+      assert.equal(platformBizJson.ok, true);
+      assert.equal(platformBizJson.businesses.some((b) => b.id === businessId), true);
+
+      const superReview = await workerApp.request(
+        `http://localhost/api/admin/payment-requests/${payReq.id}/review`,
+        {
+          method: 'POST',
+          headers: { ...asSuper, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'APPROVED', adminNotes: 'Verified by Super Admin', durationDays: 30 }),
+        }
+      );
+      assert.equal(superReview.status, 200);
+      const activeSub = await getBusinessSubscription(businessId);
+      assert.equal(activeSub.status, 'active');
+      assert.equal(activeSub.planId, 'pro');
+
+      const platformBusinessesAfter = await workerApp.request('http://localhost/api/admin/businesses', {
+        headers: asPlatform,
+      });
+      const afterJson = (await platformBusinessesAfter.json()) as {
+        businesses: Array<{ id: string; subscription?: { planId: string } }>;
+      };
+      assert.equal(
+        afterJson.businesses.find((b) => b.id === businessId)?.subscription?.planId,
+        'pro'
+      );
+    } finally {
+      setTokenVerifierForTest(null);
+    }
   });
 });

@@ -1200,6 +1200,21 @@ export async function getRegisteredBusiness(
   return doc || undefined;
 }
 
+export async function getAllRegisteredBusinesses(): Promise<
+  Array<RegisteredBusinessRecord & { subscription?: BusinessSubscriptionRecord }>
+> {
+  const [rows, subscriptions] = await Promise.all([
+    listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION),
+    getAllSubscriptions(),
+  ]);
+  const subByBusinessId = new Map(subscriptions.map((s) => [s.businessId, s]));
+  return rows
+    .map((r) => r.data)
+    .filter((b) => Boolean(b?.id))
+    .map((b) => ({ ...b, subscription: subByBusinessId.get(b.id) }))
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+}
+
 export async function listBusinessesByOwner(
   uid: string,
   email?: string

@@ -533,8 +533,10 @@ export function AppContent() {
         // Non-admin or network failure
       }
 
-      const isSuper = serverSuperAdmin || profile.role === 'SUPER_ADMIN';
-      setIsPlatformAdmin(serverAdminOk || isSuper);
+      // Never trust client-side Supabase profile role flags for admin access.
+      // Only the cryptographically verified server session may grant admin rights.
+      const isSuper = serverSuperAdmin;
+      setIsPlatformAdmin(serverAdminOk);
       setIsSuperAdmin(isSuper);
 
       const store = await fetchOrCreateUserStore({

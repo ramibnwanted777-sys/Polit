@@ -882,6 +882,9 @@ export interface AdminSystemHealthReport {
   firestoreServer: {
     status: 'healthy' | 'warning' | 'error';
     memoryFallbackActive: boolean;
+    authenticationVerified: boolean;
+    persistenceVerified: boolean;
+    lastSuccessfulProbeAt?: string;
     configured: boolean;
     mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
     configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
@@ -912,6 +915,7 @@ export interface AdminSystemHealthReport {
     deleteOk: boolean;
     latencyMs?: number;
     checkedAt?: string;
+    lastSuccessAt?: string;
     error?: string;
   };
   aiProviders: {

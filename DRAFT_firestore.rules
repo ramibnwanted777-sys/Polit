@@ -535,7 +535,7 @@ service cloud.firestore {
         incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'trialUsed', 'trialDurationDays', 'suspendedReason', 'notes', 'pendingPaymentRequestId', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time &&
         (
-          isPlatformAdmin() ||
+          isSuperAdmin() ||
           (isBusinessOwner(businessId) && incoming().ownerId == request.auth.uid && incoming().planId == 'free' && incoming().status in ['trialing', 'pending_payment'] && incoming().pricePaid == 0)
         );
       allow update: if isValidId(businessId) &&
@@ -546,7 +546,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'trialUsed', 'trialDurationDays', 'cancelledAt', 'cancelReason', 'suspendedReason', 'notes', 'pendingPaymentRequestId', 'updatedAt'])) ||
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerEmail', 'planId', 'planName', 'status', 'billingCycle', 'startDate', 'expiresAt', 'pricePaid', 'currency', 'autoRenew', 'trialUsed', 'trialDurationDays', 'cancelledAt', 'cancelReason', 'suspendedReason', 'notes', 'pendingPaymentRequestId', 'updatedAt'])) ||
           (
             isBusinessOwner(businessId) &&
             incoming().status == 'cancelled' &&
@@ -598,7 +598,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'ownerEmail', 'planId', 'planName', 'billingCycle', 'amount', 'currency', 'status', 'proofData', 'proofFileName', 'referenceNumber', 'customerNotes', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isPlatformAdmin() && isValidId(requestId) &&
+      allow update: if isSuperAdmin() && isValidId(requestId) &&
         isValidPaymentRequest(incoming(), requestId) &&
         incoming().id == existing().id &&
         incoming().businessId == existing().businessId &&
