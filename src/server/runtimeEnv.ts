@@ -19,6 +19,7 @@ export interface WorkerEnv {
   VITE_FIREBASE_API_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   API_KEY_ENCRYPTION_SECRET?: string;
   GEMINI_API_KEY?: string;
   META_APP_ID?: string;

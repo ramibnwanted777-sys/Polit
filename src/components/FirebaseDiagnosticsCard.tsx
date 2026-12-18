@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Flame, RefreshCw, Settings2, AlertTriangle } from 'lucide-react';
-import type { Language } from '../shared/types';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Flame,
+  RefreshCw,
+  Settings2,
+  Terminal,
+} from 'lucide-react';
+import type { AdminSystemHealthReport, Language } from '../shared/types';
 import {
   EXPECTED_FIREBASE_PROJECT_ID,
   getFirebaseRuntimeDiagnostics,
@@ -13,19 +21,38 @@ interface FirebaseDiagnosticsCardProps {
   language: Language;
   authMode: string;
   authEmail?: string;
+  getIdToken?: () => Promise<string | null>;
+  systemHealth?: AdminSystemHealthReport | null;
+  onHealthUpdated?: () => void | Promise<void>;
+}
+
+interface ProbeStepState {
+  tested: boolean;
+  ok: boolean;
+  authOk?: boolean;
+  writeOk?: boolean;
+  readOk?: boolean;
+  deleteOk?: boolean;
+  latencyMs?: number;
+  detail: string;
 }
 
 export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = ({
   language,
   authMode,
   authEmail,
+  getIdToken,
+  systemHealth,
+  onHealthUpdated,
 }) => {
   const isAr = language === 'ar';
   const diag = getFirebaseRuntimeDiagnostics();
   const [modalOpen, setModalOpen] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [fsStatus, setFsStatus] = useState<{ ok: boolean; detail: string } | null>(null);
-  const [serverDiag, setServerDiag] = useState<{
+  const [testingClient, setTestingClient] = useState(false);
+  const [testingServer, setTestingServer] = useState(false);
+  const [clientStatus, setClientStatus] = useState<{ ok: boolean; detail: string } | null>(null);
+  const [serverProbe, setServerProbe] = useState<ProbeStepState | null>(null);
+  const [publicDiag, setPublicDiag] = useState<{
     activeProjectId?: string;
     jwtVerificationMode?: string;
   } | null>(null);
@@ -34,34 +61,112 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
     void fetch('/api/diagnostics/firebase')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d) setServerDiag(d);
+        if (d) setPublicDiag(d);
       })
       .catch(() => {});
   }, []);
 
-  const handleTestFirestore = async () => {
-    setTesting(true);
+  const fsServer = systemHealth?.firestoreServer;
+  const fbAuth = systemHealth?.firebaseAuth;
+
+  const handleTestClientSdk = async () => {
+    setTestingClient(true);
     try {
       const ok = await testFirestoreConnection();
-      setFsStatus({
+      setClientStatus({
         ok,
         detail: ok
           ? isAr
-            ? 'اتصال Firestore يعمل بنجاح.'
-            : 'Firestore connection verified.'
+            ? 'اتصال المتصفح (Client SDK) بـ Firestore يعمل بنجاح.'
+            : 'Browser client SDK connection to Firestore verified.'
           : isAr
-          ? 'تعذر الاتصال بـ Firestore.'
-          : 'Firestore connection test failed.',
+          ? 'تعذر الاتصال بـ Firestore من المتصفح.'
+          : 'Browser client SDK Firestore test failed.',
       });
     } catch (err) {
-      setFsStatus({
+      setClientStatus({
         ok: false,
-        detail: err instanceof Error ? err.message : 'Firestore check failed.',
+        detail: err instanceof Error ? err.message : 'Client Firestore check failed.',
       });
     } finally {
-      setTesting(false);
+      setTestingClient(false);
     }
   };
+
+  const handleTestServerPersistence = async () => {
+    setTestingServer(true);
+    try {
+      const token = getIdToken ? await getIdToken() : null;
+      const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch('/api/admin/system-health/firestore-test', {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        configured?: boolean;
+        authOk?: boolean;
+        writeOk?: boolean;
+        readOk?: boolean;
+        deleteOk?: boolean;
+        latencyMs?: number;
+        error?: string;
+      };
+      setServerProbe({
+        tested: true,
+        ok: Boolean(res.ok && data.ok),
+        authOk: data.authOk,
+        writeOk: data.writeOk,
+        readOk: data.readOk,
+        deleteOk: data.deleteOk,
+        latencyMs: data.latencyMs,
+        detail:
+          res.ok && data.ok
+            ? isAr
+              ? `نجحت مصادقة OAuth2 والكتابة والقراءة والحذف الحقيقي في Firestore (${data.latencyMs ?? 0}ms).`
+              : `Authenticated OAuth2 + real Firestore write, readback, and cleanup succeeded (${data.latencyMs ?? 0}ms).`
+            : data.error ||
+              (isAr
+                ? 'فشل اختبار الكتابة والقراءة الحقيقي على الخادم.'
+                : 'Live server Firestore write/read probe failed.'),
+      });
+      await onHealthUpdated?.();
+    } catch (err) {
+      setServerProbe({
+        tested: true,
+        ok: false,
+        detail: err instanceof Error ? err.message : 'Server persistence probe failed.',
+      });
+    } finally {
+      setTestingServer(false);
+    }
+  };
+
+  const serverTone: 'success' | 'warning' | 'danger' = !fsServer
+    ? diag.isConfigured
+      ? 'warning'
+      : 'danger'
+    : fsServer.status === 'healthy'
+    ? 'success'
+    : fsServer.status === 'warning'
+    ? 'warning'
+    : 'danger';
+
+  const serverStatusText = !fsServer
+    ? isAr
+      ? 'بانتظار فحص الخادم'
+      : 'Pending Server Check'
+    : fsServer.configured
+    ? isAr
+      ? 'موثّق (Service Account)'
+      : 'Authenticated (REST)'
+    : fsServer.memoryFallbackActive
+    ? isAr
+      ? 'وضع التطوير المحلي'
+      : 'Local Dev Memory'
+    : isAr
+    ? 'غير مهيأ على الخادم'
+    : 'FIRESTORE_SERVER_NOT_CONFIGURED';
 
   return (
     <>
@@ -70,80 +175,172 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
           <div className="flex items-center gap-2">
             <Flame className="w-5 h-5 text-[#FF7A36]" />
             <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
-              {isAr ? 'تشخيص اتصال Firebase و Firestore' : 'Firebase & Firestore Diagnostics'}
+              {isAr ? 'تشخيص مصادقة Firebase و Firestore على الخادم' : 'Firebase Auth & Server Firestore Diagnostics'}
             </h2>
           </div>
-          <StatusLabel
-            tone={diag.isConfigured ? 'success' : 'warning'}
-            label={
-              diag.isConfigured
-                ? isAr
-                  ? 'متصل'
-                  : 'Configured'
-                : diag.status
-            }
-          />
+          <StatusLabel tone={serverTone} label={serverStatusText} />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'المشروع المعتمد' : 'Expected Project'}
+              {isAr ? 'المشروع المعتمد / النشط' : 'Expected / Active Project'}
             </div>
-            <div className="font-mono font-bold">{EXPECTED_FIREBASE_PROJECT_ID}</div>
+            <div className="font-mono font-bold truncate">
+              {fbAuth?.activeProjectId || diag.activeProjectId || EXPECTED_FIREBASE_PROJECT_ID}
+            </div>
+            <div className="text-[11px] text-[#667085]">
+              DB: {fsServer?.databaseId || '(default)'}
+            </div>
           </div>
+
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'المشروع النشط' : 'Active Project'}
-            </div>
-            <div className="font-mono font-bold">{diag.activeProjectId || '—'}</div>
-          </div>
-          <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
-            <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'وضع المصادقة' : 'Auth Mode'}
+              {isAr ? 'مصادقة الخادم (Service Account)' : 'Server Firestore Auth'}
             </div>
             <div className="font-semibold">
-              {authMode}
-              {authEmail ? ` (${authEmail})` : ''}
+              {fsServer
+                ? fsServer.configured
+                  ? `OAuth2 (${fsServer.configSource})`
+                  : isAr
+                  ? 'مفاتيح الخدمة مفقودة'
+                  : 'Missing Service Account'
+                : '—'}
+            </div>
+            <div className="text-[11px] text-[#667085]">
+              {fsServer?.tokenCached
+                ? isAr
+                  ? 'رمز OAuth مخزن مؤقتاً وصالح'
+                  : 'OAuth access token cached'
+                : isAr
+                ? 'لا يوجد رمز وصول نشط'
+                : 'No cached OAuth token'}
             </div>
           </div>
+
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="text-[#667085] dark:text-[#A8B3C7]">
-              {isAr ? 'التحقق على الخادم' : 'Backend Verifier'}
+              {isAr ? 'وضع التحقق من التوكن' : 'JWT Verifier Mode'}
             </div>
-            <div className="font-mono text-[11px]">
-              {serverDiag?.activeProjectId || EXPECTED_FIREBASE_PROJECT_ID}
+            <div className="font-mono text-[11px] font-semibold">
+              {fbAuth?.jwtVerificationMode || publicDiag?.jwtVerificationMode || '—'}
+            </div>
+            <div className="text-[11px] text-[#667085]">
+              {fbAuth
+                ? fbAuth.googleCertsReachable
+                  ? `X.509 Certs: ${fbAuth.googleCertCount}`
+                  : 'X.509 Certs unreachable'
+                : `${authMode}${authEmail ? ` (${authEmail})` : ''}`}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-1">
+            <div className="text-[#667085] dark:text-[#A8B3C7]">
+              {isAr ? 'تطبيق الويب (Client SDK)' : 'Web App Client SDK'}
+            </div>
+            <div className="font-semibold">
+              {diag.isConfigured
+                ? isAr
+                  ? 'مفاتيح المتصفح مهيأة'
+                  : 'Client Config Ready'
+                : diag.status}
+            </div>
+            <div className="text-[11px] text-[#667085]">
+              {authEmail || authMode}
             </div>
           </div>
         </div>
 
-        {fsStatus && (
+        {fsServer && !fsServer.configured && (
+          <div className="p-4 rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-red-950/30 text-xs space-y-2.5">
+            <div className="flex items-start gap-2 text-[#B42318] dark:text-red-300 font-bold">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                FIRESTORE_SERVER_NOT_CONFIGURED:{' '}
+                {fsServer.error ||
+                  'Missing FIREBASE_SERVICE_ACCOUNT_EMAIL or FIREBASE_PRIVATE_KEY.'}
+              </span>
+            </div>
+            {fsServer.missingSecrets.length > 0 && (
+              <div className="text-[#7A271A] dark:text-red-200">
+                {isAr ? 'الأسرار المطلوبة في Cloudflare Worker:' : 'Required Cloudflare Worker secrets:'}{' '}
+                <span className="font-mono font-bold">{fsServer.missingSecrets.join(', ')}</span>
+              </div>
+            )}
+            <div className="p-2.5 rounded-lg bg-black/90 text-emerald-300 font-mono text-[11px] space-y-1 overflow-x-auto">
+              <div className="flex items-center gap-1.5 text-slate-300">
+                <Terminal className="w-3.5 h-3.5" />
+                <span>Cloudflare Workers Secrets Setup:</span>
+              </div>
+              {fsServer.cloudflareGuide.map((line, i) => (
+                <div key={i}>{line}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {serverProbe && (
           <div
-            className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
-              fsStatus.ok
+            className={`p-3 rounded-xl text-xs space-y-2 border ${
+              serverProbe.ok
                 ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                 : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
             }`}
           >
-            {fsStatus.ok ? (
+            <div className="flex items-center gap-2 font-semibold">
+              {serverProbe.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{serverProbe.detail}</span>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px]">
+              <span>OAuth2 Auth: {serverProbe.authOk ? 'PASS' : 'FAIL'}</span>
+              <span>Write: {serverProbe.writeOk ? 'PASS' : 'FAIL'}</span>
+              <span>Readback: {serverProbe.readOk ? 'PASS' : 'FAIL'}</span>
+              <span>Cleanup Delete: {serverProbe.deleteOk ? 'PASS' : 'FAIL'}</span>
+            </div>
+          </div>
+        )}
+
+        {clientStatus && (
+          <div
+            className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
+              clientStatus.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {clientStatus.ok ? (
               <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
               <AlertTriangle className="w-4 h-4 shrink-0" />
             )}
-            <span>{fsStatus.detail}</span>
+            <span>{clientStatus.detail}</span>
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
+            variant="primary"
+            size="sm"
+            loading={testingServer}
+            onClick={handleTestServerPersistence}
+            icon={<Database className="w-3.5 h-3.5" />}
+          >
+            {isAr ? 'اختبار كتابة/قراءة Firestore على الخادم' : 'Run Live Server DB Test'}
+          </Button>
+          <Button
+            type="button"
             variant="outline"
             size="sm"
-            loading={testing}
-            onClick={handleTestFirestore}
+            loading={testingClient}
+            onClick={handleTestClientSdk}
             icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            {isAr ? 'اختبار اتصال Firestore' : 'Test Firestore Connection'}
+            {isAr ? 'اختبار اتصال المتصفح' : 'Test Client SDK'}
           </Button>
           <Button
             type="button"
@@ -152,7 +349,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
             onClick={() => setModalOpen(true)}
             icon={<Settings2 className="w-3.5 h-3.5" />}
           >
-            {isAr ? 'تحديث مفاتيح Web App' : 'Configure Web App Keys'}
+            {isAr ? 'إعدادات تطبيق الويب' : 'Web App Config'}
           </Button>
         </div>
       </Card>

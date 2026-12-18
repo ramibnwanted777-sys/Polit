@@ -51,9 +51,7 @@ import {
   checkCurrentUserAdminStatusInFirestore,
   createBusinessInFirestore,
   ensureUserProfileInFirestore,
-  EXPECTED_FIREBASE_PROJECT_ID,
   getFirebaseAuthHeaders,
-  getFirebaseRuntimeConfig,
   getFirebaseRuntimeDiagnostics,
   loadBusinessConversationsAndIntegrationsFromFirestore,
   loadBusinessProductsFromFirestore,
@@ -311,10 +309,6 @@ export function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
-    hostname: string;
-    projectId: string;
-  } | null>(null);
 
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
@@ -463,32 +457,17 @@ export function AppContent() {
   const formatAuthError = useCallback(
     (err: unknown): string => {
       const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
-      const fbRuntime = getFirebaseRuntimeConfig();
-      if (raw.includes('FIREBASE_PROJECT_MISMATCH')) {
-        setUnauthorizedDomainInfo({
-          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
-          projectId: fbRuntime.projectId || EXPECTED_FIREBASE_PROJECT_ID,
-        });
+      if (
+        raw.includes('FIREBASE_PROJECT_MISMATCH') ||
+        raw.includes('FIREBASE_CONFIG_MISSING') ||
+        raw.includes('auth/unauthorized-domain')
+      ) {
         return language === 'ar'
-          ? `تعارض في مشروع Firebase: الإعداد الحالي يشير إلى "${fbRuntime.projectId}" بدلاً من "${EXPECTED_FIREBASE_PROJECT_ID}". قم بضبط إعدادات Web App لمشروع ${EXPECTED_FIREBASE_PROJECT_ID}.`
-          : `Firebase project mismatch: active config uses "${fbRuntime.projectId}" instead of "${EXPECTED_FIREBASE_PROJECT_ID}". Configure Web App settings for ${EXPECTED_FIREBASE_PROJECT_ID}.`;
+          ? 'خدمة تسجيل الدخول غير متاحة حالياً. يرجى المحاولة لاحقاً أو التواصل مع الدعم.'
+          : language === 'fr'
+          ? 'Le service de connexion est temporairement indisponible. Veuillez réessayer plus tard ou contacter le support.'
+          : 'Sign-in service is temporarily unavailable. Please try again shortly or contact support.';
       }
-      if (raw.includes('FIREBASE_CONFIG_MISSING')) {
-        setUnauthorizedDomainInfo(null);
-        return language === 'ar'
-          ? `بيانات Web App لمشروع ${EXPECTED_FIREBASE_PROJECT_ID} غير مكتملة. افتح نافذة «إعداد Firebase» وأدخل مفاتيح تطبيق الويب.`
-          : `Firebase Web App config for ${EXPECTED_FIREBASE_PROJECT_ID} is incomplete. Open Configure Firebase to supply real Web App keys.`;
-      }
-      if (raw.includes('auth/unauthorized-domain')) {
-        setUnauthorizedDomainInfo({
-          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
-          projectId: fbRuntime.projectId,
-        });
-        return language === 'ar'
-          ? `هذا النطاق غير مصرح به في إعدادات Firebase Auth للمشروع "${fbRuntime.projectId}". تأكد من ربط المشروع الصحيح (${EXPECTED_FIREBASE_PROJECT_ID}) وإضافة النطاق في Authorized domains.`
-          : `This domain is not authorized in Firebase Auth settings for project "${fbRuntime.projectId}". Ensure active project is ${EXPECTED_FIREBASE_PROJECT_ID} and this hostname is authorized.`;
-      }
-      setUnauthorizedDomainInfo(null);
       if (raw.includes('auth/popup-blocked')) {
         return language === 'ar'
           ? 'تم حظر نافذة تسجيل الدخول المنبثقة من المتصفح. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.'
@@ -508,7 +487,9 @@ export function AppContent() {
           ? 'انتهت صلاحية الجلسة أو تم إلغاؤها. يرجى تسجيل الدخول مجدداً.'
           : 'Your authentication session expired or was revoked. Please sign in again.';
       }
-      return raw;
+      return language === 'ar'
+        ? 'تعذر إتمام تسجيل الدخول. يرجى المحاولة مرة أخرى.'
+        : 'Unable to complete sign-in. Please try again.';
     },
     [language]
   );
@@ -1219,12 +1200,11 @@ export function AppContent() {
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     setAuthError(null);
-    setUnauthorizedDomainInfo(null);
     try {
       const user = await signInWithGooglePopup();
       await hydrateCloudWorkspace(user);
       showToast(
-        language === 'ar' ? 'تم تسجيل الدخول عبر Firebase بنجاح.' : 'Signed in via Firebase successfully.',
+        language === 'ar' ? 'تم تسجيل الدخول بنجاح.' : 'Signed in successfully.',
         'success'
       );
     } catch (err) {
@@ -1237,7 +1217,6 @@ export function AppContent() {
   const handleSupabaseGoogleSignIn = async () => {
     setAuthLoading(true);
     setAuthError(null);
-    setUnauthorizedDomainInfo(null);
     try {
       const res = await signInWithGoogleViaSupabase();
       if (res.error) {
@@ -1433,7 +1412,6 @@ export function AppContent() {
         }}
         authError={authError}
         authLoading={authLoading}
-        unauthorizedDomainInfo={unauthorizedDomainInfo}
       />
     );
   }
@@ -1901,16 +1879,28 @@ export function AppContent() {
                   </div>
                 </div>
               </div>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setActiveSection('subscriptions');
-                  setShowOnboarding(false);
-                }}
-              >
-                {language === 'ar' ? 'تجديد الاشتراك الآن' : 'Renew Subscription'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setActiveSection('support');
+                    setShowOnboarding(false);
+                  }}
+                >
+                  {language === 'ar' ? 'تواصل مع الدعم' : 'Contact Support'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setActiveSection('subscriptions');
+                    setShowOnboarding(false);
+                  }}
+                >
+                  {language === 'ar' ? 'تجديد الاشتراك الآن' : 'Renew Subscription'}
+                </Button>
+              </div>
             </div>
           )}
 

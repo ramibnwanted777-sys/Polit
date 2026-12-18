@@ -89,7 +89,12 @@ import {
   updateSubscriptionStatus,
   upsertPlan,
   verifyStoreOwnership,
+  listBusinessesByOwner,
 } from './src/server/superAdminSystem';
+import {
+  getAdminSystemHealth,
+  runAdminFirestoreLiveProbe,
+} from './src/server/systemHealth';
 import {
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
@@ -1317,6 +1322,21 @@ app.get('/api/admin/meta/diagnostics', requirePlatformAdmin, async (req, res) =>
   return res.json(report);
 });
 
+app.get('/api/admin/system-health', requirePlatformAdmin, async (req, res) => {
+  const protocol = req.protocol || 'http';
+  const host = req.get('host') || 'localhost:3000';
+  const report = await getAdminSystemHealth({
+    runtime: 'express-node',
+    requestUrl: `${protocol}://${host}${req.originalUrl}`,
+  });
+  return res.json(report);
+});
+
+app.post('/api/admin/system-health/firestore-test', requirePlatformAdmin, async (_req, res) => {
+  const probe = await runAdminFirestoreLiveProbe();
+  return res.status(probe.ok ? 200 : probe.configured ? 502 : 503).json(probe);
+});
+
 // ── Supabase Configuration Status & Guided Setup ─────────────────────────────
 app.get('/api/config/supabase-status', (_req, res) => {
   const configured = isSupabaseAdminConfigured();
@@ -1662,12 +1682,16 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
 });
 
 app.post('/api/gemini/chat', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
-  const { model, systemInstruction, history, message } = req.body as {
+  const { businessId, model, systemInstruction, history, message } = req.body as {
+    businessId?: string;
     model?: GeminiChatModelId;
     systemInstruction?: string;
     history?: ChatTurnPayload[];
     message?: string;
   };
+  const subCheck = await assertAiSubscriptionAllowedFromRequest(req, res, businessId);
+  if (!subCheck) return;
+
   if (!message || typeof message !== 'string' || !message.trim()) {
     return res.status(400).json({ ok: false, error: 'message is required.' });
   }
@@ -1684,17 +1708,22 @@ app.post('/api/gemini/chat', requireAuthenticatedUser, requireUserAiRateLimit, a
     endpoint: 'chatbot',
     latencyMs: Date.now() - startedAt,
     success: outcome.ok,
+    businessId: subCheck.businessId,
   });
   return res.status(outcome.status).json(outcome);
 });
 
 app.post('/api/gemini/chat/stream', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
-  const { model, systemInstruction, history, message } = req.body as {
+  const { businessId, model, systemInstruction, history, message } = req.body as {
+    businessId?: string;
     model?: GeminiChatModelId;
     systemInstruction?: string;
     history?: ChatTurnPayload[];
     message?: string;
   };
+  const subCheck = await assertAiSubscriptionAllowedFromRequest(req, res, businessId);
+  if (!subCheck) return;
+
   if (!message || typeof message !== 'string' || !message.trim()) {
     return res.status(400).json({ ok: false, error: 'message is required.' });
   }
@@ -1709,7 +1738,6 @@ app.post('/api/gemini/chat/stream', requireAuthenticatedUser, requireUserAiRateL
 });
 
 app.post('/api/voice/transcribe', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
   const { businessId, audioBase64, mimeType, languageHint } = req.body as {
     businessId?: string;
     audioBase64?: string;
@@ -1717,18 +1745,15 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, requireUserAiRateLim
     languageHint?: Language;
   };
 
-  let rateKey = `user_${authUser.uid}`;
-  if (businessId) {
-    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
-    if (!verified) return;
-    rateKey = verified.businessId;
-  }
+  const subCheck = await assertAiSubscriptionAllowedFromRequest(req, res, businessId);
+  if (!subCheck) return;
+
   if (!audioBase64 || !mimeType) {
     return res.status(400).json({ ok: false, error: 'audioBase64 and mimeType are required.' });
   }
   const startedAt = Date.now();
   const result = await transcribeVoiceAudio({
-    businessId: rateKey,
+    businessId: subCheck.rateKey,
     audioBase64,
     mimeType,
     languageHint,
@@ -1739,7 +1764,7 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, requireUserAiRateLim
     endpoint: 'voice_stt',
     latencyMs: Date.now() - startedAt,
     success: result.ok,
-    businessId,
+    businessId: subCheck.businessId,
   });
   if (!result.ok) {
     return res.status(result.status || 400).json({
@@ -1756,6 +1781,9 @@ app.post('/api/voice/tts', requireAuthenticatedUser, requireUserAiRateLimit, asy
     voiceName?: string;
     businessId?: string;
   };
+  const subCheck = await assertAiSubscriptionAllowedFromRequest(req, res, businessId);
+  if (!subCheck) return;
+
   if (!text || !text.trim()) {
     return res.status(400).json({ ok: false, error: 'text is required.' });
   }
@@ -1767,7 +1795,7 @@ app.post('/api/voice/tts', requireAuthenticatedUser, requireUserAiRateLimit, asy
     endpoint: 'voice_tts',
     latencyMs: Date.now() - startedAt,
     success: tts.ok,
-    businessId,
+    businessId: subCheck.businessId,
   });
   if (!tts.ok || !tts.wavBytes) {
     return res.status(tts.status || 503).json({
@@ -1782,7 +1810,14 @@ app.post('/api/voice/tts', requireAuthenticatedUser, requireUserAiRateLimit, asy
 });
 
 app.post('/api/studio/svg-draft', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
-  const { prompt, aspectRatio } = req.body as { prompt?: string; aspectRatio?: string };
+  const { businessId, prompt, aspectRatio } = req.body as {
+    businessId?: string;
+    prompt?: string;
+    aspectRatio?: string;
+  };
+  const subCheck = await assertAiSubscriptionAllowedFromRequest(req, res, businessId);
+  if (!subCheck) return;
+
   if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
     return res.status(400).json({ ok: false, error: 'prompt is required.' });
   }
@@ -1817,6 +1852,57 @@ async function assertOwnedBusinessFromRequest(
     return null;
   }
   return { authUser, businessId };
+}
+
+async function assertAiSubscriptionAllowedFromRequest(
+  req: Request,
+  res: Response,
+  businessIdInput?: string
+): Promise<{ rateKey: string; businessId?: string } | null> {
+  const authUser = (req as Request & { authUser?: AuthenticatedUserContext }).authUser;
+  if (!authUser) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    return null;
+  }
+  const cleanBusinessId = String(businessIdInput || '').trim();
+  if (cleanBusinessId) {
+    const verified = await assertOwnedBusinessFromRequest(req, res, cleanBusinessId);
+    if (!verified) return null;
+    const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+    if (!enforcement.allowed) {
+      res.status(enforcement.httpStatus || 402).json({
+        ok: false,
+        autoRepliesPaused: true,
+        reasonCode: enforcement.reasonCode,
+        error: enforcement.errorMessage,
+      });
+      return null;
+    }
+    return { rateKey: verified.businessId, businessId: verified.businessId };
+  }
+
+  const ownedBusinesses = await listBusinessesByOwner(authUser.uid, authUser.email);
+  if (ownedBusinesses.length > 0) {
+    let firstDenied: Awaited<ReturnType<typeof enforceBusinessSubscription>> | null = null;
+    for (const biz of ownedBusinesses) {
+      const check = await enforceBusinessSubscription(biz.id, 'ai_reply');
+      if (check.allowed) {
+        return { rateKey: biz.id, businessId: biz.id };
+      }
+      if (!firstDenied) firstDenied = check;
+    }
+    if (firstDenied) {
+      res.status(firstDenied.httpStatus || 402).json({
+        ok: false,
+        autoRepliesPaused: true,
+        reasonCode: firstDenied.reasonCode,
+        error: firstDenied.errorMessage,
+      });
+      return null;
+    }
+  }
+
+  return { rateKey: `user_${authUser.uid}` };
 }
 
 app.get(
@@ -2203,6 +2289,17 @@ app.post(
     if (typeof enabled !== 'boolean') {
       return res.status(400).json({ ok: false, error: 'enabled boolean is required.' });
     }
+    if (enabled) {
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return res.status(enforcement.httpStatus || 402).json({
+          ok: false,
+          autoRepliesPaused: true,
+          reasonCode: enforcement.reasonCode,
+          error: enforcement.errorMessage,
+        });
+      }
+    }
     const updated = await setChannelAiAutoReply(verified.businessId, 'messenger', enabled);
     if (!updated) {
       return res.status(404).json({
@@ -2428,6 +2525,17 @@ app.post(
 
     if (!recipientId || !text) {
       return res.status(400).json({ error: 'recipientId and text are required.' });
+    }
+    if (senderType === 'ai') {
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return res.status(enforcement.httpStatus || 402).json({
+          ok: false,
+          autoRepliesPaused: true,
+          reasonCode: enforcement.reasonCode,
+          error: enforcement.errorMessage,
+        });
+      }
     }
 
     if (channel === 'messenger') {

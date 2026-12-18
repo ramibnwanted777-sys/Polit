@@ -155,7 +155,12 @@ import {
   updateSubscriptionStatus,
   upsertPlan,
   verifyStoreOwnership,
+  listBusinessesByOwner,
 } from '../server/superAdminSystem';
+import {
+  getAdminSystemHealth,
+  runAdminFirestoreLiveProbe,
+} from '../server/systemHealth';
 import {
   appendAdminSupportReply,
   appendUserSupportMessage,
@@ -464,6 +469,69 @@ export function createWorkerApp() {
       };
     }
     return { ok: true, authUser, businessId };
+  }
+
+  async function assertAiSubscriptionAllowed(
+    c: WorkerHonoContext,
+    businessIdInput?: string
+  ): Promise<{ ok: true; rateKey: string; businessId?: string } | { ok: false; response: Response }> {
+    const authUser = c.get('authUser');
+    if (!authUser) {
+      return {
+        ok: false,
+        response: c.json({ ok: false, error: 'Authentication required.' }, 401),
+      };
+    }
+
+    const cleanBusinessId = String(businessIdInput || '').trim();
+    if (cleanBusinessId) {
+      const verified = await assertOwnedBusiness(c, cleanBusinessId);
+      if (!verified.ok) return { ok: false, response: verified.response };
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return {
+          ok: false,
+          response: c.json(
+            {
+              ok: false,
+              autoRepliesPaused: true,
+              reasonCode: enforcement.reasonCode,
+              error: enforcement.errorMessage,
+            },
+            asStatus(enforcement.httpStatus, 402)
+          ),
+        };
+      }
+      return { ok: true, rateKey: verified.businessId, businessId: verified.businessId };
+    }
+
+    const ownedBusinesses = await listBusinessesByOwner(authUser.uid, authUser.email);
+    if (ownedBusinesses.length > 0) {
+      let firstDenied: Awaited<ReturnType<typeof enforceBusinessSubscription>> | null = null;
+      for (const biz of ownedBusinesses) {
+        const check = await enforceBusinessSubscription(biz.id, 'ai_reply');
+        if (check.allowed) {
+          return { ok: true, rateKey: biz.id, businessId: biz.id };
+        }
+        if (!firstDenied) firstDenied = check;
+      }
+      if (firstDenied) {
+        return {
+          ok: false,
+          response: c.json(
+            {
+              ok: false,
+              autoRepliesPaused: true,
+              reasonCode: firstDenied.reasonCode,
+              error: firstDenied.errorMessage,
+            },
+            asStatus(firstDenied.httpStatus, 402)
+          ),
+        };
+      }
+    }
+
+    return { ok: true, rateKey: `user_${authUser.uid}` };
   }
 
   // ── Health & Provider Status ────────────────────────────────────────────────
@@ -1471,6 +1539,19 @@ export function createWorkerApp() {
     return c.json(await runMetaFullDiagnostics(businessId));
   });
 
+  app.get('/api/admin/system-health', requireAdmin, async (c) => {
+    const report = await getAdminSystemHealth({
+      runtime: 'cloudflare-workers',
+      requestUrl: c.req.url,
+    });
+    return c.json(report);
+  });
+
+  app.post('/api/admin/system-health/firestore-test', requireAdmin, async (c) => {
+    const probe = await runAdminFirestoreLiveProbe();
+    return c.json(probe, asStatus(probe.ok ? 200 : probe.configured ? 502 : 503));
+  });
+
   // ── Supabase Config Status & Activation ─────────────────────────────────────
   app.get('/api/config/supabase-status', (c) => {
     const configured = isSupabaseAdminConfigured();
@@ -1817,11 +1898,15 @@ export function createWorkerApp() {
     if (limited) return limited;
 
     const body = await readJsonBody<{
+      businessId?: string;
       model?: GeminiChatModelId;
       systemInstruction?: string;
       history?: ChatTurnPayload[];
       message?: string;
     }>(c);
+    const subCheck = await assertAiSubscriptionAllowed(c, body.businessId);
+    if (!subCheck.ok) return subCheck.response;
+
     if (!body.message || typeof body.message !== 'string' || !body.message.trim()) {
       return c.json({ ok: false, error: 'message is required.' }, 400);
     }
@@ -1838,6 +1923,7 @@ export function createWorkerApp() {
       endpoint: 'chatbot',
       latencyMs: Date.now() - startedAt,
       success: outcome.ok,
+      businessId: subCheck.businessId,
     });
     return c.json(outcome, asStatus(outcome.status, 500));
   });
@@ -1847,11 +1933,15 @@ export function createWorkerApp() {
     if (limited) return limited;
 
     const body = await readJsonBody<{
+      businessId?: string;
       model?: GeminiChatModelId;
       systemInstruction?: string;
       history?: ChatTurnPayload[];
       message?: string;
     }>(c);
+    const subCheck = await assertAiSubscriptionAllowed(c, body.businessId);
+    if (!subCheck.ok) return subCheck.response;
+
     if (!body.message || typeof body.message !== 'string' || !body.message.trim()) {
       return c.json({ ok: false, error: 'message is required.' }, 400);
     }
@@ -1870,25 +1960,21 @@ export function createWorkerApp() {
     const limited = checkUserMeterLimit(c);
     if (limited) return limited;
 
-    const authUser = c.get('authUser')!;
     const body = await readJsonBody<{
       businessId?: string;
       audioBase64?: string;
       mimeType?: string;
       languageHint?: Language;
     }>(c);
-    let rateKey = `user_${authUser.uid}`;
-    if (body.businessId) {
-      const verified = await assertOwnedBusiness(c, body.businessId);
-      if (!verified.ok) return verified.response;
-      rateKey = verified.businessId;
-    }
+    const subCheck = await assertAiSubscriptionAllowed(c, body.businessId);
+    if (!subCheck.ok) return subCheck.response;
+
     if (!body.audioBase64 || !body.mimeType) {
       return c.json({ ok: false, error: 'audioBase64 and mimeType are required.' }, 400);
     }
     const startedAt = Date.now();
     const result = await transcribeVoiceAudio({
-      businessId: rateKey,
+      businessId: subCheck.rateKey,
       audioBase64: body.audioBase64,
       mimeType: body.mimeType,
       languageHint: body.languageHint,
@@ -1899,7 +1985,7 @@ export function createWorkerApp() {
       endpoint: 'voice_stt',
       latencyMs: Date.now() - startedAt,
       success: result.ok,
-      businessId: body.businessId,
+      businessId: subCheck.businessId,
     });
     if (!result.ok) {
       return c.json(
@@ -1919,6 +2005,9 @@ export function createWorkerApp() {
       voiceName?: string;
       businessId?: string;
     }>(c);
+    const subCheck = await assertAiSubscriptionAllowed(c, body.businessId);
+    if (!subCheck.ok) return subCheck.response;
+
     if (!body.text || !body.text.trim()) {
       return c.json({ ok: false, error: 'text is required.' }, 400);
     }
@@ -1930,7 +2019,7 @@ export function createWorkerApp() {
       endpoint: 'voice_tts',
       latencyMs: Date.now() - startedAt,
       success: tts.ok,
-      businessId: body.businessId,
+      businessId: subCheck.businessId,
     });
     if (!tts.ok || !tts.wavBytes) {
       return c.json(
@@ -1957,10 +2046,14 @@ export function createWorkerApp() {
     const limited = checkUserMeterLimit(c);
     if (limited) return limited;
 
-    const { prompt, aspectRatio } = await readJsonBody<{
+    const { businessId, prompt, aspectRatio } = await readJsonBody<{
+      businessId?: string;
       prompt?: string;
       aspectRatio?: string;
     }>(c);
+    const subCheck = await assertAiSubscriptionAllowed(c, businessId);
+    if (!subCheck.ok) return subCheck.response;
+
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
       return c.json({ ok: false, error: 'prompt is required.' }, 400);
     }
@@ -2335,6 +2428,20 @@ export function createWorkerApp() {
     if (typeof enabled !== 'boolean') {
       return c.json({ ok: false, error: 'enabled boolean is required.' }, 400);
     }
+    if (enabled) {
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return c.json(
+          {
+            ok: false,
+            autoRepliesPaused: true,
+            reasonCode: enforcement.reasonCode,
+            error: enforcement.errorMessage,
+          },
+          asStatus(enforcement.httpStatus, 402)
+        );
+      }
+    }
     const updated = await setChannelAiAutoReply(verified.businessId, 'messenger', enabled);
     if (!updated) {
       return c.json(
@@ -2540,6 +2647,20 @@ export function createWorkerApp() {
 
     if (!recipientId || !text) {
       return c.json({ ok: false, error: 'recipientId and text are required.' }, 400);
+    }
+    if (senderType === 'ai') {
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return c.json(
+          {
+            ok: false,
+            autoRepliesPaused: true,
+            reasonCode: enforcement.reasonCode,
+            error: enforcement.errorMessage,
+          },
+          asStatus(enforcement.httpStatus, 402)
+        );
+      }
     }
     if (channel === 'messenger') {
       const outcome = await recordAndSendMessengerReply({

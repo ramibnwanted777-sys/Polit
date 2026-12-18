@@ -842,3 +842,123 @@ export interface AiLatencyMetric {
   errorMessage?: string;
   createdAt: string;
 }
+
+export interface EnvVariablePresence {
+  name: string;
+  category: 'firestore' | 'firebase_auth' | 'security' | 'ai' | 'meta' | 'supabase' | 'app';
+  required: boolean;
+  configured: boolean;
+  note: string;
+}
+
+export interface AdminSystemHealthReport {
+  ok: boolean;
+  runtime: 'cloudflare-workers' | 'express-node';
+  checkedAt: string;
+  overallStatus: 'healthy' | 'degraded' | 'error';
+  firebaseAuth: {
+    status: 'healthy' | 'warning' | 'error';
+    expectedProjectId: string;
+    activeProjectId: string;
+    databaseId: string;
+    configSource: string;
+    projectMismatch: boolean;
+    hasServerApiKey: boolean;
+    jwtVerificationMode: string;
+    googleCertsReachable: boolean;
+    googleCertsCached: boolean;
+    googleCertCount: number;
+    googleCertsExpiresAt?: string;
+    error?: string;
+  };
+  firestoreServer: {
+    status: 'healthy' | 'warning' | 'error';
+    memoryFallbackActive: boolean;
+    configured: boolean;
+    configSource: 'split_env' | 'service_account_json' | 'none';
+    projectId: string;
+    databaseId: string;
+    hasServiceAccountEmail: boolean;
+    hasPrivateKey: boolean;
+    hasServiceAccountJson: boolean;
+    privateKeyFormatValid: boolean;
+    projectMismatch: boolean;
+    missingSecrets: string[];
+    tokenCached: boolean;
+    tokenExpiresAt?: string;
+    error?: string;
+    requiredSecrets: {
+      name: string;
+      required: boolean;
+      configured: boolean;
+      description: string;
+    }[];
+    cloudflareGuide: string[];
+  };
+  databaseProbe: {
+    tested: boolean;
+    ok: boolean;
+    configured: boolean;
+    mode: 'firestore_rest' | 'unconfigured';
+    authOk: boolean;
+    writeOk: boolean;
+    readOk: boolean;
+    deleteOk: boolean;
+    latencyMs?: number;
+    checkedAt?: string;
+    error?: string;
+  };
+  aiProviders: {
+    status: 'healthy' | 'degraded' | 'unavailable';
+    geminiEnvConfigured: boolean;
+    encryptionSecretConfigured: boolean;
+    encryptionSecretValid: boolean;
+    totalProviders: number;
+    enabledProviders: number;
+    connectedProviders: number;
+    latencySampleCount: number;
+    avgLatencyMs: number;
+    successRate: number;
+    error?: string;
+  };
+  metaIntegration: {
+    status: 'healthy' | 'partial' | 'unconfigured' | 'error';
+    configStatus: 'unconfigured' | 'partial' | 'configured' | 'error';
+    hasAppId: boolean;
+    hasAppSecret: boolean;
+    hasWebhookVerifyToken: boolean;
+    graphApiVersion: string;
+    oauthRedirectUri: string;
+    webhookCallbackUrl: string;
+    lastTestOk?: boolean;
+    lastTestAt?: string;
+    lastTestMessage?: string;
+    error?: string;
+  };
+  subscriptionSystem: {
+    status: 'healthy' | 'degraded' | 'unavailable';
+    persistenceMode: 'firestore_rest' | 'memory_dev' | 'unavailable';
+    plansCount: number;
+    enabledPlansCount: number;
+    trialDurationDays?: number;
+    allowFreeTrial?: boolean;
+    paymentInstructionsConfigured: boolean;
+    error?: string;
+  };
+  webhooks: {
+    status: 'healthy' | 'partial' | 'unconfigured';
+    messengerWebhookUrl: string;
+    verifyTokenConfigured: boolean;
+    appSecretConfigured: boolean;
+    connectedPagesCount: number;
+    validTokenPagesCount: number;
+    verifiedWebhookPagesCount: number;
+    error?: string;
+  };
+  workerEnv: {
+    status: 'healthy' | 'warning' | 'error';
+    variables: EnvVariablePresence[];
+    missingCriticalSecrets: string[];
+    wranglerCommands: string[];
+  };
+}

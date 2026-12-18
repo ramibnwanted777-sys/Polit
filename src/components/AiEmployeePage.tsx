@@ -364,6 +364,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       const handle = await playTextToSpeech({
         text,
         language,
+        businessId: workspace.business.id,
         headers: authHeaders,
         onEnded: () => {
           setPlayingIdx((curr) => (curr === idx ? null : curr));

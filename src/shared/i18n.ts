@@ -134,7 +134,7 @@ const AR: TranslationBundle = {
     submitSignIn: 'دخول للمنصة',
     submitRegister: 'إنشاء حساب متجر جديد',
     submitReset: 'إرسال رابط الاستعادة',
-    googleNotice: 'مصادقة Google مفعّلة ومؤمنة مباشرة عبر Firebase Auth.',
+    googleNotice: 'تسجيل دخول آمن وسريع لإدارة متجرك وطلباتك.',
   },
   common: {
     save: 'حفظ التغييرات',
@@ -248,7 +248,7 @@ const FR: TranslationBundle = {
     submitSignIn: 'Se connecter',
     submitRegister: 'Créer mon espace boutique',
     submitReset: 'Envoyer le lien',
-    googleNotice: 'Authentification Google sécurisée via Firebase Auth.',
+    googleNotice: 'Connexion rapide et sécurisée à votre espace boutique.',
   },
   common: {
     save: 'Enregistrer',
@@ -362,7 +362,7 @@ const EN: TranslationBundle = {
     submitSignIn: 'Sign In',
     submitRegister: 'Create Store Workspace',
     submitReset: 'Send Reset Link',
-    googleNotice: 'Google sign-in is secured directly through Firebase Auth.',
+    googleNotice: 'Fast, secure sign-in for your store workspace.',
   },
   common: {
     save: 'Save Changes',

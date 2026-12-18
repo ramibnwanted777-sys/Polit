@@ -38,6 +38,7 @@ interface EditableLayersPageProps {
   language: Language;
   isCloudAuth: boolean;
   userId?: string;
+  businessId?: string;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -52,6 +53,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
   language,
   isCloudAuth,
   userId,
+  businessId,
   onStartTour,
   onToast,
 }) => {
@@ -190,6 +192,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
+          businessId,
           prompt: prompt.trim(),
           aspectRatio,
         }),

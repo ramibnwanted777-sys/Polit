@@ -1200,6 +1200,57 @@ export async function getRegisteredBusiness(
   return doc || undefined;
 }
 
+export async function listBusinessesByOwner(
+  uid: string,
+  email?: string
+): Promise<RegisteredBusinessRecord[]> {
+  const cleanUid = (uid || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const rows = await listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION);
+  const matched = rows
+    .map((r) => r.data)
+    .filter(
+      (b) =>
+        Boolean(b?.id) &&
+        ((cleanUid && b.ownerId === cleanUid) ||
+          (cleanEmail && (b.ownerEmail || '').trim().toLowerCase() === cleanEmail))
+    );
+  if (matched.length > 0) {
+    return matched;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase && cleanUid) {
+    try {
+      const { data: stores } = await supabase
+        .from('stores')
+        .select('id, owner_id, name, category, description, language, currency, is_suspended')
+        .eq('owner_id', cleanUid)
+        .limit(10);
+      if (Array.isArray(stores) && stores.length > 0) {
+        const now = new Date().toISOString();
+        return stores.map((s) => ({
+          id: String(s.id),
+          ownerId: String(s.owner_id || cleanUid),
+          ownerEmail: cleanEmail,
+          name: String(s.name || 'Store'),
+          category: String(s.category || 'General Store'),
+          description: String(s.description || ''),
+          language: String(s.language || 'ar'),
+          currency: (s.currency as Currency) || 'DZD',
+          isSuspended: Boolean(s.is_suspended),
+          createdAt: now,
+          updatedAt: now,
+        }));
+      }
+    } catch {
+      // Non-fatal Supabase lookup fallback
+    }
+  }
+
+  return [];
+}
+
 export async function verifyStoreOwnership(params: {
   businessId: string;
   uid: string;

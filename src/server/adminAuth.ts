@@ -110,6 +110,32 @@ async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record
   }
 }
 
+export async function checkGoogleCertsHealth(): Promise<{
+  reachable: boolean;
+  cached: boolean;
+  certCount: number;
+  expiresAt?: string;
+  error?: string;
+}> {
+  const hadValidCache = Boolean(cachedCerts && Date.now() < cachedCerts.expiresAtMs);
+  const certs = await fetchGoogleSecureTokenCerts(false);
+  if (!certs) {
+    return {
+      reachable: false,
+      cached: false,
+      certCount: 0,
+      error: 'Unable to fetch Google securetoken X.509 certificates.',
+    };
+  }
+  const certCount = Object.keys(certs).length;
+  return {
+    reachable: certCount > 0,
+    cached: hadValidCache,
+    certCount,
+    expiresAt: cachedCerts ? new Date(cachedCerts.expiresAtMs).toISOString() : undefined,
+  };
+}
+
 function base64UrlToUint8Array(segment: string): Uint8Array {
   const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (normalized.length % 4)) % 4;
@@ -654,7 +680,12 @@ export async function verifyAdminBearerToken(
     };
   }
 
-  const adminRoles = await getAllAdminRoles();
+  let adminRoles: Awaited<ReturnType<typeof getAllAdminRoles>> = [];
+  try {
+    adminRoles = await getAllAdminRoles();
+  } catch {
+    adminRoles = [];
+  }
   const roleRecord = adminRoles.find((r) => r.email.toLowerCase() === email);
   const isSuperAdmin = isSuperAdminEnv || isRoleSuperAdmin || roleRecord?.role === 'super_admin';
   const role = isSuperAdmin ? 'super_admin' : roleRecord?.role || 'platform_admin';

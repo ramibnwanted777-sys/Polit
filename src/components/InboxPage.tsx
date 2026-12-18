@@ -389,6 +389,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       const handle = await playTextToSpeech({
         text,
         language,
+        businessId: workspace.business.id,
         headers,
         onEnded: () => {
           setPlayingMessageId((curr) => (curr === msgId ? null : curr));

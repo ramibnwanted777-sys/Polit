@@ -14,6 +14,7 @@ import {
   Copy,
   Cpu,
   CreditCard,
+  Database,
   DollarSign,
   ExternalLink,
   Eye,
@@ -40,6 +41,7 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Terminal,
   Trash2,
   TrendingUp,
   Unlock,
@@ -51,6 +53,7 @@ import {
 import type {
   AdminAuditLog,
   AdminDashboardStats,
+  AdminSystemHealthReport,
   AdminUserRecord,
   AiLatencyMetric,
   BusinessSubscriptionRecord,
@@ -122,6 +125,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [adminRoles, setAdminRoles] = useState<AdminUserRecord[]>([]);
+  const [systemHealth, setSystemHealth] = useState<AdminSystemHealthReport | null>(null);
+  const [refreshingHealth, setRefreshingHealth] = useState(false);
 
   // Search & Filter states
   const [userSearch, setUserSearch] = useState('');
@@ -288,6 +293,32 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   }, [authFetch]);
 
+  const loadSystemHealth = useCallback(async () => {
+    setRefreshingHealth(true);
+    try {
+      const res = await authFetch('/api/admin/system-health');
+      const data = (await res.json().catch(() => ({}))) as Partial<AdminSystemHealthReport> & {
+        report?: AdminSystemHealthReport;
+        error?: string;
+      };
+      const report = data.report || (data.firestoreServer ? (data as AdminSystemHealthReport) : null);
+      if (res.ok && report) {
+        setSystemHealth(report);
+      } else if (data.error) {
+        onToast(data.error, 'error');
+      }
+    } catch {
+      onToast(
+        language === 'ar'
+          ? 'تعذر فحص حالة الخادم.'
+          : 'Unable to reach /api/admin/system-health.',
+        'error'
+      );
+    } finally {
+      setRefreshingHealth(false);
+    }
+  }, [authFetch, language, onToast]);
+
   const refreshDashboard = useCallback(async () => {
     setLoading(true);
     try {
@@ -334,6 +365,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         trialSettingsRes,
         supportRes,
         latencyRes,
+        systemHealthRes,
       ] = await Promise.all([
         loadSuperAdminDashboardFromFirestore(platformAiAvailable),
         authFetch('/api/admin/stats').catch(() => null),
@@ -344,6 +376,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         fetch('/api/subscription-settings').catch(() => null),
         authFetch('/api/admin/support/conversations').catch(() => null),
         authFetch('/api/admin/ai/latency').catch(() => null),
+        authFetch('/api/admin/system-health').catch(() => null),
       ]);
 
       const serverStatsData = serverStatsRes?.ok
@@ -426,6 +459,16 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             successRate: latData.successRate ?? 100,
             totalRecorded: latData.totalRecorded ?? 0,
           });
+        }
+      }
+      if (systemHealthRes?.ok) {
+        const shData = (await systemHealthRes.json().catch(() => ({}))) as Partial<AdminSystemHealthReport> & {
+          report?: AdminSystemHealthReport;
+        };
+        const report =
+          shData.report || (shData.firestoreServer ? (shData as AdminSystemHealthReport) : null);
+        if (report) {
+          setSystemHealth(report);
         }
       }
 
@@ -824,6 +867,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const assertServerOk = async (res: Response, allowNotFound = false) => {
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      if (allowNotFound && res.status === 404) return;
+      throw new Error(errData.error || `Server error (${res.status})`);
+    }
+  };
+
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPlan?.id || !editingPlan?.name) {
@@ -833,16 +884,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     setActionBusy(true);
     try {
       const saved = await upsertSubscriptionPlanInFirestore(editingPlan as SubscriptionPlan);
-      void authFetch('/api/admin/plans', {
+      const res = await authFetch('/api/admin/plans', {
         method: 'POST',
         body: JSON.stringify(saved),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
       onToast(language === 'ar' ? 'تم حفظ الخطة في Firebase بنجاح.' : 'Subscription plan saved successfully.', 'success');
       setPlanModalOpen(false);
       setEditingPlan(null);
       void refreshDashboard();
-    } catch {
-      onToast('Error saving plan.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error saving plan.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -851,16 +903,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const handleDeletePlan = async (planId: string) => {
     setActionBusy(true);
     try {
+      const serverRes = await authFetch(`/api/admin/plans/${planId}`, { method: 'DELETE' });
+      await assertServerOk(serverRes, true);
       const res = await deleteSubscriptionPlanInFirestore(planId);
       if (!res.ok) {
         onToast(res.error || 'Failed to delete plan.', 'error');
         return;
       }
-      void authFetch(`/api/admin/plans/${planId}`, { method: 'DELETE' }).catch(() => {});
       onToast(language === 'ar' ? 'تم حذف الخطة.' : 'Plan deleted.', 'success');
       void refreshDashboard();
-    } catch {
-      onToast('Error deleting plan.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error deleting plan.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -870,19 +923,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!userActionModal) return;
     setActionBusy(true);
     try {
-      await updateUserStatusInFirestore({
-        uid: userActionModal.user.uid,
-        status: userActionModal.targetStatus,
-        reason: suspensionReason.trim(),
-      });
-      void authFetch('/api/admin/users/status', {
+      const res = await authFetch('/api/admin/users/status', {
         method: 'POST',
         body: JSON.stringify({
           uid: userActionModal.user.uid,
           status: userActionModal.targetStatus,
           reason: suspensionReason.trim(),
         }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
+      await updateUserStatusInFirestore({
+        uid: userActionModal.user.uid,
+        status: userActionModal.targetStatus,
+        reason: suspensionReason.trim(),
+      });
 
       onToast(
         language === 'ar'
@@ -893,8 +947,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setUserActionModal(null);
       setSuspensionReason('');
       void refreshDashboard();
-    } catch {
-      onToast('Error updating account status.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error updating account status.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -906,14 +960,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     try {
       const plan = plans.find((p) => p.id === assignPlanId) || plans[0];
       const durationDays = assignCycle === 'yearly' ? 365 : 30;
-      await assignBusinessSubscriptionInFirestore({
-        businessId: assignSubModal.businessId,
-        businessName: assignSubModal.businessName,
-        plan,
-        billingCycle: assignCycle,
-        durationDays,
-      });
-      void authFetch('/api/admin/subscriptions/assign', {
+      const res = await authFetch('/api/admin/subscriptions/assign', {
         method: 'POST',
         body: JSON.stringify({
           businessId: assignSubModal.businessId,
@@ -922,13 +969,21 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           billingCycle: assignCycle,
           durationDays,
         }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
+      await assignBusinessSubscriptionInFirestore({
+        businessId: assignSubModal.businessId,
+        businessName: assignSubModal.businessName,
+        plan,
+        billingCycle: assignCycle,
+        durationDays,
+      });
 
       onToast(language === 'ar' ? 'تم تعيين الخطة وتفعيلها للمتجر بنجاح.' : 'Plan assigned and activated.', 'success');
       setAssignSubModal(null);
       void refreshDashboard();
-    } catch {
-      onToast('Error assigning subscription.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error assigning subscription.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -938,19 +993,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!extendSubModal) return;
     setActionBusy(true);
     try {
-      await extendBusinessSubscriptionInFirestore({
-        businessId: extendSubModal.businessId,
-        extendDays,
-        status: 'active',
-      });
-      void authFetch('/api/admin/subscriptions/status', {
+      const res = await authFetch('/api/admin/subscriptions/status', {
         method: 'POST',
         body: JSON.stringify({
           businessId: extendSubModal.businessId,
           status: 'active',
           extendDays,
         }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
+      await extendBusinessSubscriptionInFirestore({
+        businessId: extendSubModal.businessId,
+        extendDays,
+        status: 'active',
+      });
 
       onToast(
         language === 'ar'
@@ -960,8 +1016,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       );
       setExtendSubModal(null);
       void refreshDashboard();
-    } catch {
-      onToast('Error extending subscription.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error extending subscription.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -972,17 +1028,18 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!grantEmail.trim()) return;
     setActionBusy(true);
     try {
-      await grantAdminRoleInFirestore({ email: grantEmail.trim(), role: grantRole });
-      void authFetch('/api/admin/roles/grant', {
+      const res = await authFetch('/api/admin/roles/grant', {
         method: 'POST',
         body: JSON.stringify({ email: grantEmail.trim(), role: grantRole }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
+      await grantAdminRoleInFirestore({ email: grantEmail.trim(), role: grantRole });
       onToast(language === 'ar' ? `تم منح صلاحيات ${grantRole} للمستخدم.` : `Admin privileges granted to ${grantEmail}.`, 'success');
       setGrantModalOpen(false);
       setGrantEmail('');
       void refreshDashboard();
-    } catch {
-      onToast('Error granting admin role.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error granting admin role.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -991,15 +1048,16 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const handleRevokeAdmin = async (admin: AdminUserRecord) => {
     setActionBusy(true);
     try {
-      await revokeAdminRoleInFirestore(admin.uid, admin.email);
-      void authFetch('/api/admin/roles/revoke', {
+      const res = await authFetch('/api/admin/roles/revoke', {
         method: 'POST',
         body: JSON.stringify({ email: admin.email }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res, true);
+      await revokeAdminRoleInFirestore(admin.uid, admin.email);
       onToast(language === 'ar' ? 'تم إلغاء الصلاحية.' : 'Admin role revoked.', 'success');
       void refreshDashboard();
-    } catch {
-      onToast('Error revoking admin role.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error revoking admin role.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -1009,25 +1067,26 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!bizSuspendModal) return;
     setActionBusy(true);
     try {
-      await updateBusinessSuspensionInFirestore({
-        businessId: bizSuspendModal.businessId,
-        suspended: true,
-        reason: bizSuspendReason.trim() || 'Suspended by administrator',
-      });
-      void authFetch('/api/admin/businesses/status', {
+      const res = await authFetch('/api/admin/businesses/status', {
         method: 'POST',
         body: JSON.stringify({
           businessId: bizSuspendModal.businessId,
           suspended: true,
           reason: bizSuspendReason.trim() || 'Suspended by administrator',
         }),
-      }).catch(() => {});
+      });
+      await assertServerOk(res);
+      await updateBusinessSuspensionInFirestore({
+        businessId: bizSuspendModal.businessId,
+        suspended: true,
+        reason: bizSuspendReason.trim() || 'Suspended by administrator',
+      });
       onToast(language === 'ar' ? 'تم إيقاف المتجر مؤقتاً مع حفظ البيانات.' : 'Business suspended safely.', 'info');
       setBizSuspendModal(null);
       setBizSuspendReason('');
       void refreshDashboard();
-    } catch {
-      onToast('Error suspending business.', 'error');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error suspending business.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -3151,39 +3210,198 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             language={language}
             authMode={adminProfile ? 'firebase' : 'unauthenticated'}
             authEmail={adminProfile?.email}
+            getIdToken={getIdToken}
+            systemHealth={systemHealth}
+            onHealthUpdated={loadSystemHealth}
           />
           <Card padding="lg" className="space-y-4">
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
-              {language === 'ar' ? 'صحة النظام والخدمات السحابية' : 'Platform & System Diagnostics'}
-            </h2>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">Application API Runtime</span>
-                  <span className="text-[10px] text-[#16A36A] font-bold">ONLINE</span>
-                </div>
-                <div className="text-xs text-[#667085]">Express / Cloudflare Workers Hono parity</div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar'
+                    ? 'تشخيص النظام الحقيقي (8 مجالات تشغيلية)'
+                    : 'Live Platform & Infrastructure Health (8 Domains)'}
+                </h2>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                  {systemHealth
+                    ? `${language === 'ar' ? 'آخر فحص فعلي:' : 'Last live check:'} ${new Date(systemHealth.checkedAt).toLocaleString()} · Runtime: ${systemHealth.runtime}`
+                    : language === 'ar'
+                    ? 'جاري انتظار تقرير الفحص الفعلي من الخادم...'
+                    : 'Waiting for real telemetry from /api/admin/system-health...'}
+                </p>
               </div>
-
-              <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">Firebase JWT Verifier</span>
-                  <span className="text-[10px] text-[#16A36A] font-bold">order-pilot-ai-972df</span>
-                </div>
-                <div className="text-xs text-[#667085]">Google X.509 & Identity Toolkit verification active</div>
-              </div>
-
-              <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">Platform AI Fleet</span>
-                  <span className={`text-[10px] font-bold ${stats?.platformAiAvailable ? 'text-[#16A36A]' : 'text-[#E5484D]'}`}>
-                    {stats?.platformAiAvailable ? 'HEALTHY' : 'LIMITED'}
-                  </span>
-                </div>
-                <div className="text-xs text-[#667085]">Free model failover active</div>
+              <div className="flex items-center gap-2">
+                {systemHealth && (
+                  <StatusLabel
+                    tone={
+                      systemHealth.overallStatus === 'healthy'
+                        ? 'success'
+                        : systemHealth.overallStatus === 'error'
+                        ? 'danger'
+                        : 'warning'
+                    }
+                    label={systemHealth.overallStatus.toUpperCase()}
+                  />
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={refreshingHealth}
+                  onClick={() => void loadSystemHealth()}
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                >
+                  {language === 'ar' ? 'تحديث الفحص' : 'Refresh Health'}
+                </Button>
               </div>
             </div>
+
+            {(() => {
+              const toneOf = (s?: string): 'success' | 'warning' | 'danger' | 'neutral' =>
+                s === 'healthy'
+                  ? 'success'
+                  : s === 'degraded' || s === 'warning' || s === 'partial'
+                  ? 'warning'
+                  : s === 'error' || s === 'unavailable' || s === 'unconfigured'
+                  ? 'danger'
+                  : 'neutral';
+              const items = systemHealth
+                ? [
+                    {
+                      title: '1. Firebase Auth & JWT',
+                      status: systemHealth.firebaseAuth.status,
+                      detail: `Project: ${systemHealth.firebaseAuth.activeProjectId} · Mode: ${systemHealth.firebaseAuth.jwtVerificationMode} · Google Certs: ${systemHealth.firebaseAuth.googleCertsReachable ? 'Reachable' : 'Unreachable'}`,
+                    },
+                    {
+                      title: '2. Firestore Server Auth',
+                      status: systemHealth.firestoreServer.status,
+                      detail: systemHealth.firestoreServer.configured
+                        ? `Authenticated (${systemHealth.firestoreServer.configSource}) · Project ${systemHealth.firestoreServer.projectId}`
+                        : systemHealth.firestoreServer.error ||
+                          `Missing secrets: ${systemHealth.firestoreServer.missingSecrets.join(', ') || 'service account credentials'}`,
+                    },
+                    {
+                      title: '3. Database Persistence Probe',
+                      status: !systemHealth.databaseProbe.configured
+                        ? 'unconfigured'
+                        : systemHealth.databaseProbe.tested
+                        ? systemHealth.databaseProbe.ok
+                          ? 'healthy'
+                          : 'error'
+                        : 'warning',
+                      detail: systemHealth.databaseProbe.tested
+                        ? `Write: ${systemHealth.databaseProbe.writeOk ? 'OK' : 'FAIL'} · Read: ${systemHealth.databaseProbe.readOk ? 'OK' : 'FAIL'} · Delete: ${systemHealth.databaseProbe.deleteOk ? 'OK' : 'FAIL'}${systemHealth.databaseProbe.latencyMs ? ` (${systemHealth.databaseProbe.latencyMs}ms)` : ''}${systemHealth.databaseProbe.error ? ` — ${systemHealth.databaseProbe.error}` : ''}`
+                        : systemHealth.databaseProbe.error || 'Not tested yet — run the Live Server DB Test above.',
+                    },
+                    {
+                      title: '4. AI Providers & Vault Crypto',
+                      status: systemHealth.aiProviders.status,
+                      detail: `Vault Key Valid: ${systemHealth.aiProviders.encryptionSecretValid ? 'Yes' : 'No'} · Gemini Env: ${systemHealth.aiProviders.geminiEnvConfigured ? 'Configured' : 'None'} · Avg: ${systemHealth.aiProviders.avgLatencyMs}ms (${systemHealth.aiProviders.successRate}%)`,
+                    },
+                    {
+                      title: '5. Meta Graph & OAuth',
+                      status: systemHealth.metaIntegration.status,
+                      detail: `Config: ${systemHealth.metaIntegration.configStatus} · App ID: ${systemHealth.metaIntegration.hasAppId ? 'Set' : 'Missing'} · Secret: ${systemHealth.metaIntegration.hasAppSecret ? 'Set' : 'Missing'} · ${systemHealth.metaIntegration.graphApiVersion}${systemHealth.metaIntegration.error ? ` — ${systemHealth.metaIntegration.error}` : ''}`,
+                    },
+                    {
+                      title: '6. Subscription Persistence',
+                      status: systemHealth.subscriptionSystem.status,
+                      detail: `Store: ${systemHealth.subscriptionSystem.persistenceMode} · Plans: ${systemHealth.subscriptionSystem.enabledPlansCount}/${systemHealth.subscriptionSystem.plansCount} active · Payment Setup: ${systemHealth.subscriptionSystem.paymentInstructionsConfigured ? 'Set' : 'Pending'}${systemHealth.subscriptionSystem.error ? ` — ${systemHealth.subscriptionSystem.error}` : ''}`,
+                    },
+                    {
+                      title: '7. Webhooks & Signatures',
+                      status: systemHealth.webhooks.status,
+                      detail: `Verify Token: ${systemHealth.webhooks.verifyTokenConfigured ? 'Set' : 'Missing'} · HMAC Secret: ${systemHealth.webhooks.appSecretConfigured ? 'Set' : 'Missing'} · Pages: ${systemHealth.webhooks.connectedPagesCount} connected`,
+                    },
+                    {
+                      title: '8. Worker Environment Secrets',
+                      status: systemHealth.workerEnv.status,
+                      detail:
+                        systemHealth.workerEnv.missingCriticalSecrets.length === 0
+                          ? 'All critical Worker secrets present.'
+                          : `Missing critical secrets: ${systemHealth.workerEnv.missingCriticalSecrets.join(', ')}`,
+                    },
+                  ]
+                : [];
+
+              return items.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085]">
+                  {language === 'ar'
+                    ? 'لم يتم استلام تقرير /api/admin/system-health بعد. اضغط "تحديث الفحص".'
+                    : 'No system health telemetry loaded yet. Click "Refresh Health".'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {items.map((item) => (
+                    <div
+                      key={item.title}
+                      className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#162032] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                          {item.title}
+                        </span>
+                        <StatusLabel
+                          tone={toneOf(item.status)}
+                          label={item.status.toUpperCase()}
+                        />
+                      </div>
+                      <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] leading-relaxed break-words">
+                        {item.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+
+            {systemHealth && (
+              <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#FF7A36]" />
+                    {language === 'ar'
+                      ? 'حالة متغيرات وأسرار الخادم (بدون عرض القيم)'
+                      : 'Worker Environment Variables & Secrets Checklist (Values Never Exposed)'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                  {systemHealth.workerEnv.variables.map((v) => (
+                    <div
+                      key={v.name}
+                      className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#263247] flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-[11px] font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                          {v.name}
+                        </div>
+                        <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
+                          {v.required ? 'Required' : 'Optional'} · {v.note}
+                        </div>
+                      </div>
+                      <StatusLabel
+                        tone={v.configured ? 'success' : v.required ? 'danger' : 'neutral'}
+                        label={v.configured ? 'SET' : 'MISSING'}
+                      />
+                    </div>
+                  ))}
+                </div>
+                {systemHealth.workerEnv.missingCriticalSecrets.length > 0 && (
+                  <div className="p-3 rounded-xl border border-[#F5A623]/40 bg-[#FFFBEB] dark:bg-[#2A1F0B] text-xs space-y-1.5">
+                    <div className="font-bold text-[#92400E] dark:text-[#FCD34D] flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5" />
+                      {language === 'ar'
+                        ? 'أوامر Cloudflare Workers المطلوبة لتكوين الأسرار المفقودة:'
+                        : 'Required Cloudflare Worker Secret Commands:'}
+                    </div>
+                    <pre className="p-2.5 rounded-lg bg-[#0B1220] text-[#E2E8F0] font-mono text-[11px] overflow-x-auto">
+                      {systemHealth.workerEnv.missingCriticalSecrets
+                        .map((secretName) => `npx wrangler secret put ${secretName}`)
+                        .join('\n')}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
           </Card>
 
           {/* AI Provider Latency & Error Summary */}
@@ -3416,19 +3634,47 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </p>
             <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] space-y-1.5 text-xs">
               <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                Environment Variables Status:
+                Environment Variables Status (Live Backend Check):
               </div>
-              <div className="text-[#667085] flex items-center justify-between">
-                <span>SUPER_ADMIN_EMAIL:</span>
-                <span className="font-mono-num text-[#16A36A]">Configured</span>
-              </div>
-              <div className="text-[#667085] flex items-center justify-between">
-                <span>ADMIN_EMAILS:</span>
-                <span className="font-mono-num text-[#16A36A]">Active</span>
-              </div>
+              {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY'] as const).map(
+                (varName) => {
+                  const found = systemHealth?.workerEnv.variables.find((v) => v.name === varName);
+                  const isSet = found?.configured ?? false;
+                  return (
+                    <div key={varName} className="text-[#667085] flex items-center justify-between">
+                      <span>{varName}:</span>
+                      <span
+                        className={`font-mono-num font-semibold ${
+                          !systemHealth
+                            ? 'text-[#667085]'
+                            : isSet
+                            ? 'text-[#16A36A]'
+                            : 'text-[#E5484D]'
+                        }`}
+                      >
+                        {!systemHealth ? 'Checking...' : isSet ? 'Set' : 'Missing'}
+                      </span>
+                    </div>
+                  );
+                }
+              )}
               <div className="text-[#667085] flex items-center justify-between">
                 <span>Vault Encryption (AES-256-GCM):</span>
-                <span className="font-mono-num text-[#16A36A]">Enforced</span>
+                <span
+                  className={`font-mono-num font-semibold ${
+                    !systemHealth
+                      ? 'text-[#667085]'
+                      : systemHealth.aiProviders.encryptionSecretValid
+                      ? 'text-[#16A36A]'
+                      : 'text-[#E5484D]'
+                  }`}
+                >
+                  {!systemHealth
+                    ? 'Checking...'
+                    : systemHealth.aiProviders.encryptionSecretValid
+                    ? 'Active (>=32 bytes)'
+                    : 'Not Configured / Invalid'}
+                </span>
               </div>
             </div>
           </Card>
