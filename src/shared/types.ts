@@ -434,6 +434,8 @@ export interface NotificationItem {
     | 'low_stock'
     | 'ai_quota'
     | 'integration'
+    | 'subscription'
+    | 'trial_expiring'
     | 'security';
   title: string;
   body: string;
@@ -553,10 +555,52 @@ export interface BusinessSubscriptionRecord {
   pricePaid: number;
   currency: Currency;
   autoRenew: boolean;
+  trialUsed?: boolean;
+  trialDurationDays?: number;
+  cancelledAt?: string;
+  cancelReason?: string;
   notes?: string;
   suspendedReason?: string;
+  pendingPaymentRequestId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlatformSubscriptionSettings {
+  trialDurationDays: number;
+  allowFreeTrial: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface TrialEligibilityResult {
+  eligible: boolean;
+  trialDurationDays: number;
+  reason?: string;
+  existingClaimBusinessId?: string;
+}
+
+export interface SubscriptionHistoryEntry {
+  id: string;
+  businessId: string;
+  eventType:
+    | 'trial_started'
+    | 'trial_denied_duplicate'
+    | 'trial_expiring_notified'
+    | 'activated'
+    | 'renewed'
+    | 'cancelled'
+    | 'expired'
+    | 'suspended'
+    | 'reactivated';
+  planId: string;
+  planName: string;
+  status: SubscriptionStatus;
+  amount?: number;
+  currency?: Currency;
+  actorEmail?: string;
+  notes?: string;
+  createdAt: string;
 }
 
 export type PaymentRequestStatus =
@@ -710,13 +754,33 @@ export interface PaymentInstructionsConfig {
   bankDetails: string;
   contactPhone: string;
   contactEmail: string;
-  reviewNotice: Record<Language, string>;
-  instructionsNote: Record<Language, string>;
+  instructionsAr: string;
+  instructionsFr: string;
+  instructionsEn: string;
+  reviewTimeNotice: string;
+  configured: boolean;
+  reviewNotice?: Record<Language, string>;
+  instructionsNote?: Record<Language, string>;
+  enabled?: boolean;
+  rip?: string;
+  ccp?: string;
+  baridimob?: string;
+  accountHolder?: string;
+  notes?: string;
   updatedAt: string;
   updatedBy?: string;
 }
 
-export type SupportTicketStatus = 'open' | 'waiting_admin' | 'waiting_user' | 'resolved' | 'closed';
+export type PaymentInstructions = PaymentInstructionsConfig;
+
+export type SupportTicketStatus =
+  | 'open'
+  | 'pending_admin'
+  | 'replied'
+  | 'resolved'
+  | 'waiting_admin'
+  | 'waiting_user'
+  | 'closed';
 
 export interface SupportConversation {
   id: string;
@@ -749,6 +813,8 @@ export interface SupportMessage {
 export interface VoiceTranscriptionResult {
   ok: boolean;
   transcript?: string;
+  text?: string;
+  normalizedText?: string;
   detectedDialect?: string;
   confidence?: number;
   lowConfidence?: boolean;
@@ -759,13 +825,13 @@ export interface VoiceTranscriptionResult {
 
 export interface AiLatencyMetric {
   id: string;
-  businessId: string;
-  providerId: AiProviderId | 'gemini_chat' | 'voice_stt' | 'voice_tts';
+  businessId?: string;
+  providerId: string;
   model: string;
-  operation: 'chat' | 'stream' | 'stt' | 'tts';
-  durationMs: number;
+  endpoint: 'reply' | 'stream' | 'chatbot' | 'voice_stt' | 'voice_tts' | string;
+  latencyMs: number;
   success: boolean;
   cached?: boolean;
   errorMessage?: string;
-  timestamp: string;
+  createdAt: string;
 }

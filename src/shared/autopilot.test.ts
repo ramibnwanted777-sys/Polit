@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemoWorkspace } from '../data/demoSeed';
+import { createStarterWorkspace, type WorkspaceState } from '../data/workspaceTemplates';
 import {
   applySmartAutoPilot,
   buildAiTestScenarios,
@@ -11,6 +11,98 @@ import {
   generateSampleCatalogCsv,
   parseProductImportText,
 } from './autopilot';
+
+function createAutopilotTestWorkspace(): WorkspaceState {
+  const ws = createStarterWorkspace({
+    businessId: 'test_store_1',
+    ownerId: 'owner_test_1',
+    ownerEmail: 'owner@test.dz',
+    businessName: 'Test Store',
+    category: 'Clothing & Accessories',
+    language: 'ar',
+  });
+  const now = new Date().toISOString();
+  ws.business.workingHours = '09:00 - 20:00';
+  ws.business.deliveryAreas = [
+    { id: 'dz_16', name: 'الجزائر العاصمة (Alger)', fee: 400, estimatedDays: '1-2 days' },
+  ];
+  ws.products = [
+    {
+      id: 'prod_jacket_atlas',
+      businessId: 'test_store_1',
+      name: 'Atlas Winter Jacket',
+      description: 'Warm winter jacket',
+      sku: 'ATL-JKT-01',
+      category: 'Winter',
+      price: 8500,
+      salePrice: 7200,
+      stockQuantity: 4,
+      available: true,
+      sizes: ['M', 'L', 'XL'],
+      colors: ['Black'],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  ws.orders = [
+    {
+      id: 'ord_test_1',
+      businessId: 'test_store_1',
+      orderCode: 'OP-1001',
+      customerName: 'Yacine',
+      phone: '0551234567',
+      address: 'Bab Ezzouar',
+      wilaya: 'الجزائر العاصمة',
+      channel: 'messenger',
+      items: [
+        {
+          productId: 'prod_jacket_atlas',
+          productName: 'Atlas Winter Jacket',
+          sku: 'ATL-JKT-01',
+          quantity: 1,
+          unitPrice: 7200,
+        },
+      ],
+      subtotal: 7200,
+      deliveryFee: 400,
+      total: 7600,
+      status: 'ready_for_approval',
+      aiExtracted: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  ws.conversations = [
+    {
+      id: 'conv_test_1',
+      businessId: 'test_store_1',
+      customerId: 'cust_test_1',
+      customerName: 'Yacine',
+      customerPhone: '0551234567',
+      channel: 'messenger',
+      status: 'open',
+      priority: 'normal',
+      aiPaused: false,
+      unreadCount: 1,
+      lastMessage: 'بغيت Atlas Winter Jacket توصيل للجزائر العاصمة رقمي 0551234567',
+      tags: [],
+      messages: [
+        {
+          id: 'msg_1',
+          businessId: 'test_store_1',
+          conversationId: 'conv_test_1',
+          senderType: 'customer',
+          text: 'بغيت Atlas Winter Jacket توصيل للجزائر العاصمة رقمي 0551234567',
+          deliveryStatus: 'delivered',
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  return ws;
+}
 
 describe('OrderPilot Smart Auto-Pilot Logic', () => {
   it('generates category presets without inventing fake prices, stock, or delivery fees', () => {
@@ -25,7 +117,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('runs Smart Auto-Pilot safely and NEVER enables autoReply automatically', () => {
-    const ws = createDemoWorkspace();
+    const ws = createAutopilotTestWorkspace();
     ws.aiSettings.autoReply = false;
     ws.business.workingHours = '';
     ws.automations = [];
@@ -40,8 +132,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('computes setup checklist strictly from real state without fake connected statuses', () => {
-    const ws = createDemoWorkspace();
-    // In demo seed, no real API key or live Meta channel is connected
+    const ws = createAutopilotTestWorkspace();
     const checklist = computeSetupChecklist(ws, 'en');
     const providerItem = checklist.items.find((i) => i.id === 'aiProviderConnected');
     const channelItem = checklist.items.find((i) => i.id === 'channelConnected');
@@ -51,7 +142,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('generates daily business assistant recommendations from real state', () => {
-    const ws = createDemoWorkspace();
+    const ws = createAutopilotTestWorkspace();
     const items = generateDailyAssistantItems(ws, 'en');
     assert.ok(items.some((i) => i.id === 'pending_orders'));
     assert.ok(items.some((i) => i.id === 'low_stock'));
@@ -59,7 +150,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('parses CSV catalog import, detects duplicates, and flags missing prices without inventing values', () => {
-    const ws = createDemoWorkspace();
+    const ws = createAutopilotTestWorkspace();
     const csv = [
       'Name,SKU,Category,Price,Sale Price,Stock,Sizes,Colors,Description',
       'New Leather Bag,BAG-99,Accessories,6200,5500,12,Standard,Black,Soft bag',
@@ -80,8 +171,8 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('extracts order draft details and identifies missing fields from chat', () => {
-    const ws = createDemoWorkspace();
-    const conv = ws.conversations[0]; // Yacine ordering Atlas Jacket in Algiers with 0551234567
+    const ws = createAutopilotTestWorkspace();
+    const conv = ws.conversations[0];
     const draft = extractOrderDraftFromConversation(conv, ws.products, ws.business.deliveryAreas, 'ar');
     assert.equal(draft.matchedProduct?.id, 'prod_jacket_atlas');
     assert.equal(draft.phone, '0551234567');
@@ -92,7 +183,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('builds all 6 required AI employee test scenarios', () => {
-    const ws = createDemoWorkspace();
+    const ws = createAutopilotTestWorkspace();
     const scenarios = buildAiTestScenarios(ws.products, 'en');
     assert.equal(scenarios.length, 6);
     assert.deepEqual(
@@ -102,7 +193,7 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
   });
 
   it('marks AI readiness done when activated without requiring store owners to enter API keys', () => {
-    const ws = createDemoWorkspace();
+    const ws = createAutopilotTestWorkspace();
     ws.academyProgress.aiActivated = true;
     const checklist = computeSetupChecklist(ws, 'en');
     const aiItem = checklist.items.find((i) => i.id === 'aiProviderConnected');
@@ -111,4 +202,3 @@ describe('OrderPilot Smart Auto-Pilot Logic', () => {
     assert.ok(!aiItem?.label.toLowerCase().includes('api key'));
   });
 });
-

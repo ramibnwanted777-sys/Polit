@@ -4,13 +4,18 @@ import type {
   AdminUserRecord,
   BusinessSubscriptionRecord,
   Currency,
+  NotificationItem,
   PaymentInstructionsConfig,
   PaymentRequest,
+  PlatformSubscriptionSettings,
+  SubscriptionHistoryEntry,
   SubscriptionPlan,
   SubscriptionStatus,
+  TrialEligibilityResult,
   UserAccountSummary,
 } from '../shared/types';
 import {
+  createServerDocIfAbsent,
   deleteServerDoc,
   fetchBusinessDocWithUserToken,
   getServerDoc,
@@ -18,7 +23,7 @@ import {
   resetInMemoryServerStoreForTest,
   setServerDoc,
 } from './firestoreRest';
-import { getStorePlatformAiStatus } from './platformAiManager';
+import { getBusinessAiUsageCounters, getStorePlatformAiStatus } from './platformAiManager';
 import { getEnvVar } from './runtimeEnv';
 import { getSupabaseAdmin } from './supabaseAdmin';
 
@@ -30,8 +35,13 @@ const BUSINESSES_COLLECTION = 'serverBusinesses';
 const AUDIT_LOGS_COLLECTION = 'serverAuditLogs';
 const ADMIN_ROLES_COLLECTION = 'serverAdminRoles';
 const PLATFORM_CONFIG_COLLECTION = 'platformConfig';
+const TRIAL_CLAIMS_COLLECTION = 'trialClaims';
+const SUBSCRIPTION_HISTORY_COLLECTION = 'serverSubscriptionHistory';
+const STORE_NOTIFICATIONS_COLLECTION = 'serverStoreNotifications';
 const BOOTSTRAP_LOCK_DOC_ID = 'bootstrapLock';
 const PAYMENT_INSTRUCTIONS_DOC_ID = 'paymentInstructions';
+const SUBSCRIPTION_SETTINGS_DOC_ID = 'subscriptionSettings';
+const DEFAULT_TRIAL_DURATION_DAYS = 7;
 
 interface BootstrapLockDoc {
   locked: boolean;
@@ -252,6 +262,238 @@ export async function deletePlan(
   return { ok: true };
 }
 
+// ── Trial Settings, Anti-Abuse Claims, Notifications & History ────────────────
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  const bytes = new Uint8Array(digest);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+interface TrialClaimDoc {
+  claimKey: string;
+  businessId: string;
+  uid?: string;
+  claimedAt: string;
+}
+
+export async function getPlatformSubscriptionSettings(): Promise<PlatformSubscriptionSettings> {
+  const existing = await getServerDoc<PlatformSubscriptionSettings>(
+    PLATFORM_CONFIG_COLLECTION,
+    SUBSCRIPTION_SETTINGS_DOC_ID
+  );
+  if (existing && typeof existing.trialDurationDays === 'number') {
+    return {
+      trialDurationDays: Math.min(60, Math.max(1, Math.round(existing.trialDurationDays))),
+      allowFreeTrial: existing.allowFreeTrial !== false,
+      updatedAt: existing.updatedAt || new Date().toISOString(),
+      updatedBy: existing.updatedBy,
+    };
+  }
+  return {
+    trialDurationDays: DEFAULT_TRIAL_DURATION_DAYS,
+    allowFreeTrial: true,
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+export async function savePlatformSubscriptionSettings(
+  input: Partial<PlatformSubscriptionSettings>,
+  adminEmail: string,
+  adminUid: string
+): Promise<PlatformSubscriptionSettings> {
+  const current = await getPlatformSubscriptionSettings();
+  const parsedDays =
+    typeof input.trialDurationDays === 'number' && Number.isFinite(input.trialDurationDays)
+      ? Math.min(60, Math.max(1, Math.round(input.trialDurationDays)))
+      : current.trialDurationDays;
+  const next: PlatformSubscriptionSettings = {
+    trialDurationDays: parsedDays,
+    allowFreeTrial:
+      typeof input.allowFreeTrial === 'boolean' ? input.allowFreeTrial : current.allowFreeTrial,
+    updatedAt: new Date().toISOString(),
+    updatedBy: adminEmail,
+  };
+  await setServerDoc(PLATFORM_CONFIG_COLLECTION, SUBSCRIPTION_SETTINGS_DOC_ID, next);
+  await recordAuditLog({
+    adminEmail,
+    adminUid,
+    action: 'UPDATE_SUBSCRIPTION_SETTINGS',
+    targetType: 'system',
+    targetId: SUBSCRIPTION_SETTINGS_DOC_ID,
+    details: `Updated trial duration to ${next.trialDurationDays} days (allowFreeTrial=${next.allowFreeTrial})`,
+  });
+  return next;
+}
+
+export async function checkTrialEligibility(params: {
+  uid?: string;
+  email?: string;
+  businessId?: string;
+}): Promise<TrialEligibilityResult> {
+  const settings = await getPlatformSubscriptionSettings();
+  if (!settings.allowFreeTrial) {
+    return {
+      eligible: false,
+      trialDurationDays: settings.trialDurationDays,
+      reason: 'Free trials are currently disabled by platform administration.',
+    };
+  }
+  const cleanUid = (params.uid || '').trim();
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const keysToCheck: string[] = [];
+  if (cleanUid && cleanUid !== 'unknown' && cleanUid !== 'admin_assigned') {
+    keysToCheck.push(`uid_${cleanUid.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
+  }
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const emailHash = await sha256Hex(cleanEmail);
+    keysToCheck.push(`email_${emailHash}`);
+  }
+
+  for (const key of keysToCheck) {
+    const claim = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, key);
+    if (claim && claim.businessId && claim.businessId !== params.businessId) {
+      return {
+        eligible: false,
+        trialDurationDays: settings.trialDurationDays,
+        reason: 'Free trial has already been used by this user account or email address.',
+        existingClaimBusinessId: claim.businessId,
+      };
+    }
+  }
+
+  return {
+    eligible: true,
+    trialDurationDays: settings.trialDurationDays,
+  };
+}
+
+async function claimFreeTrialIfEligible(params: {
+  businessId: string;
+  uid?: string;
+  email?: string;
+}): Promise<TrialEligibilityResult> {
+  const eligibility = await checkTrialEligibility(params);
+  if (!eligibility.eligible) return eligibility;
+
+  const cleanUid = (params.uid || '').trim();
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  if (cleanUid && cleanUid !== 'unknown' && cleanUid !== 'admin_assigned') {
+    const uidKey = `uid_${cleanUid.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const created = await createServerDocIfAbsent<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, uidKey, {
+      claimKey: uidKey,
+      businessId: params.businessId,
+      uid: cleanUid,
+      claimedAt: now,
+    });
+    if (!created) {
+      const existing = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, uidKey);
+      if (existing && existing.businessId !== params.businessId) {
+        return {
+          eligible: false,
+          trialDurationDays: eligibility.trialDurationDays,
+          reason: 'Free trial has already been claimed by this account.',
+          existingClaimBusinessId: existing.businessId,
+        };
+      }
+    }
+  }
+
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const emailHash = await sha256Hex(cleanEmail);
+    const emailKey = `email_${emailHash}`;
+    const created = await createServerDocIfAbsent<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, emailKey, {
+      claimKey: emailKey,
+      businessId: params.businessId,
+      uid: cleanUid || undefined,
+      claimedAt: now,
+    });
+    if (!created) {
+      const existing = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, emailKey);
+      if (existing && existing.businessId !== params.businessId) {
+        return {
+          eligible: false,
+          trialDurationDays: eligibility.trialDurationDays,
+          reason: 'Free trial has already been claimed for this email address.',
+          existingClaimBusinessId: existing.businessId,
+        };
+      }
+    }
+  }
+
+  return eligibility;
+}
+
+export async function recordSubscriptionHistory(
+  entry: Omit<SubscriptionHistoryEntry, 'id' | 'createdAt'>
+): Promise<SubscriptionHistoryEntry> {
+  const item: SubscriptionHistoryEntry = {
+    id: `subhist_${Date.now()}_${randomHex(4)}`,
+    ...entry,
+    createdAt: new Date().toISOString(),
+  };
+  await setServerDoc(SUBSCRIPTION_HISTORY_COLLECTION, item.id, item);
+  return item;
+}
+
+export async function getBusinessSubscriptionHistory(
+  businessId: string
+): Promise<SubscriptionHistoryEntry[]> {
+  const rows = await listServerCollection<SubscriptionHistoryEntry>(SUBSCRIPTION_HISTORY_COLLECTION);
+  return rows
+    .map((r) => r.data)
+    .filter((item) => item.businessId === businessId)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export async function createStoreNotification(input: {
+  businessId: string;
+  category: NotificationItem['category'];
+  title: string;
+  body: string;
+}): Promise<NotificationItem> {
+  const item: NotificationItem = {
+    id: `notif_${Date.now()}_${randomHex(4)}`,
+    businessId: input.businessId,
+    category: input.category,
+    title: input.title,
+    body: input.body,
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  await setServerDoc(STORE_NOTIFICATIONS_COLLECTION, item.id, item);
+  return item;
+}
+
+export async function listStoreNotifications(businessId: string): Promise<NotificationItem[]> {
+  const rows = await listServerCollection<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION);
+  return rows
+    .map((r) => r.data)
+    .filter((n) => n.businessId === businessId)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export function computeTrialExpiryStatus(sub: BusinessSubscriptionRecord): {
+  trialExpiringSoon: boolean;
+  hoursRemaining: number;
+  daysRemaining: number;
+  isExpired: boolean;
+} {
+  const nowMs = Date.now();
+  const expiryMs = new Date(sub.expiresAt).getTime();
+  const diffMs = expiryMs - nowMs;
+  const hoursRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60)));
+  const daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+  const isExpired = sub.status === 'expired' || (diffMs <= 0 && sub.status !== 'pending_payment');
+  const trialExpiringSoon = sub.status === 'trialing' && diffMs > 0 && hoursRemaining <= 48;
+  return { trialExpiringSoon, hoursRemaining, daysRemaining, isExpired };
+}
+
 // ── Subscriptions API ───────────────────────────────────────────────────────
 export async function getAllSubscriptions(): Promise<BusinessSubscriptionRecord[]> {
   const rows = await listServerCollection<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION);
@@ -259,42 +501,82 @@ export async function getAllSubscriptions(): Promise<BusinessSubscriptionRecord[
 }
 
 export async function getBusinessSubscription(
-  businessId: string
+  businessId: string,
+  opts?: { ownerId?: string; ownerEmail?: string; businessName?: string }
 ): Promise<BusinessSubscriptionRecord> {
   const found = await getServerDoc<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION, businessId);
   if (found) {
     const nowMs = Date.now();
     const expiry = new Date(found.expiresAt).getTime();
-    if (found.status === 'active' && nowMs > expiry) {
+    if ((found.status === 'active' || found.status === 'trialing') && nowMs > expiry) {
       found.status = 'expired';
       found.updatedAt = new Date().toISOString();
       await setServerDoc(SUBSCRIPTIONS_COLLECTION, businessId, found);
+      await recordSubscriptionHistory({
+        businessId: found.businessId,
+        eventType: 'expired',
+        planId: found.planId,
+        planName: found.planName,
+        status: 'expired',
+        notes: 'Subscription period ended; store data preserved safely.',
+      });
     }
     return found;
   }
 
+  const regBiz = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, businessId);
+  const resolvedOwnerId = opts?.ownerId || regBiz?.ownerId || 'unknown';
+  const resolvedOwnerEmail = opts?.ownerEmail || regBiz?.ownerEmail || '';
+  const resolvedBizName =
+    opts?.businessName || regBiz?.name || `Store #${businessId.slice(0, 8)}`;
+
+  const claimResult = await claimFreeTrialIfEligible({
+    businessId,
+    uid: resolvedOwnerId,
+    email: resolvedOwnerEmail,
+  });
+
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+  const trialDays = claimResult.trialDurationDays || DEFAULT_TRIAL_DURATION_DAYS;
+  const expiresAt = claimResult.eligible
+    ? new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000)
+    : now;
+
   const starter: BusinessSubscriptionRecord = {
     id: `sub_${businessId}`,
     businessId,
-    businessName: `Store #${businessId.slice(0, 8)}`,
-    ownerId: 'unknown',
-    ownerEmail: '',
+    businessName: resolvedBizName,
+    ownerId: resolvedOwnerId,
+    ownerEmail: resolvedOwnerEmail,
     planId: 'free',
     planName: 'Free Starter',
-    status: 'trialing',
+    status: claimResult.eligible ? 'trialing' : 'pending_payment',
     billingCycle: 'monthly',
     startDate: now.toISOString(),
     expiresAt: expiresAt.toISOString(),
     pricePaid: 0,
-    currency: 'DZD',
+    currency: regBiz?.currency || 'DZD',
     autoRenew: false,
+    trialUsed: true,
+    trialDurationDays: claimResult.eligible ? trialDays : 0,
+    notes: claimResult.eligible
+      ? `Free trial active for ${trialDays} days.`
+      : claimResult.reason || 'Free trial already used. Please select a paid plan.',
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
   };
 
   await setServerDoc(SUBSCRIPTIONS_COLLECTION, businessId, starter);
+  await recordSubscriptionHistory({
+    businessId,
+    eventType: claimResult.eligible ? 'trial_started' : 'trial_denied_duplicate',
+    planId: starter.planId,
+    planName: starter.planName,
+    status: starter.status,
+    actorEmail: resolvedOwnerEmail || undefined,
+    notes: starter.notes,
+  });
+
   return starter;
 }
 
@@ -320,19 +602,31 @@ export async function activateSubscriptionManual(params: {
   adminUid: string;
   notes?: string;
 }): Promise<BusinessSubscriptionRecord> {
-  const plans = await getAllPlans();
+  const [plans, existing] = await Promise.all([
+    getAllPlans(),
+    getServerDoc<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION, params.businessId),
+  ]);
   const plan = plans.find((p) => p.id === params.planId) || plans[0];
   const duration =
     params.durationDays || (params.billingCycle === 'yearly' ? 365 : plan.durationDays || 30);
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + duration * 24 * 60 * 60 * 1000);
+  const isRenewal = Boolean(
+    existing && (existing.status === 'active' || existing.status === 'expired' || existing.status === 'cancelled')
+  );
+  const existingExpiryMs = existing ? new Date(existing.expiresAt).getTime() : 0;
+  const startBaseMs =
+    existing?.status === 'active' && existingExpiryMs > now.getTime()
+      ? existingExpiryMs
+      : now.getTime();
+  const expiresAt = new Date(startBaseMs + duration * 24 * 60 * 60 * 1000);
 
   const subRecord: BusinessSubscriptionRecord = {
-    id: `sub_${params.businessId}`,
+    id: existing?.id || `sub_${params.businessId}`,
     businessId: params.businessId,
-    businessName: params.businessName || `Store #${params.businessId.slice(0, 8)}`,
-    ownerId: 'admin_assigned',
-    ownerEmail: params.ownerEmail || '',
+    businessName:
+      params.businessName || existing?.businessName || `Store #${params.businessId.slice(0, 8)}`,
+    ownerId: existing?.ownerId || 'admin_assigned',
+    ownerEmail: params.ownerEmail || existing?.ownerEmail || '',
     planId: plan.id,
     planName: plan.name,
     status: 'active',
@@ -342,12 +636,27 @@ export async function activateSubscriptionManual(params: {
     pricePaid: params.billingCycle === 'yearly' ? plan.priceYearly : plan.priceMonthly,
     currency: plan.currency,
     autoRenew: false,
+    cancelledAt: undefined,
+    cancelReason: undefined,
+    suspendedReason: undefined,
     notes: params.notes || `Activated manually by ${params.adminEmail}`,
-    createdAt: now.toISOString(),
+    createdAt: existing?.createdAt || now.toISOString(),
     updatedAt: now.toISOString(),
   };
 
   await updateSubscriptionRecord(subRecord);
+
+  await recordSubscriptionHistory({
+    businessId: params.businessId,
+    eventType: isRenewal ? 'renewed' : 'activated',
+    planId: plan.id,
+    planName: plan.name,
+    status: 'active',
+    amount: subRecord.pricePaid,
+    currency: subRecord.currency,
+    actorEmail: params.adminEmail,
+    notes: subRecord.notes,
+  });
 
   await recordAuditLog({
     adminEmail: params.adminEmail,
@@ -386,6 +695,25 @@ export async function updateSubscriptionStatus(params: {
   sub.updatedAt = new Date().toISOString();
   await updateSubscriptionRecord(sub);
 
+  await recordSubscriptionHistory({
+    businessId: params.businessId,
+    eventType:
+      params.status === 'suspended'
+        ? 'suspended'
+        : params.status === 'cancelled'
+        ? 'cancelled'
+        : params.status === 'expired'
+        ? 'expired'
+        : params.extendDays && params.extendDays > 0
+        ? 'renewed'
+        : 'reactivated',
+    planId: sub.planId,
+    planName: sub.planName,
+    status: sub.status,
+    actorEmail: params.adminEmail,
+    notes: params.reason || (params.extendDays ? `Extended by ${params.extendDays} days` : undefined),
+  });
+
   await recordAuditLog({
     adminEmail: params.adminEmail,
     adminUid: params.adminUid,
@@ -394,6 +722,51 @@ export async function updateSubscriptionStatus(params: {
     targetId: sub.id,
     targetName: sub.businessName,
     details: `Updated subscription for business ${params.businessId} to ${params.status}. ${params.reason ? `Reason: ${params.reason}` : ''} ${params.extendDays ? `Extended by ${params.extendDays} days.` : ''}`,
+  });
+
+  return sub;
+}
+
+export async function cancelBusinessSubscription(params: {
+  businessId: string;
+  actorEmail: string;
+  actorUid: string;
+  reason?: string;
+}): Promise<BusinessSubscriptionRecord> {
+  const sub = await getBusinessSubscription(params.businessId);
+  const nowIso = new Date().toISOString();
+  sub.status = 'cancelled';
+  sub.autoRenew = false;
+  sub.cancelledAt = nowIso;
+  sub.cancelReason = params.reason?.trim() || 'Cancelled by store owner.';
+  sub.updatedAt = nowIso;
+  await updateSubscriptionRecord(sub);
+
+  await recordSubscriptionHistory({
+    businessId: params.businessId,
+    eventType: 'cancelled',
+    planId: sub.planId,
+    planName: sub.planName,
+    status: 'cancelled',
+    actorEmail: params.actorEmail,
+    notes: sub.cancelReason,
+  });
+
+  await createStoreNotification({
+    businessId: params.businessId,
+    category: 'subscription',
+    title: 'Subscription Cancelled',
+    body: `Your "${sub.planName}" subscription has been cancelled. All products, orders, and conversations remain safely preserved.`,
+  });
+
+  await recordAuditLog({
+    adminEmail: params.actorEmail,
+    adminUid: params.actorUid,
+    action: 'SUBSCRIPTION_CANCELLED',
+    targetType: 'subscription',
+    targetId: sub.id,
+    targetName: sub.businessName,
+    details: `Cancelled subscription for business ${params.businessId}. Reason: ${sub.cancelReason}`,
   });
 
   return sub;
@@ -466,7 +839,79 @@ export async function savePaymentInstructions(
   return next;
 }
 
-// ── Payment Requests API ────────────────────────────────────────────────────
+// ── Payment Proof Validation & Requests API ─────────────────────────────────
+const ALLOWED_PROOF_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/pdf',
+]);
+const MAX_PROOF_BASE64_LENGTH = 1_400_000; // ~1MB binary limit
+
+export function validatePaymentProofData(proofData?: string): { ok: boolean; error?: string } {
+  if (!proofData) return { ok: true };
+  const trimmed = proofData.trim();
+  const match = /^data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=]+)$/.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      error: 'Payment proof must be a valid base64 PNG, JPEG, WebP, or PDF file.',
+    };
+  }
+  const mime = match[1].toLowerCase();
+  const b64 = match[2];
+  if (!ALLOWED_PROOF_MIME.has(mime)) {
+    return {
+      ok: false,
+      error: `Unsupported receipt format "${mime}". Allowed types: PNG, JPEG, WebP, PDF.`,
+    };
+  }
+  if (b64.length > MAX_PROOF_BASE64_LENGTH) {
+    return {
+      ok: false,
+      error: 'Payment proof exceeds maximum 1MB encoded size.',
+    };
+  }
+
+  let prefix = '';
+  try {
+    prefix = atob(b64.slice(0, 24));
+  } catch {
+    return { ok: false, error: 'Payment proof contains invalid base64 data.' };
+  }
+
+  const isPng =
+    prefix.length >= 4 &&
+    prefix.charCodeAt(0) === 0x89 &&
+    prefix.charCodeAt(1) === 0x50 &&
+    prefix.charCodeAt(2) === 0x4e &&
+    prefix.charCodeAt(3) === 0x47;
+  const isJpeg =
+    prefix.length >= 3 &&
+    prefix.charCodeAt(0) === 0xff &&
+    prefix.charCodeAt(1) === 0xd8 &&
+    prefix.charCodeAt(2) === 0xff;
+  const isWebp =
+    prefix.length >= 12 && prefix.startsWith('RIFF') && prefix.slice(8, 12) === 'WEBP';
+  const isPdf = prefix.startsWith('%PDF-');
+
+  if (mime === 'image/png' && !isPng) {
+    return { ok: false, error: 'PNG file signature check failed.' };
+  }
+  if ((mime === 'image/jpeg' || mime === 'image/jpg') && !isJpeg) {
+    return { ok: false, error: 'JPEG file signature check failed.' };
+  }
+  if (mime === 'image/webp' && !isWebp) {
+    return { ok: false, error: 'WebP file signature check failed.' };
+  }
+  if (mime === 'application/pdf' && !isPdf) {
+    return { ok: false, error: 'PDF file signature check failed.' };
+  }
+
+  return { ok: true };
+}
+
 export async function getAllPaymentRequests(): Promise<PaymentRequest[]> {
   const rows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
   return rows
@@ -486,6 +931,44 @@ export async function createPaymentRequest(params: {
   referenceNumber?: string;
   customerNotes?: string;
 }): Promise<PaymentRequest> {
+  const proofCheck = validatePaymentProofData(params.proofData);
+  if (!proofCheck.ok) {
+    throw new Error(proofCheck.error || 'Invalid payment proof file.');
+  }
+
+  const normalizedRef = (params.referenceNumber || '').trim();
+  if (normalizedRef && normalizedRef.length < 4) {
+    throw new Error('Transaction reference number must be at least 4 characters.');
+  }
+
+  const existingRequests = await getAllPaymentRequests();
+  const hasPendingForBusiness = existingRequests.some(
+    (r) =>
+      r.businessId === params.businessId &&
+      (r.status === 'PENDING' || r.status === 'PAYMENT_SUBMITTED' || r.status === 'UNDER_REVIEW')
+  );
+  if (hasPendingForBusiness) {
+    throw new Error(
+      'You already have a pending payment request under review for this store. Please wait for review or cancel it first.'
+    );
+  }
+
+  if (normalizedRef) {
+    const duplicateRef = existingRequests.find(
+      (r) =>
+        r.referenceNumber &&
+        r.referenceNumber.trim().toLowerCase() === normalizedRef.toLowerCase() &&
+        r.status !== 'REJECTED' &&
+        r.status !== 'CANCELLED' &&
+        r.status !== 'EXPIRED'
+    );
+    if (duplicateRef) {
+      throw new Error(
+        `Transaction reference "${normalizedRef}" has already been submitted and cannot be reused.`
+      );
+    }
+  }
+
   const plans = await getAllPlans();
   const plan = plans.find((p) => p.id === params.planId) || plans[1] || plans[0];
   const amount = params.billingCycle === 'yearly' ? plan.priceYearly : plan.priceMonthly;
@@ -502,10 +985,10 @@ export async function createPaymentRequest(params: {
     billingCycle: params.billingCycle,
     amount,
     currency: plan.currency,
-    status: 'PAYMENT_SUBMITTED',
+    status: 'PENDING',
     proofData: params.proofData,
     proofFileName: params.proofFileName,
-    referenceNumber: params.referenceNumber,
+    referenceNumber: normalizedRef || undefined,
     customerNotes: params.customerNotes,
     createdAt: now,
     updatedAt: now,
@@ -513,7 +996,11 @@ export async function createPaymentRequest(params: {
 
   await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
 
-  const currentSub = await getBusinessSubscription(params.businessId);
+  const currentSub = await getBusinessSubscription(params.businessId, {
+    ownerId: params.ownerId,
+    ownerEmail: params.ownerEmail,
+    businessName: params.businessName,
+  });
   if (currentSub.status !== 'active') {
     currentSub.status = 'payment_submitted';
     currentSub.pendingPaymentRequestId = req.id;
@@ -553,6 +1040,29 @@ export async function reviewPaymentRequest(params: {
     };
   }
 
+  if (
+    (req.status === 'REJECTED' || req.status === 'CANCELLED' || req.status === 'EXPIRED') &&
+    params.status === 'APPROVED'
+  ) {
+    return {
+      ok: false,
+      error: `Cannot approve a payment request that is already "${req.status}". Ask the store owner to submit a new request.`,
+    };
+  }
+
+  if (
+    req.ownerId &&
+    req.ownerId !== 'unknown' &&
+    params.adminUid &&
+    params.adminUid !== 'admin' &&
+    req.ownerId === params.adminUid
+  ) {
+    return {
+      ok: false,
+      error: 'Security policy: An administrator cannot self-approve their own store payment request.',
+    };
+  }
+
   const previousStatus = req.status;
   const now = new Date().toISOString();
   req.status = params.status;
@@ -576,6 +1086,14 @@ export async function reviewPaymentRequest(params: {
       notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${params.adminNotes || ''}`,
     });
     req.activatedSubscriptionId = activatedSub.id;
+    await createStoreNotification({
+      businessId: req.businessId,
+      category: 'subscription',
+      title: 'Subscription Payment Approved',
+      body: `Your payment for "${req.planName}" (${req.amount} ${req.currency}) was approved. Plan is active until ${new Date(
+        activatedSub.expiresAt
+      ).toLocaleDateString()}.`,
+    });
   } else if (params.status === 'UNDER_REVIEW') {
     const sub = await getBusinessSubscription(req.businessId);
     if (sub.status !== 'active') {
@@ -593,6 +1111,14 @@ export async function reviewPaymentRequest(params: {
       await updateSubscriptionRecord(sub);
     }
     activatedSub = sub;
+    await createStoreNotification({
+      businessId: req.businessId,
+      category: 'subscription',
+      title: 'Payment Proof Rejected',
+      body: `Your payment request for "${req.planName}" was rejected. Reason: ${
+        params.adminNotes || 'Please upload a valid transfer receipt and transaction reference.'
+      }`,
+    });
   }
 
   await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
@@ -1222,7 +1748,17 @@ export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
   };
 }
 
-// ── Subscription Permission & AI Limit Enforcer ─────────────────────────────
+// ── Subscription Permission & Plan Quota Enforcer ───────────────────────────
+export interface SubscriptionQuotaMetrics {
+  currentProductCount?: number;
+  currentTeamCount?: number;
+  currentChannelCount?: number;
+  activeConversationsCount?: number;
+  requestedAiFeature?: 'auto_reply' | 'suggested_reply' | 'order_extraction' | 'advanced_ai' | string;
+  dailyAiUsed?: number;
+  monthlyAiUsed?: number;
+}
+
 export interface SubscriptionEnforcementCheck {
   allowed: boolean;
   httpStatus?: number;
@@ -1230,11 +1766,23 @@ export interface SubscriptionEnforcementCheck {
   errorMessage?: string;
   planName?: string;
   limits?: SubscriptionPlan['aiLimits'];
+  usage?: {
+    dailyUsed: number;
+    dailyLimit: number;
+    monthlyUsed: number;
+    monthlyLimit: number;
+  };
 }
 
 export async function enforceBusinessSubscription(
   businessId: string,
-  _feature: 'ai_reply' | 'add_product' | 'add_team_member' | 'channel_connect'
+  feature:
+    | 'ai_reply'
+    | 'add_product'
+    | 'add_team_member'
+    | 'channel_connect'
+    | 'active_conversation',
+  metrics?: SubscriptionQuotaMetrics
 ): Promise<SubscriptionEnforcementCheck> {
   const b = await getServerDoc<RegisteredBusinessRecord>(BUSINESSES_COLLECTION, businessId);
   if (b?.isSuspended) {
@@ -1260,6 +1808,31 @@ export async function enforceBusinessSubscription(
     };
   }
 
+  if (sub.status === 'cancelled') {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'SUBSCRIPTION_CANCELLED',
+      errorMessage: `Your "${sub.planName}" subscription has been cancelled. Renew or upgrade a plan to re-enable automated AI and expansion quotas. All store records remain intact.`,
+      planName: sub.planName,
+    };
+  }
+
+  if (
+    sub.status === 'pending_payment' ||
+    sub.status === 'payment_submitted' ||
+    sub.status === 'under_review' ||
+    sub.status === 'past_due'
+  ) {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'PAYMENT_REQUIRED',
+      errorMessage: `Your store subscription is "${sub.status.replace(/_/g, ' ')}" (${sub.notes || 'Payment required'}). Please complete or await plan activation to unlock this feature. Store data remains safely preserved.`,
+      planName: sub.planName,
+    };
+  }
+
   if (sub.status === 'expired' || now > expiry) {
     return {
       allowed: false,
@@ -1270,9 +1843,146 @@ export async function enforceBusinessSubscription(
     };
   }
 
+  const counters = await getBusinessAiUsageCounters(businessId);
+  const dailyUsed =
+    typeof metrics?.dailyAiUsed === 'number' ? metrics.dailyAiUsed : counters.dailyUsed;
+  const monthlyUsed =
+    typeof metrics?.monthlyAiUsed === 'number' ? metrics.monthlyAiUsed : counters.monthlyUsed;
+
+  const usage = {
+    dailyUsed,
+    dailyLimit: plan.aiLimits.dailyUsageLimit,
+    monthlyUsed,
+    monthlyLimit: plan.aiLimits.messagesPerMonth,
+  };
+
+  if (feature === 'ai_reply') {
+    if (
+      metrics?.requestedAiFeature &&
+      Array.isArray(plan.aiLimits.allowedFeatures) &&
+      plan.aiLimits.allowedFeatures.length > 0 &&
+      !plan.aiLimits.allowedFeatures.includes(metrics.requestedAiFeature)
+    ) {
+      return {
+        allowed: false,
+        httpStatus: 403,
+        reasonCode: 'PLAN_FEATURE_NOT_INCLUDED',
+        errorMessage: `Your "${plan.name}" plan does not include "${metrics.requestedAiFeature}". Upgrade your subscription to unlock it.`,
+        planName: plan.name,
+        limits: plan.aiLimits,
+        usage,
+      };
+    }
+
+    if (plan.aiLimits.dailyUsageLimit > 0 && dailyUsed >= plan.aiLimits.dailyUsageLimit) {
+      return {
+        allowed: false,
+        httpStatus: 429,
+        reasonCode: 'PLAN_DAILY_LIMIT_REACHED',
+        errorMessage: `Your "${plan.name}" plan daily AI message limit (${plan.aiLimits.dailyUsageLimit}/day) has been reached. Manual replies remain available.`,
+        planName: plan.name,
+        limits: plan.aiLimits,
+        usage,
+      };
+    }
+
+    if (plan.aiLimits.messagesPerMonth > 0 && monthlyUsed >= plan.aiLimits.messagesPerMonth) {
+      return {
+        allowed: false,
+        httpStatus: 429,
+        reasonCode: 'PLAN_MONTHLY_LIMIT_REACHED',
+        errorMessage: `Your "${plan.name}" plan monthly AI quota (${plan.aiLimits.messagesPerMonth} msgs/mo) is exhausted. Upgrade your plan or wait until next month.`,
+        planName: plan.name,
+        limits: plan.aiLimits,
+        usage,
+      };
+    }
+
+    if (
+      typeof metrics?.activeConversationsCount === 'number' &&
+      plan.aiLimits.maxActiveConversations > -1 &&
+      metrics.activeConversationsCount >= plan.aiLimits.maxActiveConversations
+    ) {
+      return {
+        allowed: false,
+        httpStatus: 402,
+        reasonCode: 'PLAN_CONVERSATION_LIMIT_REACHED',
+        errorMessage: `Your "${plan.name}" plan limit of ${plan.aiLimits.maxActiveConversations} active conversations has been reached.`,
+        planName: plan.name,
+        limits: plan.aiLimits,
+        usage,
+      };
+    }
+  }
+
+  if (
+    feature === 'add_product' &&
+    plan.productLimit > -1 &&
+    (metrics?.currentProductCount ?? 0) >= plan.productLimit
+  ) {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'PLAN_PRODUCT_LIMIT_REACHED',
+      errorMessage: `Your "${plan.name}" plan allows up to ${plan.productLimit} products. Upgrade your plan to add more products.`,
+      planName: plan.name,
+      limits: plan.aiLimits,
+      usage,
+    };
+  }
+
+  if (
+    feature === 'add_team_member' &&
+    plan.teamMemberLimit > -1 &&
+    (metrics?.currentTeamCount ?? 0) >= plan.teamMemberLimit
+  ) {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'PLAN_TEAM_LIMIT_REACHED',
+      errorMessage: `Your "${plan.name}" plan allows up to ${plan.teamMemberLimit} team member(s). Upgrade your plan to invite more teammates.`,
+      planName: plan.name,
+      limits: plan.aiLimits,
+      usage,
+    };
+  }
+
+  if (
+    feature === 'channel_connect' &&
+    plan.channelLimit > 0 &&
+    (metrics?.currentChannelCount ?? 0) >= plan.channelLimit
+  ) {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'PLAN_CHANNEL_LIMIT_REACHED',
+      errorMessage: `Your "${plan.name}" plan allows ${plan.channelLimit} connected channel(s). Upgrade your plan to connect more channels.`,
+      planName: plan.name,
+      limits: plan.aiLimits,
+      usage,
+    };
+  }
+
+  if (
+    feature === 'active_conversation' &&
+    plan.aiLimits.maxActiveConversations > -1 &&
+    (metrics?.activeConversationsCount ?? 0) >= plan.aiLimits.maxActiveConversations
+  ) {
+    return {
+      allowed: false,
+      httpStatus: 402,
+      reasonCode: 'PLAN_CONVERSATION_LIMIT_REACHED',
+      errorMessage: `Your "${plan.name}" plan allows ${plan.aiLimits.maxActiveConversations} active conversations.`,
+      planName: plan.name,
+      limits: plan.aiLimits,
+      usage,
+    };
+  }
+
   return {
     allowed: true,
     planName: plan.name,
     limits: plan.aiLimits,
+    usage,
   };
 }

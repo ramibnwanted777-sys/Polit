@@ -46,6 +46,7 @@ const PLATFORM_PROVIDERS_COLLECTION = 'platformAiProviders';
 const PLATFORM_META_COLLECTION = 'platformConfig';
 const AI_META_DOC_ID = 'aiMeta';
 const AI_QUOTAS_COLLECTION = 'aiDailyQuotas';
+const AI_MONTHLY_QUOTAS_COLLECTION = 'aiMonthlyQuotas';
 const AI_LATENCY_COLLECTION = 'aiLatencyMetrics';
 const PER_MINUTE_LIMIT = 15;
 const CACHE_TTL_MS = 30_000;
@@ -79,6 +80,13 @@ interface DailyQuotaDoc {
   businessId: string;
   dayKey: string;
   dailyCount: number;
+  updatedAt: string;
+}
+
+interface MonthlyQuotaDoc {
+  businessId: string;
+  monthKey: string;
+  monthlyCount: number;
   updatedAt: string;
 }
 
@@ -354,18 +362,55 @@ export async function checkBusinessQuota(businessId: string): Promise<{
   };
 }
 
-async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<void> {
-  const today = new Date().toISOString().slice(0, 10);
-  const docId = quotaDocId(businessId, today);
-  const existing = await getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId);
-  const nextCount = (existing?.dayKey === today ? existing.dailyCount : 0) + 1;
+export async function getBusinessAiUsageCounters(businessId: string): Promise<{
+  dailyUsed: number;
+  monthlyUsed: number;
+  dayKey: string;
+  monthKey: string;
+}> {
+  const cleanId = businessId.trim();
+  const nowIso = new Date().toISOString();
+  const dayKey = nowIso.slice(0, 10);
+  const monthKey = nowIso.slice(0, 7);
+  const [dailyDoc, monthlyDoc] = await Promise.all([
+    getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, quotaDocId(cleanId, dayKey)),
+    getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, quotaDocId(cleanId, monthKey)),
+  ]);
+  return {
+    dailyUsed: dailyDoc?.dayKey === dayKey ? dailyDoc.dailyCount : 0,
+    monthlyUsed: monthlyDoc?.monthKey === monthKey ? monthlyDoc.monthlyCount : 0,
+    dayKey,
+    monthKey,
+  };
+}
 
-  await setServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId, {
-    businessId,
-    dayKey: today,
-    dailyCount: nextCount,
-    updatedAt: new Date().toISOString(),
-  });
+async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const today = nowIso.slice(0, 10);
+  const monthKey = nowIso.slice(0, 7);
+  const docId = quotaDocId(businessId, today);
+  const monthDocId = quotaDocId(businessId, monthKey);
+  const [existing, existingMonth] = await Promise.all([
+    getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId),
+    getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId),
+  ]);
+  const nextCount = (existing?.dayKey === today ? existing.dailyCount : 0) + 1;
+  const nextMonthCount = (existingMonth?.monthKey === monthKey ? existingMonth.monthlyCount : 0) + 1;
+
+  await Promise.all([
+    setServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId, {
+      businessId,
+      dayKey: today,
+      dailyCount: nextCount,
+      updatedAt: nowIso,
+    }),
+    setServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId, {
+      businessId,
+      monthKey,
+      monthlyCount: nextMonthCount,
+      updatedAt: nowIso,
+    }),
+  ]);
 
   const minuteList = getActiveMinuteTimestamps(businessId);
   minuteList.push(Date.now());
@@ -381,7 +426,7 @@ async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<
           date: today,
           replies_count: nextCount,
           tokens_used: tokensUsed,
-          last_used_at: new Date().toISOString(),
+          last_used_at: nowIso,
         },
         { onConflict: 'store_id,date' }
       );

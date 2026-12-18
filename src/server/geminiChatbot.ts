@@ -25,7 +25,7 @@ export async function invokeGeminiChatTurn(params: {
   });
 
   if (!result.ok) {
-    const status = result.errorClass === 'AUTH_ERROR' ? 401 : result.errorClass === 'RATE_LIMIT' ? 429 : 500;
+    const status = result.errorClass === 'AUTH_ERROR' ? 401 : result.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 429 : 500;
     return {
       ok: false,
       status,

@@ -17,13 +17,19 @@ import {
 } from '../shared/orderLogic';
 import { escapeCsvCell } from '../shared/security';
 import { getTranslations } from '../shared/i18n';
-import { isSupabaseConfigured, upsertOrderInSupabase } from '../services/supabaseClient';
+import {
+  isSupabaseConfigured,
+  upsertOrderInSupabase,
+  upsertProductInSupabase,
+} from '../services/supabaseClient';
+import { saveOrderToFirestore, saveProductToFirestore } from '../services/firebaseClient';
 import { saveOfflineOrderDraft } from '../services/localDb';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
 
 interface OrdersPageProps {
   workspace: WorkspaceState;
   language: Language;
+  isCloudAuth?: boolean;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -32,6 +38,7 @@ interface OrdersPageProps {
 export const OrdersPage: React.FC<OrdersPageProps> = ({
   workspace,
   language,
+  isCloudAuth = false,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -141,9 +148,55 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    const wasStockReserved =
+      order.status === 'approved' ||
+      order.status === 'confirmed' ||
+      order.status === 'preparing' ||
+      order.status === 'ready' ||
+      order.status === 'submitted_to_delivery' ||
+      order.status === 'shipped';
+    const isNowApproving =
+      !wasStockReserved && (nextStatus === 'approved' || nextStatus === 'confirmed');
+    const isNowCancellingReserved =
+      wasStockReserved && (nextStatus === 'cancelled' || nextStatus === 'rejected');
+
+    const qtyDeltas = new Map<string, number>();
+    if (isNowApproving) {
+      for (const item of updatedOrder.items) {
+        qtyDeltas.set(item.productId, (qtyDeltas.get(item.productId) || 0) - item.quantity);
+      }
+    } else if (isNowCancellingReserved) {
+      for (const item of updatedOrder.items) {
+        qtyDeltas.set(item.productId, (qtyDeltas.get(item.productId) || 0) + item.quantity);
+      }
+    }
+
+    const updatedProducts = workspace.products.map((p) => {
+      const delta = qtyDeltas.get(p.id);
+      if (!delta) return p;
+      const nextStock = Math.max(0, p.stockQuantity + delta);
+      return {
+        ...p,
+        stockQuantity: nextStock,
+        available: nextStock > 0,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
     onUpdateWorkspace((prev) => ({
       ...prev,
       orders: prev.orders.map((o) => (o.id === updatedOrder.id ? nextUpdatedOrder : o)),
+      products: prev.products.map((p) => {
+        const delta = qtyDeltas.get(p.id);
+        if (!delta) return p;
+        const nextStock = Math.max(0, p.stockQuantity + delta);
+        return {
+          ...p,
+          stockQuantity: nextStock,
+          available: nextStock > 0,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
       academyProgress:
         nextStatus === 'approved' || nextStatus === 'confirmed' || nextStatus === 'delivered'
           ? { ...prev.academyProgress, orderWorkflowTested: true }
@@ -167,6 +220,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           void saveOfflineOrderDraft(workspace.business.id, nextUpdatedOrder);
         }
       });
+      for (const p of updatedProducts) {
+        if (qtyDeltas.has(p.id)) {
+          void upsertProductInSupabase(workspace.business.id, p).catch(() => {});
+        }
+      }
+    } else if (isCloudAuth) {
+      void saveOrderToFirestore(workspace.business.id, nextUpdatedOrder).catch(() => {});
+      for (const p of updatedProducts) {
+        if (qtyDeltas.has(p.id)) {
+          void saveProductToFirestore(workspace.business.id, p, false).catch(() => {});
+        }
+      }
     }
 
     setReviewOrder(null);

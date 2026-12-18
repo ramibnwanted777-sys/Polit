@@ -11,6 +11,10 @@ import {
   invokeGeminiChatTurnStream,
 } from './src/server/geminiChatbot';
 import type { ChatTurnPayload } from './src/shared/geminiChat';
+import {
+  enableInMemoryServerStoreForTest,
+  isFirestoreServerConfigured,
+} from './src/server/firestoreRest';
 import type {
   AiProviderId,
   AiProviderState,
@@ -51,6 +55,8 @@ import {
 import {
   activateSubscriptionManual,
   bootstrapSuperAdmin,
+  cancelBusinessSubscription,
+  computeTrialExpiryStatus,
   createPaymentRequest,
   deletePlan,
   enforceBusinessSubscription,
@@ -62,16 +68,20 @@ import {
   getAllSubscriptions,
   getAllUsersSummary,
   getBusinessSubscription,
+  getBusinessSubscriptionHistory,
   getPaymentInstructions,
   getPlanById,
+  getPlatformSubscriptionSettings,
   getRegisteredBusiness,
   grantAdminRole,
+  listStoreNotifications,
   recordAuditLog,
   registerOrUpdateBusiness,
   registerOrUpdateUser,
   reviewPaymentRequest,
   revokeAdminRole,
   savePaymentInstructions,
+  savePlatformSubscriptionSettings,
   setBusinessSuspension,
   setUserAccountStatus,
   updateSubscriptionStatus,
@@ -84,6 +94,7 @@ import {
   deleteAdminPlatformProvider,
   discoverAdminProviderModels,
   getAdminAiLatencyStats,
+  getBusinessAiUsageCounters,
   getStorePlatformAiStatus,
   listAdminPlatformProviders,
   recordAiLatencyMetric,
@@ -171,7 +182,12 @@ const __dirname = path.dirname(__filename);
 const app = express();
 // CRITICAL: Nginx terminates TLS upstream; trust proxy so Secure cookies persist.
 app.set('trust proxy', 1);
-const PORT = Number(process.env.PORT) || 3000;
+const PORT =
+  process.env.NODE_ENV === 'production' &&
+  process.env.PORT &&
+  process.env.PORT !== process.env.NGINX_PORT
+    ? Number(process.env.PORT) || 3000
+    : Number(process.env.DEFAULT_APP_PORT) || 3000;
 
 // Security headers
 app.use((_req, res, next) => {
@@ -221,27 +237,76 @@ async function sendExpressSse(
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
+  let closed = false;
+  let iterator: AsyncGenerator<unknown> | null = null;
+  res.on('close', () => {
+    closed = true;
+    void iterator?.return?.(undefined);
+  });
   try {
-    for await (const evt of generatorFactory()) {
+    iterator = generatorFactory();
+    for await (const evt of iterator) {
+      if (closed) break;
       res.write(`data: ${JSON.stringify(evt)}\n\n`);
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Streaming failed';
-    res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+    if (!closed) {
+      const message = err instanceof Error ? err.message : 'Streaming failed';
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+    }
   } finally {
-    res.end();
+    if (!res.writableEnded) {
+      res.end();
+    }
   }
+}
+
+const userAiRateHits = new Map<string, { count: number; resetAt: number }>();
+function requireUserAiRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const authUser = (req as Request & { authUser?: AuthenticatedUserContext }).authUser;
+  if (!authUser) {
+    next();
+    return;
+  }
+  const now = Date.now();
+  const entry = userAiRateHits.get(authUser.uid);
+  if (!entry || now > entry.resetAt) {
+    userAiRateHits.set(authUser.uid, { count: 1, resetAt: now + 60_000 });
+    next();
+    return;
+  }
+  entry.count += 1;
+  if (entry.count > 30) {
+    res.status(429).json({
+      ok: false,
+      error: 'AI request rate limit exceeded for your account. Please wait a minute.',
+    });
+    return;
+  }
+  next();
 }
 
 // ── Health & Provider Status ────────────────────────────────────────────────
 app.get('/api/health', async (_req, res) => {
-  const status = await getStorePlatformAiStatus('health');
-  res.json({
-    ok: true,
-    platformAiAvailable: status.aiAvailable,
-    geminiServerConfigured: isGeminiConfiguredOnServer(),
-    timestamp: new Date().toISOString(),
-  });
+  try {
+    const status = await getStorePlatformAiStatus('health');
+    res.json({
+      ok: true,
+      platformAiAvailable: status.aiAvailable,
+      geminiServerConfigured: isGeminiConfiguredOnServer(),
+      firestoreServerConfigured: isFirestoreServerConfigured(),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.json({
+      ok: true,
+      platformAiAvailable: isGeminiConfiguredOnServer(),
+      geminiServerConfigured: isGeminiConfiguredOnServer(),
+      firestoreServerConfigured: isFirestoreServerConfigured(),
+      warning: err instanceof Error ? err.message : 'Health status degraded',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 app.get('/api/diagnostics/firebase', (req, res) => {
@@ -255,15 +320,13 @@ app.get('/api/diagnostics/firebase', (req, res) => {
 
 // ── Zero-Config Platform AI Service Status & One-Click Activation ───────────
 // Never returns API keys, credentials, endpoints, tokens, or admin provider lists.
-app.get('/api/ai/service-status/:businessId', async (req, res) => {
-  const { businessId } = req.params;
-  if (!businessId || businessId.length > 128) {
-    return res.status(400).json({ error: 'Valid businessId is required.' });
-  }
-  const summary = await getStorePlatformAiStatus(businessId);
+app.get('/api/ai/service-status/:businessId', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  const summary = await getStorePlatformAiStatus(verified.businessId);
   const [orKey, groqKey] = await Promise.all([
-    hasBusinessProviderKey(businessId, 'openrouter'),
-    hasBusinessProviderKey(businessId, 'groq'),
+    hasBusinessProviderKey(verified.businessId, 'openrouter'),
+    hasBusinessProviderKey(verified.businessId, 'groq'),
   ]);
   const hasCustomStoreKeys = orKey.hasKey || groqKey.hasKey;
   return res.json({
@@ -272,7 +335,7 @@ app.get('/api/ai/service-status/:businessId', async (req, res) => {
   });
 });
 
-app.post('/api/ai/activate', async (req, res) => {
+app.post('/api/ai/activate', requireAuthenticatedUser, async (req, res) => {
   const { businessId, language, products, knowledge, aiSettings, deliveryAreas } = req.body as {
     businessId?: string;
     language?: Language;
@@ -285,9 +348,21 @@ app.post('/api/ai/activate', async (req, res) => {
   if (!businessId || !knowledge) {
     return res.status(400).json({ error: 'businessId and business knowledge are required.' });
   }
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+
+  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+  if (!enforcement.allowed) {
+    return res.status(enforcement.httpStatus || 403).json({
+      ok: false,
+      autoRepliesPaused: true,
+      reasonCode: enforcement.reasonCode,
+      error: enforcement.errorMessage,
+    });
+  }
 
   const result = await runPlatformActivationFlow({
-    businessId,
+    businessId: verified.businessId,
     language: language || aiSettings?.defaultLanguage || 'ar',
     products: products ?? [],
     knowledge,
@@ -299,59 +374,67 @@ app.post('/api/ai/activate', async (req, res) => {
 });
 
 // ── Optional Advanced Store-Owner Custom AI Provider Vault ──────────────────
-app.post('/api/ai/providers/key', async (req, res) => {
+app.post('/api/ai/providers/key', requireAuthenticatedUser, async (req, res) => {
   const { businessId, providerId, apiKey } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
     apiKey?: string;
   };
-  if (!businessId || !providerId || !apiKey || apiKey.trim().length < 8) {
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  if (!providerId || !apiKey || apiKey.trim().length < 8) {
     return res.status(400).json({ error: 'Valid businessId, providerId, and API key are required.' });
   }
   if (providerId === 'gemini') {
     return res.status(400).json({ error: 'Gemini Free Tier uses server-managed environment credentials.' });
   }
-  const { masked } = await saveBusinessProviderKey(businessId, providerId, apiKey);
+  const { masked } = await saveBusinessProviderKey(verified.businessId, providerId, apiKey);
   return res.json({ ok: true, hasApiKey: true, maskedKey: masked });
 });
 
-app.delete('/api/ai/providers/key', async (req, res) => {
+app.delete('/api/ai/providers/key', requireAuthenticatedUser, async (req, res) => {
   const { businessId, providerId } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
   };
-  if (!businessId || !providerId) {
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  if (!providerId) {
     return res.status(400).json({ error: 'businessId and providerId are required.' });
   }
-  await removeBusinessProviderKey(businessId, providerId);
+  await removeBusinessProviderKey(verified.businessId, providerId);
   return res.json({ ok: true, hasApiKey: false });
 });
 
-app.post('/api/ai/providers/models', async (req, res) => {
+app.post('/api/ai/providers/models', requireAuthenticatedUser, async (req, res) => {
   const { businessId, providerId, ollamaEndpoint } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
     ollamaEndpoint?: string;
   };
-  if (!businessId || !providerId) {
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  if (!providerId) {
     return res.status(400).json({ error: 'businessId and providerId are required.' });
   }
-  const discovery = await discoverFreeModels(businessId, providerId, ollamaEndpoint);
+  const discovery = await discoverFreeModels(verified.businessId, providerId, ollamaEndpoint);
   return res.json(discovery);
 });
 
-app.post('/api/ai/providers/test', async (req, res) => {
+app.post('/api/ai/providers/test', requireAuthenticatedUser, async (req, res) => {
   const { businessId, providerId, model, ollamaEndpoint } = req.body as {
     businessId?: string;
     providerId?: AiProviderId;
     model?: string;
     ollamaEndpoint?: string;
   };
-  if (!businessId || !providerId || !model) {
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+  if (!providerId || !model) {
     return res.status(400).json({ error: 'businessId, providerId, and model are required.' });
   }
   const result = await invokeProviderChat({
-    businessId,
+    businessId: verified.businessId,
     providerId,
     model,
     systemInstruction: 'Reply with a single short confirmation word: OK.',
@@ -361,11 +444,12 @@ app.post('/api/ai/providers/test', async (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
-app.get('/api/ai/providers/status/:businessId', async (req, res) => {
-  const { businessId } = req.params;
+app.get('/api/ai/providers/status/:businessId', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
   const [openrouter, groq] = await Promise.all([
-    hasBusinessProviderKey(businessId, 'openrouter'),
-    hasBusinessProviderKey(businessId, 'groq'),
+    hasBusinessProviderKey(verified.businessId, 'openrouter'),
+    hasBusinessProviderKey(verified.businessId, 'groq'),
   ]);
   return res.json({
     gemini: { hasKey: isGeminiConfiguredOnServer(), managedByServer: true },
@@ -677,24 +761,118 @@ app.post('/api/admin/businesses/:id/reset-quota', requirePlatformAdmin, async (r
   return res.json(result);
 });
 
+// ── Platform Subscription Settings (Trial Duration, etc.) ───────────────────
+app.get('/api/subscription-settings', async (_req, res) => {
+  const settings = await getPlatformSubscriptionSettings();
+  return res.json({ ok: true, settings });
+});
+
+app.post('/api/admin/subscription-settings', requireSuperAdmin, async (req, res) => {
+  const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
+  const { trialDurationDays, allowFreeTrial } = req.body as {
+    trialDurationDays?: number;
+    allowFreeTrial?: boolean;
+  };
+  const saved = await savePlatformSubscriptionSettings(
+    { trialDurationDays, allowFreeTrial },
+    admin?.email || 'admin',
+    admin?.uid || 'admin'
+  );
+  return res.json({ ok: true, settings: saved });
+});
+
 // ── Business Subscriptions Management ───────────────────────────────────────
 app.get('/api/subscriptions/:businessId', requireAuthenticatedUser, async (req, res) => {
   const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
   if (!verified) return;
-  const sub = await getBusinessSubscription(verified.businessId);
-  const allPlans = await getAllPlans();
-  const plan = (await getPlanById(sub.planId)) || allPlans[0];
-  const now = Date.now();
-  const expiresAtMs = new Date(sub.expiresAt).getTime();
-  const daysRemaining = Math.max(0, Math.ceil((expiresAtMs - now) / (1000 * 60 * 60 * 24)));
+  const [sub, allPlans, usageCounters, history, trialSettings, notifications] = await Promise.all([
+    getBusinessSubscription(verified.businessId, {
+      ownerId: verified.authUser.uid,
+      ownerEmail: verified.authUser.email,
+    }),
+    getAllPlans(),
+    getBusinessAiUsageCounters(verified.businessId),
+    getBusinessSubscriptionHistory(verified.businessId),
+    getPlatformSubscriptionSettings(),
+    listStoreNotifications(verified.businessId),
+  ]);
+  const plan = allPlans.find((p) => p.id === sub.planId) || allPlans[0];
+  const expiryMeta = computeTrialExpiryStatus(sub);
 
   return res.json({
     ok: true,
     subscription: sub,
     plan,
-    daysRemaining,
-    isExpired: now > expiresAtMs || sub.status === 'expired',
+    daysRemaining: expiryMeta.daysRemaining,
+    hoursRemaining: expiryMeta.hoursRemaining,
+    trialExpiringSoon: expiryMeta.trialExpiringSoon,
+    isExpired: expiryMeta.isExpired,
     isSuspended: sub.status === 'suspended',
+    usage: {
+      dailyUsed: usageCounters.dailyUsed,
+      dailyLimit: plan.aiLimits.dailyUsageLimit,
+      monthlyUsed: usageCounters.monthlyUsed,
+      monthlyLimit: plan.aiLimits.messagesPerMonth,
+    },
+    history,
+    trialSettings,
+    notifications,
+  });
+});
+
+app.get('/api/subscriptions/:businessId/history', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  return res.json({
+    ok: true,
+    history: await getBusinessSubscriptionHistory(verified.businessId),
+  });
+});
+
+app.post('/api/subscriptions/:businessId/cancel', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  const { reason } = (req.body || {}) as { reason?: string };
+  const sub = await cancelBusinessSubscription({
+    businessId: verified.businessId,
+    actorEmail: verified.authUser.email,
+    actorUid: verified.authUser.uid,
+    reason,
+  });
+  return res.json({ ok: true, subscription: sub });
+});
+
+app.post('/api/subscriptions/:businessId/check-quota', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
+  if (!verified) return;
+  const {
+    feature,
+    currentProductCount,
+    currentTeamCount,
+    currentChannelCount,
+    activeConversationsCount,
+    requestedAiFeature,
+  } = (req.body || {}) as {
+    feature?: 'ai_reply' | 'add_product' | 'add_team_member' | 'channel_connect' | 'active_conversation';
+    currentProductCount?: number;
+    currentTeamCount?: number;
+    currentChannelCount?: number;
+    activeConversationsCount?: number;
+    requestedAiFeature?: string;
+  };
+  if (!feature) {
+    return res.status(400).json({ ok: false, error: 'feature is required.' });
+  }
+  const result = await enforceBusinessSubscription(verified.businessId, feature, {
+    currentProductCount,
+    currentTeamCount,
+    currentChannelCount,
+    activeConversationsCount,
+    requestedAiFeature,
+  });
+  return res.status(result.allowed ? 200 : result.httpStatus || 402).json({
+    ok: result.allowed,
+    ...result,
   });
 });
 
@@ -798,20 +976,27 @@ app.post('/api/payment-requests', requireAuthenticatedUser, async (req, res) => 
     return res.status(400).json({ ok: false, error: 'planId is required.' });
   }
 
-  const created = await createPaymentRequest({
-    businessId: verified.businessId,
-    businessName: businessName || `Store #${verified.businessId.slice(0, 8)}`,
-    ownerId: verified.authUser.uid,
-    ownerEmail: ownerEmail || verified.authUser.email,
-    planId,
-    billingCycle: billingCycle || 'monthly',
-    proofData,
-    proofFileName,
-    referenceNumber,
-    customerNotes,
-  });
+  try {
+    const created = await createPaymentRequest({
+      businessId: verified.businessId,
+      businessName: businessName || `Store #${verified.businessId.slice(0, 8)}`,
+      ownerId: verified.authUser.uid,
+      ownerEmail: ownerEmail || verified.authUser.email,
+      planId,
+      billingCycle: billingCycle || 'monthly',
+      proofData,
+      proofFileName,
+      referenceNumber,
+      customerNotes,
+    });
 
-  return res.json({ ok: true, request: created });
+    return res.json({ ok: true, request: created });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Invalid payment request.',
+    });
+  }
 });
 
 app.get('/api/payment-requests/:businessId', requireAuthenticatedUser, async (req, res) => {
@@ -850,19 +1035,19 @@ app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, async (
 
 // ── Support Tickets & Direct Admin Messaging (Pre & Post Activation) ─────────
 app.get('/api/support/conversations', requireAuthenticatedUser, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const authUser = (req as unknown as { authUser: AuthenticatedUserContext }).authUser;
   const conversations = await listUserSupportConversations(authUser.uid);
   return res.json({ ok: true, conversations });
 });
 
 app.post('/api/support/conversations', requireAuthenticatedUser, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const authUser = (req as unknown as { authUser: AuthenticatedUserContext }).authUser;
   const { businessId, businessName, subject, message, category } = req.body as {
     businessId?: string;
     businessName?: string;
     subject?: string;
     message?: string;
-    category?: 'activation' | 'billing' | 'technical' | 'general';
+    category?: 'activation' | 'payment' | 'billing' | 'technical' | 'general';
   };
   if (!subject?.trim() || !message?.trim()) {
     return res.status(400).json({ ok: false, error: 'subject and message are required.' });
@@ -891,7 +1076,7 @@ app.post('/api/support/conversations', requireAuthenticatedUser, async (req, res
 });
 
 app.get('/api/support/conversations/:id/messages', requireAuthenticatedUser, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const authUser = (req as unknown as { authUser: AuthenticatedUserContext }).authUser;
   const convId = req.params.id;
   const conv = await getSupportConversationForUser(convId, authUser.uid);
   if (!conv) {
@@ -902,7 +1087,7 @@ app.get('/api/support/conversations/:id/messages', requireAuthenticatedUser, asy
 });
 
 app.post('/api/support/conversations/:id/messages', requireAuthenticatedUser, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const authUser = (req as unknown as { authUser: AuthenticatedUserContext }).authUser;
   const { text } = req.body as { text?: string };
   if (!text?.trim()) {
     return res.status(400).json({ ok: false, error: 'Message text is required.' });
@@ -920,7 +1105,7 @@ app.post('/api/support/conversations/:id/messages', requireAuthenticatedUser, as
 });
 
 app.post('/api/support/conversations/:id/read', requireAuthenticatedUser, async (req, res) => {
-  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const authUser = (req as unknown as { authUser: AuthenticatedUserContext }).authUser;
   const conv = await markSupportConversationReadByUser(req.params.id, authUser.uid);
   if (!conv) {
     return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
@@ -943,14 +1128,27 @@ app.get('/api/admin/support/conversations/:id', requirePlatformAdmin, async (req
   return res.json({ ok: true, conversation: conv, messages });
 });
 
+const VALID_SUPPORT_STATUSES = new Set([
+  'open',
+  'waiting_admin',
+  'waiting_user',
+  'resolved',
+  'closed',
+  'pending_admin',
+  'replied',
+]);
+
 app.post('/api/admin/support/conversations/:id/reply', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { text, status } = req.body as {
     text?: string;
-    status?: 'open' | 'pending_admin' | 'replied' | 'resolved';
+    status?: 'open' | 'waiting_admin' | 'waiting_user' | 'resolved' | 'closed' | 'pending_admin' | 'replied';
   };
   if (!text?.trim()) {
     return res.status(400).json({ ok: false, error: 'Reply text is required.' });
+  }
+  if (status && !VALID_SUPPORT_STATUSES.has(status)) {
+    return res.status(400).json({ ok: false, error: 'Invalid support ticket status.' });
   }
   const convId = req.params.id;
   const result = await appendAdminSupportReply({
@@ -978,10 +1176,10 @@ app.post('/api/admin/support/conversations/:id/reply', requirePlatformAdmin, asy
 app.post('/api/admin/support/conversations/:id/status', requirePlatformAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { status } = req.body as {
-    status?: 'open' | 'pending_admin' | 'replied' | 'resolved';
+    status?: 'open' | 'waiting_admin' | 'waiting_user' | 'resolved' | 'closed' | 'pending_admin' | 'replied';
   };
-  if (!status) {
-    return res.status(400).json({ ok: false, error: 'status is required.' });
+  if (!status || !VALID_SUPPORT_STATUSES.has(status)) {
+    return res.status(400).json({ ok: false, error: 'Valid status is required.' });
   }
   const convId = req.params.id;
   const conv = await updateSupportTicketStatus(convId, status);
@@ -1095,8 +1293,24 @@ app.post('/api/admin/meta/test', requireSuperAdmin, async (req, res) => {
 });
 
 // ── Meta Graph API 7-Check Comprehensive Diagnostic Service ─────────────────
-app.get('/api/meta/diagnostics', async (req, res) => {
-  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId : undefined;
+app.get('/api/meta/diagnostics', requireAuthenticatedUser, async (req, res) => {
+  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
+  if (businessId) {
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+    const report = await runMetaFullDiagnostics(verified.businessId);
+    return res.json(report);
+  }
+  const adminCheck = await verifyAdminBearerToken(req.header('authorization') || req.header('Authorization'));
+  if (!adminCheck.ok) {
+    return res.status(adminCheck.status).json({ ok: false, error: adminCheck.error });
+  }
+  const report = await runMetaFullDiagnostics(undefined);
+  return res.json(report);
+});
+
+app.get('/api/admin/meta/diagnostics', requirePlatformAdmin, async (req, res) => {
+  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : undefined;
   const report = await runMetaFullDiagnostics(businessId);
   return res.json(report);
 });
@@ -1334,7 +1548,7 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
   );
 });
 
-app.post('/api/gemini/chat', requireAuthenticatedUser, async (req, res) => {
+app.post('/api/gemini/chat', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
   const { model, systemInstruction, history, message } = req.body as {
     model?: GeminiChatModelId;
     systemInstruction?: string;
@@ -1361,7 +1575,7 @@ app.post('/api/gemini/chat', requireAuthenticatedUser, async (req, res) => {
   return res.status(outcome.status).json(outcome);
 });
 
-app.post('/api/gemini/chat/stream', requireAuthenticatedUser, async (req, res) => {
+app.post('/api/gemini/chat/stream', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
   const { model, systemInstruction, history, message } = req.body as {
     model?: GeminiChatModelId;
     systemInstruction?: string;
@@ -1381,7 +1595,7 @@ app.post('/api/gemini/chat/stream', requireAuthenticatedUser, async (req, res) =
   );
 });
 
-app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req, res) => {
+app.post('/api/voice/transcribe', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
   const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
   const { businessId, audioBase64, mimeType, languageHint } = req.body as {
     businessId?: string;
@@ -1423,7 +1637,7 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req, res) => 
   return res.json({ ok: true, result: result.result });
 });
 
-app.post('/api/voice/tts', requireAuthenticatedUser, async (req, res) => {
+app.post('/api/voice/tts', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
   const { text, voiceName, businessId } = req.body as {
     text?: string;
     voiceName?: string;
@@ -1453,7 +1667,7 @@ app.post('/api/voice/tts', requireAuthenticatedUser, async (req, res) => {
   return res.send(Buffer.from(tts.wavBytes));
 });
 
-app.post('/api/studio/svg-draft', requireAuthenticatedUser, async (req, res) => {
+app.post('/api/studio/svg-draft', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
   const { prompt, aspectRatio } = req.body as { prompt?: string; aspectRatio?: string };
   if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
     return res.status(400).json({ ok: false, error: 'prompt is required.' });
@@ -2185,7 +2399,25 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
   return res.status(200).json({ ok: true, processed: true });
 });
 
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  if (!res.headersSent) {
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] Unhandled rejection:', reason);
+});
+
 async function startServer() {
+  if (process.env.NODE_ENV !== 'production' && !isFirestoreServerConfigured()) {
+    enableInMemoryServerStoreForTest(true);
+    console.warn(
+      '[dev] Firestore server credentials not configured; using ephemeral local dev memory store.'
+    );
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

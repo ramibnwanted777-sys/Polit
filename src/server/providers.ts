@@ -236,13 +236,72 @@ export async function discoverFreeModels(
   };
 }
 
-function validateSafeOllamaUrl(raw?: string): string | null {
+function isPrivateOrLocalHostname(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1'
+  ) {
+    return true;
+  }
+
+  // IPv6 private/link-local/ULA/mapped ranges
+  if (host.includes(':')) {
+    const normalized = host.toLowerCase();
+    if (
+      normalized === '::1' ||
+      normalized.startsWith('fe80:') ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // IPv4 literal check
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1).map((n) => Number(n));
+    if (octets.some((o) => Number.isNaN(o) || o < 0 || o > 255)) return true;
+    const [a, b] = octets;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+
+  // Reject decimal/hex integer IP forms (e.g. 2130706433 or 0x7f000001)
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function validateSafeOllamaUrl(raw?: string): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    const host = parsed.hostname.toLowerCase();
-    if (host === '169.254.169.254' || host === 'metadata.google.internal') return null;
+    if (parsed.username || parsed.password) return null;
+    if (isPrivateOrLocalHostname(parsed.hostname)) return null;
     return parsed.origin;
   } catch {
     return null;

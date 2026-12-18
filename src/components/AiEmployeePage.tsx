@@ -25,9 +25,11 @@ import {
 import type {
   ActivationStepLog,
   ActivationTestTranscript,
+  AiProviderId,
   AiTone,
   Language,
   NavSectionId,
+  PlatformAiServiceStatus,
   PlatformAiStatusSummary,
 } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
@@ -126,7 +128,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       : 'Hello, how much is the Atlas jacket and do you deliver?'
   );
   const [testHistory, setTestHistory] = useState<
-    { role: 'customer' | 'ai'; text: string; meta?: string }[]
+    { role: 'customer' | 'ai'; text: string; meta?: string; retryPrompt?: string }[]
   >([]);
   const [testing, setTesting] = useState(false);
   const [streamingTestReply, setStreamingTestReply] = useState('');
@@ -318,9 +320,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           onToast(res.error || 'Voice transcription failed.', 'error');
           return;
         }
-        setTestInput((prev) =>
-          prev ? `${prev} ${res.normalizedText || res.text}` : res.normalizedText || res.text
-        );
+        setTestInput((prev) => {
+          const next = (res.normalizedText || res.text || '').trim();
+          return prev ? `${prev} ${next}`.trim() : next;
+        });
       } catch (err: unknown) {
         onToast(err instanceof Error ? err.message : 'Microphone capture error.', 'error');
       } finally {
@@ -373,12 +376,12 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
     }
   };
 
-  const handleRunTest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!testInput.trim()) return;
-    const msg = testInput.trim();
-    setTestHistory((prev) => [...prev, { role: 'customer', text: msg }]);
-    setTestInput('');
+  const executeTestMessage = async (msg: string, appendCustomerMessage: boolean) => {
+    if (!msg.trim()) return;
+    if (appendCustomerMessage) {
+      setTestHistory((prev) => [...prev, { role: 'customer', text: msg }]);
+      setTestInput('');
+    }
     setStreamingTestReply('');
     testAbortRef.current?.abort();
     const controller = new AbortController();
@@ -401,6 +404,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
         url: '/api/ai/reply/stream',
         headers: authHeaders,
         signal: controller.signal,
+        timeoutMs: 35000,
         body: {
           businessId: workspace.business.id,
           customerMessage: msg,
@@ -413,7 +417,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
         },
         onMeta: (meta) => {
-          if (meta.serviceStatus) setServiceStatus(meta.serviceStatus);
+          const nextStatus = meta.serviceStatus;
+          if (nextStatus) {
+            setServiceStatus((prev) => (prev ? { ...prev, status: nextStatus } : prev));
+          }
         },
         onToken: (_delta, fullText) => {
           setStreamingTestReply(fullText);
@@ -422,11 +429,17 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
 
       if (controller.signal.aborted) return;
 
-      if (result.donePayload?.serviceStatus) {
-        setServiceStatus(result.donePayload.serviceStatus);
+      const finalServiceStatus = result.donePayload?.serviceStatus;
+      if (finalServiceStatus) {
+        setServiceStatus((prev) => (prev ? { ...prev, status: finalServiceStatus } : prev));
       }
 
-      const finalText = (result.text || result.donePayload?.text || result.error || 'No response').trim();
+      const finalText = (
+        result.text ||
+        result.donePayload?.text ||
+        result.error ||
+        (language === 'ar' ? 'تعذر الحصول على رد من خدمة الذكاء.' : 'No AI response received.')
+      ).trim();
       setStreamingTestReply('');
       setTestHistory((prev) => [
         ...prev,
@@ -437,6 +450,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             language === 'ar'
               ? 'خدمة الذكاء المدارة عبر المنصة'
               : 'OrderPilot Managed AI',
+          retryPrompt: result.ok ? undefined : msg,
         },
       ]);
       if (result.ok) {
@@ -450,7 +464,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             {
               id: `use_${Date.now()}`,
               businessId: prev.business.id,
-              providerId: result.donePayload?.providerId || 'platform_ai',
+              providerId: (result.donePayload?.providerId as AiProviderId | 'platform_ai') || 'platform_ai',
               model: result.donePayload?.model || 'platform-managed',
               requestType: 'test_panel',
               success: true,
@@ -464,6 +478,17 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return;
+      const errMsg =
+        err instanceof Error ? err.message : language === 'ar' ? 'تعذر إجراء الاختبار.' : 'AI test failed.';
+      setTestHistory((prev) => [
+        ...prev,
+        {
+          role: 'ai',
+          text: errMsg,
+          meta: language === 'ar' ? 'فشل الطلب' : 'Request Failed',
+          retryPrompt: msg,
+        },
+      ]);
       onToast(language === 'ar' ? 'تعذر إجراء الاختبار.' : 'AI test failed.', 'error');
     } finally {
       if (testAbortRef.current === controller) {
@@ -472,6 +497,12 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       setStreamingTestReply('');
       setTesting(false);
     }
+  };
+
+  const handleRunTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testInput.trim()) return;
+    await executeTestMessage(testInput.trim(), true);
   };
 
   const handleRunTestSuite = async () => {
@@ -1486,7 +1517,17 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                         {item.meta && (
                           <span className="text-[10px] text-[#667085]">{item.meta}</span>
                         )}
-                        {item.role === 'ai' && (
+                        {item.role === 'ai' && item.retryPrompt && !testing && (
+                          <button
+                            type="button"
+                            onClick={() => void executeTestMessage(item.retryPrompt!, false)}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#E5484D] hover:underline cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            {language === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                          </button>
+                        )}
+                        {item.role === 'ai' && !item.retryPrompt && (
                           <button
                             type="button"
                             onClick={() => void handlePlayTestTts(idx, item.text)}

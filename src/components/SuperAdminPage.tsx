@@ -28,11 +28,13 @@ import {
   Layers,
   Link2,
   Lock,
+  MessageSquare,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Send,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -50,15 +52,21 @@ import type {
   AdminAuditLog,
   AdminDashboardStats,
   AdminUserRecord,
+  AiLatencyMetric,
   BusinessSubscriptionRecord,
   Currency,
   Language,
   MetaPlatformConfigStatus,
   NavSectionId,
+  PaymentInstructionsConfig,
   PaymentRequest,
+  PlatformSubscriptionSettings,
   SubscriptionPlan,
   SubscriptionStatus,
   SuperAdminTab,
+  SupportConversation,
+  SupportMessage,
+  SupportTicketStatus,
   UserAccountSummary,
 } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
@@ -193,6 +201,61 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaSuccess, setMetaSuccess] = useState<string | null>(null);
 
+  // Payment Instructions & Trial Policy
+  const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructionsConfig>({
+    beneficiaryName: '',
+    ccpAccount: '',
+    ccpKey: '',
+    ripBaridiMob: '',
+    bankDetails: '',
+    contactPhone: '',
+    contactEmail: '',
+    instructionsAr: '',
+    instructionsFr: '',
+    instructionsEn: '',
+    reviewTimeNotice: '24-48h',
+    configured: false,
+    updatedAt: '',
+  });
+  const [trialSettings, setTrialSettings] = useState<PlatformSubscriptionSettings>({
+    trialDurationDays: 7,
+    allowFreeTrial: true,
+    updatedAt: '',
+  });
+  const [savingPaymentConfig, setSavingPaymentConfig] = useState(false);
+  const [savingTrialConfig, setSavingTrialConfig] = useState(false);
+
+  // Support Tickets Inbox
+  const [supportConversations, setSupportConversations] = useState<SupportConversation[]>([]);
+  const [selectedSupportConv, setSelectedSupportConv] = useState<SupportConversation | null>(null);
+  const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
+  const [supportReplyText, setSupportReplyText] = useState('');
+  const [supportFilter, setSupportFilter] = useState<'ALL' | 'OPEN' | 'RESOLVED'>('ALL');
+  const [supportLoadingThread, setSupportLoadingThread] = useState(false);
+  const [supportSendingReply, setSupportSendingReply] = useState(false);
+
+  // AI Latency & Connected Messenger Pages Diagnostics
+  const [aiLatencyStats, setAiLatencyStats] = useState<{
+    recent: AiLatencyMetric[];
+    avgLatencyMs: number;
+    p95LatencyMs: number;
+    successRate: number;
+    totalRecorded: number;
+  } | null>(null);
+  const [messengerStores, setMessengerStores] = useState<
+    Array<{
+      businessId: string;
+      accountName: string;
+      pageId: string;
+      tokenStatus?: string;
+      webhookVerified: boolean;
+      aiAutoReplyEnabled: boolean;
+      conversationCount: number;
+      lastError?: string;
+      updatedAt: string;
+    }>
+  >([]);
+
   const authFetch = useCallback(
     async (url: string, init?: RequestInit) => {
       const token = await getIdToken();
@@ -261,10 +324,26 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       }
 
       // 3. Load live dashboard data from Firestore + backend stats/audit logs
-      const [dashboard, serverStatsRes, serverAuditRes] = await Promise.all([
+      const [
+        dashboard,
+        serverStatsRes,
+        serverAuditRes,
+        serverSubsRes,
+        serverPaymentsRes,
+        paymentInstrRes,
+        trialSettingsRes,
+        supportRes,
+        latencyRes,
+      ] = await Promise.all([
         loadSuperAdminDashboardFromFirestore(platformAiAvailable),
         authFetch('/api/admin/stats').catch(() => null),
         authFetch('/api/admin/audit-logs').catch(() => null),
+        authFetch('/api/admin/subscriptions').catch(() => null),
+        authFetch('/api/admin/payment-requests').catch(() => null),
+        authFetch('/api/payment-instructions').catch(() => null),
+        fetch('/api/subscription-settings').catch(() => null),
+        authFetch('/api/admin/support/conversations').catch(() => null),
+        authFetch('/api/admin/ai/latency').catch(() => null),
       ]);
 
       const serverStatsData = serverStatsRes?.ok
@@ -282,24 +361,90 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
       );
 
+      const serverSubsData = serverSubsRes?.ok
+        ? ((await serverSubsRes.json().catch(() => ({}))) as { subscriptions?: BusinessSubscriptionRecord[] })
+        : {};
+      const mergedSubsMap = new Map<string, BusinessSubscriptionRecord>();
+      for (const s of dashboard.subscriptions) mergedSubsMap.set(s.businessId, s);
+      for (const s of serverSubsData.subscriptions || []) mergedSubsMap.set(s.businessId, s);
+      const mergedSubs = Array.from(mergedSubsMap.values());
+
+      const serverPayData = serverPaymentsRes?.ok
+        ? ((await serverPaymentsRes.json().catch(() => ({}))) as { requests?: PaymentRequest[] })
+        : {};
+      const mergedPayMap = new Map<string, PaymentRequest>();
+      for (const r of dashboard.paymentRequests) mergedPayMap.set(r.id, r);
+      for (const r of serverPayData.requests || []) mergedPayMap.set(r.id, r);
+      const mergedPayments = Array.from(mergedPayMap.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+
+      const pendingPaymentsCount = mergedPayments.filter(
+        (r) => r.status === 'PENDING' || r.status === 'PAYMENT_SUBMITTED' || r.status === 'UNDER_REVIEW'
+      ).length;
+
       setStats({
         ...dashboard.stats,
+        pendingPaymentRequests: pendingPaymentsCount,
         platformAiAvailable: aiStats?.platformAiAvailable ?? platformAiAvailable,
         totalAiRequests24h: aiStats?.totalAiRequests24h ?? 0,
         totalAiTokens24h: aiStats?.totalAiTokens24h ?? 0,
       });
       setUsers(dashboard.users);
       setPlans(dashboard.plans);
-      setSubscriptions(dashboard.subscriptions);
-      setPaymentRequests(dashboard.paymentRequests);
+      setSubscriptions(mergedSubs);
+      setPaymentRequests(mergedPayments);
       setAuditLogs(mergedAuditLogs);
 
+      if (paymentInstrRes?.ok) {
+        const piData = (await paymentInstrRes.json().catch(() => ({}))) as {
+          instructions?: PaymentInstructionsConfig;
+        };
+        if (piData.instructions) setPaymentInstructions(piData.instructions);
+      }
+      if (trialSettingsRes?.ok) {
+        const tsData = (await trialSettingsRes.json().catch(() => ({}))) as {
+          settings?: PlatformSubscriptionSettings;
+        };
+        if (tsData.settings) setTrialSettings(tsData.settings);
+      }
+      if (supportRes?.ok) {
+        const spData = (await supportRes.json().catch(() => ({}))) as {
+          conversations?: SupportConversation[];
+        };
+        if (Array.isArray(spData.conversations)) {
+          setSupportConversations(spData.conversations);
+        }
+      }
+      if (latencyRes?.ok) {
+        const latData = await latencyRes.json().catch(() => null);
+        if (latData && typeof latData.avgLatencyMs === 'number') {
+          setAiLatencyStats({
+            recent: Array.isArray(latData.recent) ? latData.recent : [],
+            avgLatencyMs: latData.avgLatencyMs,
+            p95LatencyMs: latData.p95LatencyMs ?? 0,
+            successRate: latData.successRate ?? 100,
+            totalRecorded: latData.totalRecorded ?? 0,
+          });
+        }
+      }
+
       if (isSuper) {
-        const [rolesList] = await Promise.all([
+        const [rolesList, , messengerDiagRes] = await Promise.all([
           loadAdminRolesFromFirestore().catch(() => []),
           loadMetaAdminConfig(),
+          authFetch('/api/admin/meta/messenger-diagnostics', {
+            method: 'POST',
+            body: JSON.stringify({}),
+          }).catch(() => null),
         ]);
         setAdminRoles(rolesList);
+        if (messengerDiagRes?.ok) {
+          const mdData = await messengerDiagRes.json().catch(() => ({}));
+          if (Array.isArray(mdData.stores)) {
+            setMessengerStores(mdData.stores);
+          }
+        }
       }
 
       authFetch('/api/admin/activation-requests')
@@ -365,32 +510,82 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
   // Handlers
   const handleApprovePayment = async () => {
+    if (!approvalModalRequest || actionBusy) return;
+    if (
+      approvalModalRequest.status === 'APPROVED' ||
+      approvalModalRequest.status === 'REJECTED' ||
+      approvalModalRequest.status === 'CANCELLED' ||
+      approvalModalRequest.status === 'EXPIRED'
+    ) {
+      onToast(
+        language === 'ar'
+          ? 'تمت مراجعة طلب الدفع هذا مسبقاً ولا يمكن تفعيله مرتين.'
+          : `Payment request is already "${approvalModalRequest.status}".`,
+        'error'
+      );
+      return;
+    }
 
-    if (!approvalModalRequest) return;
     setActionBusy(true);
     try {
       const notes = approvalNotes.trim() || 'Verified by Super Administrator';
-      await reviewPaymentRequestInFirestore({
-        request: approvalModalRequest,
-        status: 'APPROVED',
-        adminNotes: notes,
-        durationDays: approvalDuration,
-        plans,
-      });
+      const reviewRes = await authFetch(
+        `/api/admin/payment-requests/${approvalModalRequest.id}/review`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'APPROVED',
+            adminNotes: notes,
+            durationDays: approvalDuration,
+          }),
+        }
+      ).catch(() => null);
 
-      // Sync to backend enforcement registry
-      void authFetch('/api/admin/subscriptions/assign', {
-        method: 'POST',
-        body: JSON.stringify({
-          businessId: approvalModalRequest.businessId,
-          businessName: approvalModalRequest.businessName,
-          ownerEmail: approvalModalRequest.ownerEmail,
-          planId: approvalModalRequest.planId,
-          billingCycle: approvalModalRequest.billingCycle,
+      const reviewData = reviewRes
+        ? ((await reviewRes.json().catch(() => ({}))) as { ok?: boolean; error?: string })
+        : {};
+
+      const missingOnServer =
+        reviewRes && !reviewRes.ok && reviewData.error === 'Payment request not found.';
+
+      if (reviewRes && !reviewRes.ok && !missingOnServer) {
+        onToast(
+          reviewData.error ||
+            (language === 'ar' ? 'رفض الخادم اعتماد طلب الدفع.' : 'Server rejected payment approval.'),
+          'error'
+        );
+        return;
+      }
+
+      // Sync to Firestore client view (best effort if server already persisted or authoritative when request was Firestore-only)
+      try {
+        await reviewPaymentRequestInFirestore({
+          request: approvalModalRequest,
+          status: 'APPROVED',
+          adminNotes: notes,
           durationDays: approvalDuration,
-          notes,
-        }),
-      }).catch(() => {});
+          plans,
+        });
+      } catch (fsErr) {
+        if (missingOnServer || !reviewRes) {
+          throw fsErr;
+        }
+      }
+
+      if (missingOnServer) {
+        await authFetch('/api/admin/subscriptions/assign', {
+          method: 'POST',
+          body: JSON.stringify({
+            businessId: approvalModalRequest.businessId,
+            businessName: approvalModalRequest.businessName,
+            ownerEmail: approvalModalRequest.ownerEmail,
+            planId: approvalModalRequest.planId,
+            billingCycle: approvalModalRequest.billingCycle,
+            durationDays: approvalDuration,
+            notes,
+          }),
+        }).catch(() => {});
+      }
 
       onToast(
         language === 'ar'
@@ -402,33 +597,57 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setApprovalNotes('');
       void refreshDashboard();
     } catch {
-      onToast('Error approving payment in Firestore.', 'error');
+      onToast(
+        language === 'ar' ? 'تعذر تأكيد الدفع وتحديث الاشتراك.' : 'Error approving payment request.',
+        'error'
+      );
     } finally {
       setActionBusy(false);
     }
   };
 
   const handleRejectPayment = async () => {
-    if (!rejectionModalRequest) return;
+    if (!rejectionModalRequest || actionBusy) return;
     if (!rejectionNotes.trim()) {
       onToast(language === 'ar' ? 'يرجى كتابة سبب الرفض.' : 'Please provide a rejection reason.', 'error');
       return;
     }
     setActionBusy(true);
     try {
-      await reviewPaymentRequestInFirestore({
-        request: rejectionModalRequest,
-        status: 'REJECTED',
-        adminNotes: rejectionNotes.trim(),
-        plans,
-      });
-      void authFetch(`/api/admin/payment-requests/${rejectionModalRequest.id}/review`, {
-        method: 'POST',
-        body: JSON.stringify({
+      const reviewRes = await authFetch(
+        `/api/admin/payment-requests/${rejectionModalRequest.id}/review`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'REJECTED',
+            adminNotes: rejectionNotes.trim(),
+          }),
+        }
+      ).catch(() => null);
+
+      const reviewData = reviewRes
+        ? ((await reviewRes.json().catch(() => ({}))) as { ok?: boolean; error?: string })
+        : {};
+      const missingOnServer =
+        reviewRes && !reviewRes.ok && reviewData.error === 'Payment request not found.';
+
+      if (reviewRes && !reviewRes.ok && !missingOnServer) {
+        onToast(reviewData.error || 'Failed to reject payment request.', 'error');
+        return;
+      }
+
+      try {
+        await reviewPaymentRequestInFirestore({
+          request: rejectionModalRequest,
           status: 'REJECTED',
           adminNotes: rejectionNotes.trim(),
-        }),
-      }).catch(() => {});
+          plans,
+        });
+      } catch (fsErr) {
+        if (missingOnServer || !reviewRes) {
+          throw fsErr;
+        }
+      }
 
       onToast(language === 'ar' ? 'تم رفض طلب الدفع مع تسجيل السبب.' : 'Payment request rejected.', 'info');
       setRejectionModalRequest(null);
@@ -438,6 +657,170 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       onToast('Error updating payment status.', 'error');
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleSavePaymentInstructions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPaymentConfig(true);
+    try {
+      const res = await authFetch('/api/admin/payment-instructions', {
+        method: 'POST',
+        body: JSON.stringify(paymentInstructions),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        instructions?: PaymentInstructionsConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.instructions) {
+        onToast(data.error || 'Failed to save payment instructions.', 'error');
+        return;
+      }
+      setPaymentInstructions(data.instructions);
+      onToast(
+        language === 'ar'
+          ? 'تم حفظ تعليمات الدفع الرسمية للعملاء بنجاح.'
+          : 'Official payment instructions saved.',
+        'success'
+      );
+    } catch {
+      onToast('Failed to save payment instructions.', 'error');
+    } finally {
+      setSavingPaymentConfig(false);
+    }
+  };
+
+  const handleSaveTrialSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingTrialConfig(true);
+    try {
+      const res = await authFetch('/api/admin/subscription-settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          trialDurationDays: Math.min(60, Math.max(1, Number(trialSettings.trialDurationDays) || 7)),
+          allowFreeTrial: trialSettings.allowFreeTrial,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        settings?: PlatformSubscriptionSettings;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.settings) {
+        onToast(data.error || 'Failed to update trial policy.', 'error');
+        return;
+      }
+      setTrialSettings(data.settings);
+      onToast(
+        language === 'ar'
+          ? `تم تحديث مدة التجربة المجانية إلى ${data.settings.trialDurationDays} أيام.`
+          : `Trial policy updated (${data.settings.trialDurationDays} days).`,
+        'success'
+      );
+    } catch {
+      onToast('Failed to update trial settings.', 'error');
+    } finally {
+      setSavingTrialConfig(false);
+    }
+  };
+
+  const openSupportConversation = async (conv: SupportConversation) => {
+    setSelectedSupportConv(conv);
+    setSupportLoadingThread(true);
+    try {
+      const res = await authFetch(`/api/admin/support/conversations/${conv.id}`);
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        conversation?: SupportConversation;
+        messages?: SupportMessage[];
+      };
+      if (res.ok && data.ok) {
+        if (data.conversation) {
+          setSelectedSupportConv(data.conversation);
+          setSupportConversations((prev) =>
+            prev.map((c) => (c.id === data.conversation!.id ? data.conversation! : c))
+          );
+        }
+        setSupportMessages(Array.isArray(data.messages) ? data.messages : []);
+      }
+    } catch {
+      onToast('Failed to load support thread.', 'error');
+    } finally {
+      setSupportLoadingThread(false);
+    }
+  };
+
+  const handleSendSupportReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSupportConv || !supportReplyText.trim() || supportSendingReply) return;
+    setSupportSendingReply(true);
+    try {
+      const res = await authFetch(
+        `/api/admin/support/conversations/${selectedSupportConv.id}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text: supportReplyText.trim(),
+            status: 'waiting_user',
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        conversation?: SupportConversation;
+        message?: SupportMessage;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to send reply.', 'error');
+        return;
+      }
+      if (data.message) setSupportMessages((prev) => [...prev, data.message!]);
+      if (data.conversation) {
+        setSelectedSupportConv(data.conversation);
+        setSupportConversations((prev) =>
+          prev.map((c) => (c.id === data.conversation!.id ? data.conversation! : c))
+        );
+      }
+      setSupportReplyText('');
+      onToast(language === 'ar' ? 'تم إرسال الرد للتاجر.' : 'Reply sent to merchant.', 'success');
+    } catch {
+      onToast('Failed to send support reply.', 'error');
+    } finally {
+      setSupportSendingReply(false);
+    }
+  };
+
+  const handleUpdateSupportStatus = async (status: SupportTicketStatus) => {
+    if (!selectedSupportConv) return;
+    try {
+      const res = await authFetch(
+        `/api/admin/support/conversations/${selectedSupportConv.id}/status`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ status }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        conversation?: SupportConversation;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.conversation) {
+        onToast(data.error || 'Failed to update ticket status.', 'error');
+        return;
+      }
+      setSelectedSupportConv(data.conversation);
+      setSupportConversations((prev) =>
+        prev.map((c) => (c.id === data.conversation!.id ? data.conversation! : c))
+      );
+      onToast(
+        language === 'ar' ? 'تم تحديث حالة التذكرة.' : `Ticket marked as ${status}.`,
+        'info'
+      );
+    } catch {
+      onToast('Failed to update support ticket status.', 'error');
     }
   };
 
@@ -869,10 +1252,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     return s.status === subFilter;
   });
 
+  const isPendingPaymentStatus = (status: PaymentRequest['status']) =>
+    status === 'PENDING' || status === 'PAYMENT_SUBMITTED' || status === 'UNDER_REVIEW';
+
+  const pendingPaymentCount = paymentRequests.filter((r) => isPendingPaymentStatus(r.status)).length;
+
   const filteredRequests = paymentRequests.filter((r) => {
     if (paymentFilter === 'ALL') return true;
+    if (paymentFilter === 'PENDING') return isPendingPaymentStatus(r.status);
     return r.status === paymentFilter;
   });
+
+  const openSupportCount = supportConversations.filter(
+    (c) => c.status !== 'resolved' && c.status !== 'closed'
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -939,7 +1332,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             { id: 'businesses' as SuperAdminTab, label: language === 'ar' ? 'المتاجر' : 'Businesses', icon: Building2, count: stats?.totalBusinesses },
             { id: 'subscriptions' as SuperAdminTab, label: language === 'ar' ? 'الاشتراكات' : 'Subscriptions', icon: CreditCard, count: stats?.activeSubscriptions },
             { id: 'plans' as SuperAdminTab, label: language === 'ar' ? 'باقات الاشتراك' : 'Plans', icon: Layers, count: plans.length },
-            { id: 'payment_requests' as SuperAdminTab, label: language === 'ar' ? 'طلبات الدفع' : 'Payment Requests', icon: FileCheck, count: stats?.pendingPaymentRequests },
+            { id: 'payment_requests' as SuperAdminTab, label: language === 'ar' ? 'طلبات الدفع' : 'Payment Requests', icon: FileCheck, count: pendingPaymentCount },
+            ...(adminProfile?.isSuperAdmin
+              ? [
+                  {
+                    id: 'payment_instructions' as SuperAdminTab,
+                    label: language === 'ar' ? 'تعليمات الدفع والتجربة' : 'Payment & Trial Setup',
+                    icon: DollarSign,
+                  },
+                ]
+              : []),
+            {
+              id: 'support_tickets' as SuperAdminTab,
+              label: language === 'ar' ? 'تذاكر الدعم' : 'Support Inbox',
+              icon: MessageSquare,
+              count: openSupportCount,
+            },
             { id: 'ai_providers' as SuperAdminTab, label: language === 'ar' ? 'مزودي الذكاء الاصطناعي' : 'AI Providers', icon: Cpu },
             ...(adminProfile?.isSuperAdmin
               ? [
@@ -1165,8 +1573,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-start">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[680px] text-xs text-start">
               <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
                 <tr>
                   <th className="p-3 text-start">{language === 'ar' ? 'المتجر' : 'Store'}</th>
@@ -1270,17 +1678,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   : 'Manage registered users, associated tenant businesses, and account suspension.'}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <InputField
                 placeholder={language === 'ar' ? 'بحث بالاسم أو البريد...' : 'Search by email or name...'}
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
-                className="w-56"
+                className="w-full sm:w-56"
               />
               <select
                 value={userFilter}
                 onChange={(e) => setUserFilter(e.target.value as any)}
-                className="h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs"
+                className="h-10 w-full sm:w-auto rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs"
               >
                 <option value="all">All Status</option>
                 <option value="active">Active</option>
@@ -1289,8 +1697,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-start">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[680px] text-xs text-start">
               <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
                 <tr>
                   <th className="p-3 text-start">{language === 'ar' ? 'المستخدم' : 'User'}</th>
@@ -1513,8 +1921,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-start">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[680px] text-xs text-start">
               <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
                 <tr>
                   <th className="p-3 text-start">{language === 'ar' ? 'المتجر' : 'Store'}</th>
@@ -1699,7 +2107,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   : 'Review payment proofs and manually approve subscriptions with verified dates.'}
               </p>
             </div>
-            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247]">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247]">
               {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((status) => (
                 <button
                   key={status}
@@ -1717,8 +2125,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-start">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[720px] text-xs text-start">
               <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
                 <tr>
                   <th className="p-3 text-start">{language === 'ar' ? 'المتجر / المالك' : 'Store & Owner'}</th>
@@ -1783,7 +2191,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         </span>
                       </td>
                       <td className="p-3 text-end">
-                        {r.status === 'PENDING' ? (
+                        {isPendingPaymentStatus(r.status) ? (
                           <div className="flex items-center justify-end gap-1.5">
                             <Button
                               size="sm"
@@ -1818,6 +2226,369 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </table>
           </div>
         </Card>
+      )}
+
+      {/* ── TAB 6B: PAYMENT INSTRUCTIONS & TRIAL POLICY (SUPER ADMIN) ──────────── */}
+      {activeTab === 'payment_instructions' && adminProfile?.isSuperAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <Card padding="lg" className="lg:col-span-2 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar'
+                    ? 'إعدادات الحسابات البنكية و BaridiMob / CCP للدفع اليدوي'
+                    : 'Official Manual Payment Instructions (CCP / BaridiMob / Bank)'}
+                </h2>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar'
+                    ? 'تظهر هذه البيانات الحقيقية لأصحاب المتاجر عند ترقية الباقة ورفع إيصال التحويل.'
+                    : 'Shown directly to store owners inside the Subscriptions checkout drawer.'}
+                </p>
+              </div>
+              <StatusLabel
+                label={paymentInstructions.configured ? 'Configured' : 'Not Configured'}
+                tone={paymentInstructions.configured ? 'success' : 'warning'}
+              />
+            </div>
+
+            <form onSubmit={handleSavePaymentInstructions} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <InputField
+                  label={language === 'ar' ? 'اسم المستفيد / الحساب' : 'Beneficiary Name'}
+                  placeholder="e.g. SARL OrderPilot AI"
+                  value={paymentInstructions.beneficiaryName}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, beneficiaryName: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'حساب بريدي موب (RIP)' : 'BaridiMob RIP'}
+                  placeholder="00799999..."
+                  dir="ltr"
+                  value={paymentInstructions.ripBaridiMob}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, ripBaridiMob: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'رقم الحساب البريدي (CCP)' : 'CCP Account Number'}
+                  placeholder="e.g. 12345678"
+                  dir="ltr"
+                  value={paymentInstructions.ccpAccount}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, ccpAccount: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'مفتاح الحساب (Clé CCP)' : 'CCP Key'}
+                  placeholder="e.g. 42"
+                  dir="ltr"
+                  value={paymentInstructions.ccpKey}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, ccpKey: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'تفاصيل بنكية إضافية' : 'Bank / RIB Details'}
+                  placeholder="Bank name & RIB"
+                  value={paymentInstructions.bankDetails}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, bankDetails: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'هاتف تأكيد الدفع' : 'Contact Phone'}
+                  dir="ltr"
+                  value={paymentInstructions.contactPhone}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, contactPhone: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'بريد الفوترة' : 'Billing Contact Email'}
+                  type="email"
+                  dir="ltr"
+                  value={paymentInstructions.contactEmail}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, contactEmail: e.target.value }))
+                  }
+                />
+                <InputField
+                  label={language === 'ar' ? 'مدة المراجعة المتوقعة' : 'Review Time Notice'}
+                  placeholder="24-48h"
+                  value={paymentInstructions.reviewTimeNotice}
+                  onChange={(e) =>
+                    setPaymentInstructions((p) => ({ ...p, reviewTimeNotice: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                    {language === 'ar' ? 'تعليمات التحويل (بالعربية)' : 'Transfer Instructions (Arabic)'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={paymentInstructions.instructionsAr}
+                    onChange={(e) =>
+                      setPaymentInstructions((p) => ({ ...p, instructionsAr: e.target.value }))
+                    }
+                    className="w-full p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                      Instructions (French)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={paymentInstructions.instructionsFr}
+                      onChange={(e) =>
+                        setPaymentInstructions((p) => ({ ...p, instructionsFr: e.target.value }))
+                      }
+                      className="w-full p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                      Instructions (English)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={paymentInstructions.instructionsEn}
+                      onChange={(e) =>
+                        setPaymentInstructions((p) => ({ ...p, instructionsEn: e.target.value }))
+                      }
+                      className="w-full p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" loading={savingPaymentConfig}>
+                  {language === 'ar' ? 'حفظ تعليمات الدفع' : 'Save Payment Instructions'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card padding="lg" className="space-y-4">
+            <div className="border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'سياسة الفترة التجريبية المجانية' : 'Free Trial Policy'}
+              </h3>
+              <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'ضبط مدة التجربة المجانية (الافتراضي 7 أيام) وتفعيلها للمتاجر الجديدة.'
+                  : 'Configure default trial duration (default 7 days, 1 trial per account).'}
+              </p>
+            </div>
+            <form onSubmit={handleSaveTrialSettings} className="space-y-4">
+              <InputField
+                label={language === 'ar' ? 'مدة التجربة بالأيام (1 - 60)' : 'Trial Duration (Days, 1-60)'}
+                type="number"
+                min={1}
+                max={60}
+                value={trialSettings.trialDurationDays}
+                onChange={(e) =>
+                  setTrialSettings((prev) => ({
+                    ...prev,
+                    trialDurationDays: Number(e.target.value) || 7,
+                  }))
+                }
+              />
+              <ToggleSwitch
+                checked={trialSettings.allowFreeTrial}
+                onChange={(checked) =>
+                  setTrialSettings((prev) => ({ ...prev, allowFreeTrial: checked }))
+                }
+                label={
+                  language === 'ar'
+                    ? 'السماح بتفعيل تجربة مجانية للحسابات الجديدة'
+                    : 'Allow free trial for eligible new accounts'
+                }
+              />
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'يتم منع تكرار الفترة التجريبية تلقائياً عبر سجل trialClaims المرتبط بـ UID والبريد الإلكتروني.'
+                  : 'Duplicate trials are automatically prevented per user UID and email via trialClaims.'}
+              </div>
+              <Button type="submit" variant="secondary" loading={savingTrialConfig} className="w-full">
+                {language === 'ar' ? 'حفظ سياسة التجربة' : 'Save Trial Policy'}
+              </Button>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {/* ── TAB 6C: MERCHANT SUPPORT TICKETS INBOX ──────────────────────────────── */}
+      {activeTab === 'support_tickets' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <Card padding="md" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'محادثات وتذاكر الدعم' : 'Support Tickets'}
+              </h2>
+              <div className="flex gap-1">
+                {(['ALL', 'OPEN', 'RESOLVED'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setSupportFilter(f)}
+                    className={`px-2 py-1 text-[10px] font-bold rounded-lg cursor-pointer ${
+                      supportFilter === f
+                        ? 'bg-[#FF7A36] text-white'
+                        : 'bg-[#F1F5F9] dark:bg-[#162032] text-[#667085]'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] max-h-[520px] overflow-y-auto">
+              {supportConversations
+                .filter((c) => {
+                  if (supportFilter === 'OPEN') return c.status !== 'resolved' && c.status !== 'closed';
+                  if (supportFilter === 'RESOLVED') return c.status === 'resolved' || c.status === 'closed';
+                  return true;
+                })
+                .map((conv) => {
+                  const selected = selectedSupportConv?.id === conv.id;
+                  return (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => void openSupportConversation(conv)}
+                      className={`w-full text-start p-3 rounded-xl transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#FFF0E8] dark:bg-[#FF7A36]/15'
+                          : 'hover:bg-[#F8FAFC] dark:hover:bg-[#162032]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-xs text-[#172033] dark:text-[#F8FAFC] truncate">
+                          {conv.subject}
+                        </span>
+                        {conv.unreadByAdmin > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#FF7A36] text-white text-[10px] font-mono-num">
+                            {conv.unreadByAdmin}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#667085] truncate mt-0.5">
+                        {conv.businessName ? `${conv.businessName} · ` : ''}
+                        {conv.userEmail}
+                      </div>
+                      <div className="flex items-center justify-between mt-1.5">
+                        <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[#667085]">
+                          {conv.status}
+                        </span>
+                        <span className="text-[10px] text-[#667085] font-mono-num">
+                          {new Date(conv.updatedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              {supportConversations.length === 0 && (
+                <div className="p-6 text-center text-xs text-[#667085]">
+                  {language === 'ar' ? 'لا توجد تذاكر دعم حالياً.' : 'No support tickets yet.'}
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card padding="lg" className="lg:col-span-2 flex flex-col justify-between min-h-[460px] space-y-4">
+            {selectedSupportConv ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      {selectedSupportConv.subject}
+                    </h3>
+                    <div className="text-xs text-[#667085]">
+                      {selectedSupportConv.userName} ({selectedSupportConv.userEmail})
+                      {selectedSupportConv.businessName ? ` · ${selectedSupportConv.businessName}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedSupportConv.status}
+                      onChange={(e) => void handleUpdateSupportStatus(e.target.value as SupportTicketStatus)}
+                      className="h-9 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs"
+                    >
+                      <option value="open">Open</option>
+                      <option value="waiting_admin">Waiting Admin</option>
+                      <option value="waiting_user">Waiting User</option>
+                      <option value="resolved">Resolved</option>
+                      <option value="closed">Closed</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex-1 space-y-3 max-h-[360px] overflow-y-auto py-2">
+                  {supportLoadingThread ? (
+                    <div className="text-xs text-[#667085] text-center py-8">Loading thread...</div>
+                  ) : (
+                    supportMessages.map((msg) => {
+                      const isAdmin = msg.senderRole === 'admin';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`p-3 rounded-xl text-xs max-w-[85%] ${
+                            isAdmin
+                              ? 'ms-auto bg-[#FF7A36]/10 border border-[#FF7A36]/30 text-[#172033] dark:text-[#F8FAFC]'
+                              : 'me-auto bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3 text-[10px] text-[#667085] mb-1">
+                            <span className="font-bold">
+                              {isAdmin ? `Admin (${msg.senderName})` : msg.senderName}
+                            </span>
+                            <span className="font-mono-num">
+                              {new Date(msg.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <form onSubmit={handleSendSupportReply} className="flex items-end gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247]">
+                  <textarea
+                    rows={2}
+                    placeholder={language === 'ar' ? 'اكتب رد الإدارة هنا...' : 'Write admin reply...'}
+                    value={supportReplyText}
+                    onChange={(e) => setSupportReplyText(e.target.value)}
+                    className="flex-1 p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={supportSendingReply}
+                    icon={<Send className="w-4 h-4" />}
+                  >
+                    {language === 'ar' ? 'إرسال' : 'Reply'}
+                  </Button>
+                </form>
+              </>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center text-xs text-[#667085] py-12">
+                <MessageSquare className="w-8 h-8 mb-2 opacity-40" />
+                {language === 'ar'
+                  ? 'اختر تذكرة من القائمة لعرض المحادثة والرد عليها.'
+                  : 'Select a support ticket from the list to view messages and reply.'}
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* ── TAB 7: AI PROVIDERS (UPGRADED EXISTING AI CONTROL CENTER) ──────────── */}
@@ -2389,10 +3160,10 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">Node.js Express Server</span>
+                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">Application API Runtime</span>
                   <span className="text-[10px] text-[#16A36A] font-bold">ONLINE</span>
                 </div>
-                <div className="text-xs text-[#667085]">Port 3000 · Host 0.0.0.0</div>
+                <div className="text-xs text-[#667085]">Express / Cloudflare Workers Hono parity</div>
               </div>
 
               <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] space-y-2">
@@ -2414,6 +3185,111 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </div>
             </div>
           </Card>
+
+          {/* AI Provider Latency & Error Summary */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'زمن استجابة مزودي الذكاء الاصطناعي' : 'AI Provider Latency & Reliability'}
+              </h3>
+              <span className="text-xs text-[#667085] font-mono-num">
+                {aiLatencyStats?.totalRecorded ?? 0} sampled calls
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
+                <div className="text-[#667085]">Avg Latency</div>
+                <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                  {aiLatencyStats ? `${aiLatencyStats.avgLatencyMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
+                <div className="text-[#667085]">P95 Latency</div>
+                <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                  {aiLatencyStats ? `${aiLatencyStats.p95LatencyMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
+                <div className="text-[#667085]">Success Rate</div>
+                <div className="text-lg font-bold font-mono-num text-[#16A36A]">
+                  {aiLatencyStats ? `${aiLatencyStats.successRate}%` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
+                <div className="text-[#667085]">24h Requests</div>
+                <div className="text-lg font-bold font-mono-num text-[#FF7A36]">
+                  {stats?.totalAiRequests24h ?? 0}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          {/* Connected Facebook Pages & Messenger Status */}
+          {adminProfile?.isSuperAdmin && (
+            <Card padding="lg" className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar'
+                    ? 'صفحات فيسبوك المتصلة وحالة Messenger'
+                    : 'Connected Facebook Pages & Messenger Status'}
+                </h3>
+                <span className="text-xs font-mono-num text-[#667085]">
+                  {messengerStores.length} connected
+                </span>
+              </div>
+              <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+                <table className="w-full min-w-[640px] text-xs text-start">
+                  <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
+                    <tr>
+                      <th className="p-3 text-start">Page</th>
+                      <th className="p-3 text-start">Business ID</th>
+                      <th className="p-3 text-start">Token</th>
+                      <th className="p-3 text-start">Webhook</th>
+                      <th className="p-3 text-start">AI Auto-Reply</th>
+                      <th className="p-3 text-start">Conversations</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+                    {messengerStores.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-[#667085]">
+                          {language === 'ar'
+                            ? 'لا توجد صفحات فيسبوك مربوطة حالياً.'
+                            : 'No Facebook Pages connected yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      messengerStores.map((ms) => (
+                        <tr key={`${ms.businessId}_${ms.pageId}`}>
+                          <td className="p-3 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                            {ms.accountName}
+                            <div className="text-[10px] text-[#667085] font-mono-num">ID: {ms.pageId}</div>
+                          </td>
+                          <td className="p-3 font-mono-num text-[#667085]">{ms.businessId}</td>
+                          <td className="p-3">
+                            <StatusLabel
+                              label={ms.tokenStatus || 'unknown'}
+                              tone={ms.tokenStatus === 'valid' ? 'success' : 'warning'}
+                            />
+                          </td>
+                          <td className="p-3">
+                            <StatusLabel
+                              label={ms.webhookVerified ? 'Verified' : 'Pending'}
+                              tone={ms.webhookVerified ? 'success' : 'neutral'}
+                            />
+                          </td>
+                          <td className="p-3">
+                            {ms.aiAutoReplyEnabled ? 'Enabled' : 'Paused'}
+                          </td>
+                          <td className="p-3 font-mono-num">{ms.conversationCount}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 
@@ -2433,8 +3309,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-start">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[680px] text-xs text-start">
               <thead className="bg-[#F8FAFC] dark:bg-[#162032] border-b border-[#E5E7EB] dark:border-[#263247] text-[#667085]">
                 <tr>
                   <th className="p-3 text-start">Timestamp</th>

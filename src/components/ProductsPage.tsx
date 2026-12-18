@@ -23,7 +23,11 @@ import {
   type ImportColumnMap,
 } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
-import { saveProductToFirestore, deleteProductFromFirestore } from '../services/firebaseClient';
+import {
+  saveProductToFirestore,
+  deleteProductFromFirestore,
+  getFirebaseAuthHeaders,
+} from '../services/firebaseClient';
 import {
   deleteProductFromSupabase,
   isSupabaseConfigured,
@@ -80,6 +84,24 @@ async function resizeImageToDataUrl(file: File): Promise<string> {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+function sanitizeProductImageUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject invalid URLs
+  }
+  return undefined;
 }
 
 export const ProductsPage: React.FC<ProductsPageProps> = ({
@@ -194,9 +216,53 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     if (!file) return;
     try {
       const dataUrl = await resizeImageToDataUrl(file);
-      setImageUrl(dataUrl);
+      const safe = sanitizeProductImageUrl(dataUrl);
+      if (!safe) {
+        onToast(language === 'ar' ? 'صيغة الصورة غير مدعومة.' : 'Unsupported image format.', 'error');
+        return;
+      }
+      setImageUrl(safe);
     } catch {
       onToast(language === 'ar' ? 'تعذر قراءة الصورة.' : 'Could not load image.', 'error');
+    }
+  };
+
+  const checkProductQuota = async (targetCountIfAdded: number): Promise<boolean> => {
+    if (!isCloudAuth) return true;
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      if (!headers.Authorization) return true;
+      const res = await fetch(
+        `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            feature: 'add_product',
+            currentProductCount: Math.max(0, targetCountIfAdded - 1),
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        allowed?: boolean;
+        errorMessage?: string;
+        error?: string;
+      };
+      if (res.ok && data.ok !== false && data.allowed !== false) {
+        return true;
+      }
+      onToast(
+        data.errorMessage ||
+          data.error ||
+          (language === 'ar'
+            ? 'وصلت إلى الحد الأقصى للمنتجات في باقتك الحالية.'
+            : 'Product limit reached for your current subscription plan.'),
+        'error'
+      );
+      return false;
+    } catch {
+      return true;
     }
   };
 
@@ -222,6 +288,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       );
       return;
     }
+    if (isNew) {
+      const allowed = await checkProductQuota(workspace.products.length + 1);
+      if (!allowed) return;
+    }
+    const safeImage = sanitizeProductImageUrl(imageUrl);
     const product: Product = {
       id: editingProduct?.id || `prod_${Date.now()}`,
       businessId: workspace.business.id,
@@ -235,7 +306,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       available,
       sizes: sizes.split(',').map((s) => s.trim()).filter(Boolean),
       colors: colors.split(',').map((c) => c.trim()).filter(Boolean),
-      imageUrl: imageUrl || undefined,
+      imageUrl: safeImage,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -358,6 +429,17 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       );
       return;
     }
+    if (isSuspended || isExpired) {
+      onToast(
+        language === 'ar'
+          ? 'لا يمكن استيراد منتجات جديدة أثناء إيقاف المتجر أو انتهاء الاشتراك.'
+          : 'Cannot import products while store is suspended or subscription is expired.',
+        'error'
+      );
+      return;
+    }
+    const allowed = await checkProductQuota(workspace.products.length + validRows.length);
+    if (!allowed) return;
 
     const now = new Date().toISOString();
     const newProducts: Product[] = validRows.map((r, idx) => ({
@@ -482,8 +564,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-3 min-w-0">
                 <div className="w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
-                  {p.imageUrl ? (
-                    <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                  {sanitizeProductImageUrl(p.imageUrl) ? (
+                    <img src={sanitizeProductImageUrl(p.imageUrl)} alt={p.name} className="w-full h-full object-cover" />
                   ) : (
                     <Package className="w-5 h-5 text-[#98A2B3]" />
                   )}
@@ -590,8 +672,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
-                        {p.imageUrl ? (
-                          <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                        {sanitizeProductImageUrl(p.imageUrl) ? (
+                          <img src={sanitizeProductImageUrl(p.imageUrl)} alt={p.name} className="w-full h-full object-cover" />
                         ) : (
                           <Package className="w-4 h-4 text-[#98A2B3]" />
                         )}
@@ -873,8 +955,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               </div>
 
               {/* Preview Table */}
-              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
-                <table className="w-full text-[11px] text-start">
+              <div className="max-h-48 overflow-auto rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
+                <table className="w-full min-w-[460px] text-[11px] text-start">
                   <thead className="bg-[#F8FAFC] dark:bg-[#0B1220] border-b border-[#E5E7EB] dark:border-[#263247]">
                     <tr>
                       <th className="py-2 px-2.5 text-start">{language === 'ar' ? 'المنتج' : 'Name'}</th>

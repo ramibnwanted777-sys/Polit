@@ -20,7 +20,6 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -40,12 +39,13 @@ import type {
   Customer,
   Language,
   NavSectionId,
+  Order,
   Product,
   ThemeMode,
   UiMode,
 } from './shared/types';
 import { getTranslations } from './shared/i18n';
-import { createDemoWorkspace, type WorkspaceState } from './data/demoSeed';
+import { createStarterWorkspace, type WorkspaceState } from './data/workspaceTemplates';
 import {
   auth,
   checkCurrentUserAdminStatusInFirestore,
@@ -82,11 +82,13 @@ import { IntegrationsPage } from './components/IntegrationsPage';
 import { AiProvidersPage } from './components/AiProvidersPage';
 import { AdminAiControlPage } from './components/AdminAiControlPage';
 import { SuperAdminPage } from './components/SuperAdminPage';
+import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { SetupAssistantPage } from './components/SetupAssistantPage';
 import { AcademyPage } from './components/AcademyPage';
 import { NotificationsPage, SettingsPage } from './components/NotificationsAndSettings';
 import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
+import { SupportPage } from './components/SupportPage';
 import { Button } from './components/ui/Primitives';
 import { ActivationStatusScreen } from './components/ActivationStatusScreen';
 import {
@@ -114,7 +116,6 @@ import {
 } from './services/localDb';
 
 
-const STORAGE_DEMO_KEY = 'orderpilot_demo_v1';
 const STORAGE_LANG_KEY = 'orderpilot_lang';
 const STORAGE_THEME_KEY = 'orderpilot_theme';
 
@@ -153,11 +154,10 @@ class ErrorBoundary extends React.Component<
               <Button
                 variant="outline"
                 onClick={() => {
-                  localStorage.removeItem(STORAGE_DEMO_KEY);
                   window.location.href = '/';
                 }}
               >
-                إعادة ضبط / Reset
+                العودة للرئيسية / Home
               </Button>
             </div>
           </div>
@@ -168,33 +168,14 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-function loadDemoFromStorage(): WorkspaceState {
-  try {
-    const raw = localStorage.getItem(STORAGE_DEMO_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as WorkspaceState;
-      if (parsed && parsed.business && Array.isArray(parsed.products)) {
-        return {
-          ...parsed,
-          business: {
-            ...parsed.business,
-            uiMode: parsed.business.uiMode || 'simple',
-            offersDelivery:
-              parsed.business.offersDelivery ?? parsed.business.deliveryAreas.length > 0,
-          },
-        };
-      }
-    }
-  } catch {
-    // Fallback to clean seed
-  }
-  const seeded = createDemoWorkspace();
+function createEmptyInitialWorkspace(lang: Language): WorkspaceState {
+  const starter = createStarterWorkspace({ language: lang });
   return {
-    ...seeded,
+    ...starter,
     business: {
-      ...seeded.business,
+      ...starter.business,
       uiMode: 'simple',
-      offersDelivery: seeded.business.deliveryAreas.length > 0,
+      offersDelivery: starter.business.deliveryAreas.length > 0,
     },
   };
 }
@@ -210,7 +191,14 @@ function buildCloudStarterWorkspace(
     conversations: Conversation[];
   } | null
 ): WorkspaceState {
-  const base = createDemoWorkspace();
+  const base = createStarterWorkspace({
+    businessId: String(businessDoc.id),
+    ownerId: user.uid,
+    ownerEmail: user.email || '',
+    businessName: String(businessDoc.name || `${user.displayName || 'Store'} Shop`),
+    category: String(businessDoc.category || 'Clothing & Accessories'),
+    language: (businessDoc.language as Language) || language,
+  });
   const businessId = String(businessDoc.id);
   const name = String(businessDoc.name || `${user.displayName || 'Store'} Shop`);
   return {
@@ -229,7 +217,6 @@ function buildCloudStarterWorkspace(
       deliveryAreas: base.business.deliveryAreas,
       offersDelivery: true,
       uiMode: 'simple',
-      isDemo: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     },
@@ -306,12 +293,9 @@ export function AppContent() {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  const [mode, setMode] = useState<'auth' | 'demo' | 'cloud'>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('autostart') === '1' ? 'demo' : 'auth';
-  });
+  const [mode, setMode] = useState<'auth' | 'cloud'>('auth');
 
-  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadDemoFromStorage());
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => createEmptyInitialWorkspace(language));
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [supabaseUser, setSupabaseUser] = useState<any | null>(null);
   const [supabaseProfile, setSupabaseProfile] = useState<UserProfile | null>(null);
@@ -322,6 +306,8 @@ export function AppContent() {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [businessSuspended, setBusinessSuspended] = useState(false);
   const [subExpired, setSubExpired] = useState(false);
+  const [trialExpiringSoon, setTrialExpiringSoon] = useState(false);
+  const [trialHoursRemaining, setTrialHoursRemaining] = useState<number | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -357,15 +343,14 @@ export function AppContent() {
     localStorage.setItem(STORAGE_THEME_KEY, theme);
   }, [theme]);
 
+  // Clean legacy local demo key if present
   useEffect(() => {
-    if (mode === 'demo') {
-      try {
-        localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(workspace));
-      } catch {
-        // Ignore quota exceeded
-      }
+    try {
+      localStorage.removeItem('orderpilot_demo_v1');
+    } catch {
+      // Ignore storage errors
     }
-  }, [mode, workspace]);
+  }, []);
 
   const showToast = useCallback(
     (msg: string, tone: 'success' | 'error' | 'info' = 'info') => {
@@ -584,8 +569,8 @@ export function AppContent() {
 
       // Load permanent business data from Supabase with IndexedDB offline cache fallback
       let products: Product[] = [];
-      let orders = createDemoWorkspace().orders.slice(0, 0);
-      let conversations = createDemoWorkspace().conversations.slice(0, 0);
+      let orders: Order[] = [];
+      let conversations: Conversation[] = [];
 
       if (store) {
         try {
@@ -613,7 +598,14 @@ export function AppContent() {
         }
       }
 
-      const base = createDemoWorkspace();
+      const base = createStarterWorkspace({
+        businessId: storeId,
+        ownerId: uid,
+        ownerEmail: email,
+        businessName: store?.name || `${profile.fullName || 'My'} Store`,
+        category: store?.category || 'Clothing & Accessories',
+        language: store?.language || language,
+      });
       const ws: WorkspaceState = {
         ...base,
         business: {
@@ -630,7 +622,6 @@ export function AppContent() {
           deliveryAreas: base.business.deliveryAreas,
           offersDelivery: store?.offersDelivery ?? true,
           uiMode: (store?.uiMode as UiMode) || 'simple',
-          isDemo: false,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },
@@ -1092,39 +1083,127 @@ export function AppContent() {
     return () => window.clearInterval(interval);
   }, [mode, hasCloudUser, workspace?.business?.id, refreshMessengerLiveState]);
 
-  // Check subscription & suspension status (Firestore/Supabase in cloud mode, server registry in demo)
+  // Check subscription, trial expiry warning (<=48h), and server notifications when signed in
   useEffect(() => {
-    if (!workspace?.business?.id) return;
+    if (
+      mode !== 'cloud' ||
+      !hasCloudUser ||
+      !workspace?.business?.id ||
+      workspace.business.id === 'pending_store'
+    ) {
+      return;
+    }
     void (async () => {
-      if (mode === 'cloud' && firebaseUser && !supabaseUser) {
+      let nextSuspended = false;
+      let nextExpired = false;
+      let nextTrialExpiringSoon = false;
+      let nextHoursRemaining: number | null = null;
+      const incomingNotifs: WorkspaceState['notifications'] = [];
+
+      if (firebaseUser && !supabaseUser) {
         try {
           const subState = await loadBusinessSubscriptionFromFirestore(workspace.business.id, {
             ownerId: firebaseUser.uid,
             businessName: workspace.business.name,
             ownerEmail: firebaseUser.email || '',
           });
-          setBusinessSuspended(subState.isSuspended);
-          setSubExpired(subState.isExpired);
-          return;
+          nextSuspended = subState.isSuspended;
+          nextExpired = subState.isExpired;
+          nextTrialExpiringSoon = subState.trialExpiringSoon;
+          nextHoursRemaining = subState.hoursRemaining;
         } catch {
           // Fall back to backend endpoint below
         }
       }
+
       try {
-        const authHeaders = await getFirebaseAuthHeaders();
-        const res = await fetch(`/api/subscriptions/${workspace.business.id}`, {
-          headers: authHeaders,
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setBusinessSuspended(Boolean(data.isSuspended));
-          setSubExpired(Boolean(data.isExpired));
+        const token = await getIdToken();
+        if (token) {
+          const res = await fetch(
+            `/api/subscriptions/${encodeURIComponent(workspace.business.id)}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            nextSuspended = nextSuspended || Boolean(data.isSuspended);
+            nextExpired = nextExpired || Boolean(data.isExpired);
+            if (typeof data.trialExpiringSoon === 'boolean') {
+              nextTrialExpiringSoon = nextTrialExpiringSoon || data.trialExpiringSoon;
+            }
+            if (typeof data.hoursRemaining === 'number') {
+              nextHoursRemaining = data.hoursRemaining;
+            }
+            if (Array.isArray(data.notifications)) {
+              for (const n of data.notifications) {
+                if (n && n.id && n.title) {
+                  incomingNotifs.push({
+                    id: String(n.id),
+                    businessId: workspace.business.id,
+                    title: String(n.title),
+                    body: String(n.body || ''),
+                    category: (n.category as WorkspaceState['notifications'][number]['category']) || 'subscription',
+                    read: Boolean(n.read),
+                    createdAt: String(n.createdAt || new Date().toISOString()),
+                  });
+                }
+              }
+            }
+          }
         }
       } catch {
-        // ignore
+        // ignore network errors
+      }
+
+      setBusinessSuspended(nextSuspended);
+      setSubExpired(nextExpired);
+      setTrialExpiringSoon(nextTrialExpiringSoon && !nextExpired && !nextSuspended);
+      setTrialHoursRemaining(nextHoursRemaining);
+
+      if (nextTrialExpiringSoon && !nextExpired && !nextSuspended) {
+        const hrs = nextHoursRemaining ?? 48;
+        incomingNotifs.push({
+          id: `notif_trial_expiring_${workspace.business.id}`,
+          businessId: workspace.business.id,
+          title:
+            language === 'ar'
+              ? `تنتهي الفترة التجريبية خلال ${hrs} ساعة`
+              : `Free trial ends in ${hrs} hours`,
+          body:
+            language === 'ar'
+              ? 'قم بالترقية قبل انتهاء الفترة التجريبية لضمان استمرار موظف الذكاء الاصطناعي في الرد التلقائي على عملائك.'
+              : 'Upgrade before the trial expires so your AI employee continues replying automatically without interruption.',
+          category: 'trial_expiring',
+          read: false,
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      if (incomingNotifs.length > 0) {
+        setWorkspace((prev) => {
+          if (prev.business.id !== workspace.business.id) return prev;
+          const existingIds = new Set(prev.notifications.map((n) => n.id));
+          const fresh = incomingNotifs.filter((n) => !existingIds.has(n.id));
+          if (fresh.length === 0) return prev;
+          return {
+            ...prev,
+            notifications: [...fresh, ...prev.notifications],
+          };
+        });
       }
     })();
-  }, [mode, firebaseUser, supabaseUser, workspace?.business?.id, workspace?.business?.name, activeSection]);
+  }, [
+    mode,
+    hasCloudUser,
+    firebaseUser,
+    supabaseUser,
+    getIdToken,
+    language,
+    workspace?.business?.id,
+    workspace?.business?.name,
+    activeSection,
+  ]);
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
@@ -1158,25 +1237,6 @@ export function AppContent() {
     } finally {
       setAuthLoading(false);
     }
-  };
-
-  const handleLaunchDemo = () => {
-    setWorkspace(loadDemoFromStorage());
-    setShowOnboarding(false);
-    setMode('demo');
-    setActiveSection('overview');
-  };
-
-  const handleResetDemo = () => {
-    const fresh = createDemoWorkspace();
-    setWorkspace(fresh);
-    localStorage.setItem(STORAGE_DEMO_KEY, JSON.stringify(fresh));
-    showToast(
-      language === 'ar'
-        ? 'تمت إعادة ضبط البيانات التجريبية.'
-        : 'Demo data has been reset.',
-      'info'
-    );
   };
 
   const handleLogout = async () => {
@@ -1217,6 +1277,8 @@ export function AppContent() {
     'products',
     'ai_employee',
     'integrations',
+    'subscriptions',
+    'support',
     'settings',
   ];
 
@@ -1248,7 +1310,9 @@ export function AppContent() {
       { id: 'automations', label: t.nav.automations, icon: <Workflow className="w-[18px] h-[18px]" /> },
       { id: 'analytics', label: t.nav.analytics, icon: <BarChart3 className="w-[18px] h-[18px]" /> },
       { id: 'integrations', label: t.nav.integrations, icon: <Link2 className="w-[18px] h-[18px]" /> },
+      { id: 'subscriptions', label: t.nav.subscriptions, icon: <Sparkles className="w-[18px] h-[18px]" /> },
       { id: 'academy', label: t.nav.academy, icon: <BookOpen className="w-[18px] h-[18px]" /> },
+      { id: 'support', label: t.nav.support, icon: <LifeBuoy className="w-[18px] h-[18px]" /> },
       { id: 'notifications', label: t.nav.notifications, icon: <Bell className="w-[18px] h-[18px]" />, badge: unreadNotifs },
       { id: 'settings', label: t.nav.settings, icon: <Settings className="w-[18px] h-[18px]" /> },
     ];
@@ -1343,7 +1407,6 @@ export function AppContent() {
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onGoogleSignIn={handleGoogleSignIn}
         onSupabaseGoogleSignIn={handleSupabaseGoogleSignIn}
-        onLaunchDemo={handleLaunchDemo}
         onAuthSuccess={async () => {
           if (auth.currentUser) {
             await hydrateCloudWorkspace(auth.currentUser);
@@ -1506,9 +1569,7 @@ export function AppContent() {
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            {!sidebarCollapsed && (
-              <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
-            )}
+            {!sidebarCollapsed && <span>{t.topbar.logout}</span>}
           </button>
         </div>
       </aside>
@@ -1581,7 +1642,7 @@ export function AppContent() {
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span>{mode === 'demo' ? t.exitDemo : t.topbar.logout}</span>
+                <span>{t.topbar.logout}</span>
               </button>
             </div>
           </aside>
@@ -1590,26 +1651,6 @@ export function AppContent() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clearly-labeled Demo Mode Banner */}
-        {mode === 'demo' && (
-          <div className="bg-[#FFF0E8] dark:bg-[#1E293B] border-b border-[#FF7A36]/30 px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
-              <span className="inline-block w-2 h-2 rounded-full bg-[#FF7A36] shrink-0" />
-              <span>{t.demoBanner}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {t.resetDemo}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Top Bar (68px) */}
         <header className="h-[64px] sm:h-[68px] bg-white dark:bg-[#111C2E] border-b border-[#E5E7EB] dark:border-[#263247] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -1706,7 +1747,7 @@ export function AppContent() {
               onClick={() => setHelpCenterOpen(true)}
               aria-label={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
               title={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#FF7A36] hover:bg-[#FFF0E8] dark:hover:bg-[#18243A] cursor-pointer"
+              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#FF7A36] hover:bg-[#FFF0E8] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <LifeBuoy className="w-4 h-4" />
             </button>
@@ -1822,11 +1863,11 @@ export function AppContent() {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setActiveSection('settings');
+                  setActiveSection('support');
                   setShowOnboarding(false);
                 }}
               >
-                {language === 'ar' ? 'الاشتراك والفوترة' : 'Billing & Support'}
+                {language === 'ar' ? 'تواصل مع الدعم' : 'Contact Support'}
               </Button>
             </div>
           )}
@@ -1853,11 +1894,42 @@ export function AppContent() {
                 size="sm"
                 variant="primary"
                 onClick={() => {
-                  setActiveSection('settings');
+                  setActiveSection('subscriptions');
                   setShowOnboarding(false);
                 }}
               >
                 {language === 'ar' ? 'تجديد الاشتراك الآن' : 'Renew Subscription'}
+              </Button>
+            </div>
+          )}
+
+          {/* Trial Expiring Soon Notice Banner (<=48h) */}
+          {!businessSuspended && !subExpired && trialExpiringSoon && (
+            <div className="bg-[#FFFBEB] dark:bg-[#2A1F0B] text-[#92400E] dark:text-[#FCD34D] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs border border-[#F5A623]">
+              <div className="flex items-center gap-3">
+                <Clock className="w-5 h-5 shrink-0 text-[#D97706]" />
+                <div>
+                  <div className="text-sm font-bold">
+                    {language === 'ar'
+                      ? `تنبيه: الفترة التجريبية تنتهي خلال ${trialHoursRemaining ?? 48} ساعة`
+                      : `Reminder: Your free trial expires in ${trialHoursRemaining ?? 48} hours`}
+                  </div>
+                  <div className="text-xs opacity-90 mt-0.5">
+                    {language === 'ar'
+                      ? 'قم بالترقية وإرسال إثبات الدفع الآن لضمان عدم توقف الرد التلقائي.'
+                      : 'Upgrade and submit payment proof now to keep automated AI replies running.'}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setActiveSection('subscriptions');
+                  setShowOnboarding(false);
+                }}
+              >
+                {language === 'ar' ? 'ترقية الاشتراك' : 'Upgrade Plan'}
               </Button>
             </div>
           )}
@@ -1958,6 +2030,7 @@ export function AppContent() {
                 <OrdersPage
                   workspace={workspace}
                   language={language}
+                  isCloudAuth={mode === 'cloud'}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -2047,6 +2120,24 @@ export function AppContent() {
                   onToast={showToast}
                 />
               )}
+              {activeSection === 'subscriptions' && (
+                <SubscriptionsPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  onNavigate={setActiveSection}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'support' && (
+                <SupportPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  onToast={showToast}
+                />
+              )}
               {activeSection === 'notifications' && (
                 <NotificationsPage
                   workspace={workspace}
@@ -2068,7 +2159,6 @@ export function AppContent() {
                   onUpdateWorkspace={updateWorkspace}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
-                  onResetDemo={handleResetDemo}
                   onToast={showToast}
                 />
               )}
@@ -2121,7 +2211,7 @@ export function AppContent() {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111C2E]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#263247] px-1 flex items-center justify-around"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 min-h-16 bg-white/95 dark:bg-[#111C2E]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#263247] px-1.5 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] flex items-center justify-around gap-1"
       >
         {(
           ['overview', 'inbox', 'orders', 'products'] as NavSectionId[]
@@ -2146,10 +2236,10 @@ export function AppContent() {
                 setMobileSearchOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
+              className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
-                  ? 'text-[#FF7A36]'
-                  : 'text-[#667085] dark:text-[#A8B3C7]'
+                  ? 'text-[#FF7A36] bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/15'
+                  : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]/60'
               }`}
             >
               <span className="relative">
@@ -2160,14 +2250,14 @@ export function AppContent() {
                   </span>
                 )}
               </span>
-              <span className="truncate max-w-[72px]">{mobileLabel}</span>
+              <span className="truncate max-w-[68px]">{mobileLabel}</span>
             </button>
           );
         })}
         <button
           type="button"
           onClick={() => setMobileDrawerOpen(true)}
-          className="relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold text-[#667085] dark:text-[#A8B3C7] cursor-pointer"
+          className="relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl text-[10px] font-semibold text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]/60 cursor-pointer"
         >
           <span className="relative">
             <Menu className="w-[18px] h-[18px]" />

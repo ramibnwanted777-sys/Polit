@@ -176,6 +176,40 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         await onSyncStoreContext();
       }
       const headers = await authHeaders();
+      const messengerAlreadyConnected =
+        workspace.integrations.find((i) => i.channel === 'messenger')?.status === 'connected';
+      if (!messengerAlreadyConnected) {
+        const connectedCount = workspace.integrations.filter((i) => i.status === 'connected').length;
+        const quotaRes = await fetch(
+          `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              feature: 'channel_connect',
+              currentChannelCount: connectedCount,
+            }),
+          }
+        );
+        const quotaData = (await quotaRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          allowed?: boolean;
+          errorMessage?: string;
+          error?: string;
+        };
+        if (!quotaRes.ok || quotaData.ok === false || quotaData.allowed === false) {
+          const errMsg =
+            quotaData.errorMessage ||
+            quotaData.error ||
+            (language === 'ar'
+              ? 'وصلت إلى الحد الأقصى للقنوات في باقتك الحالية.'
+              : 'Channel limit reached for your current subscription plan.');
+          setOauthConnecting(false);
+          setOauthError(errMsg);
+          onToast(errMsg, 'error');
+          return;
+        }
+      }
       const res = await fetch(
         `/api/integrations/messenger/oauth/url?businessId=${encodeURIComponent(
           workspace.business.id
@@ -358,6 +392,39 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         await onSyncStoreContext();
       }
       const headers = await authHeaders();
+      const channelAlreadyConnected =
+        workspace.integrations.find((i) => i.channel === connectChannel)?.status === 'connected';
+      if (!channelAlreadyConnected) {
+        const connectedCount = workspace.integrations.filter((i) => i.status === 'connected').length;
+        const quotaRes = await fetch(
+          `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              feature: 'channel_connect',
+              currentChannelCount: connectedCount,
+            }),
+          }
+        );
+        const quotaData = (await quotaRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          allowed?: boolean;
+          errorMessage?: string;
+          error?: string;
+        };
+        if (!quotaRes.ok || quotaData.ok === false || quotaData.allowed === false) {
+          onToast(
+            quotaData.errorMessage ||
+              quotaData.error ||
+              (language === 'ar'
+                ? 'وصلت إلى الحد الأقصى للقنوات في باقتك الحالية.'
+                : 'Channel limit reached for your current subscription plan.'),
+            'error'
+          );
+          return;
+        }
+      }
       const res = await fetch(`/api/integrations/${connectChannel}/connect`, {
         method: 'POST',
         headers: {

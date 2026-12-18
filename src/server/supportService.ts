@@ -62,7 +62,7 @@ export async function getAdminSupportConversation(id: string): Promise<SupportTi
 }
 
 export async function getSupportConversationForUser(id: string, userEmail: string): Promise<SupportTicket | null> {
-  const t = tickets.find((x) => x.id === id);
+  const t = tickets.find((x) => x.id === id && x.userEmail === userEmail);
   if (!t) return null;
   return t;
 }
@@ -100,6 +100,9 @@ export async function appendUserSupportMessage(params: {
 }): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
   const t = tickets.find((x) => x.id === params.ticketId);
   if (!t) return { ok: false, error: 'Ticket not found' };
+  if (t.userEmail !== params.userEmail) {
+    return { ok: false, error: 'Unauthorized ticket access' };
+  }
   if (!t.replies) t.replies = [];
   t.replies.push({
     sender: params.userEmail,

@@ -476,7 +476,15 @@ export async function verifyFirebaseIdToken(
       return { ok: false, status: 401, error: 'Verified account email missing in Firebase token.' };
     }
 
-    return { ok: true, user: { uid: jwtResult.uid, email: jwtResult.email, idToken } };
+    return {
+      ok: true,
+      user: {
+        uid: jwtResult.uid,
+        email: jwtResult.email,
+        emailVerified: jwtResult.emailVerified,
+        idToken,
+      },
+    };
   }
 
   // Fallback ONLY if public certs endpoint could not be reached AND we have an explicit API key for activeProjectId
@@ -532,7 +540,15 @@ export async function verifyFirebaseIdToken(
       return { ok: false, status: 401, error: 'Verified account identity not found.' };
     }
 
-    return { ok: true, user: { uid, email, idToken } };
+    return {
+      ok: true,
+      user: {
+        uid,
+        email,
+        emailVerified: Boolean(user?.emailVerified),
+        idToken,
+      },
+    };
   } catch {
     return { ok: false, status: 503, error: 'Unable to verify user identity right now.' };
   }
@@ -565,13 +581,19 @@ export async function verifyUniversalToken(
   );
 
   if (!looksLikeFirebaseToken && isSupabaseAdminConfigured()) {
-    const supaResult = await verifySupabaseBearerToken(authHeader);
-    if (supaResult.ok) {
+    const supaResult = (await verifySupabaseBearerToken(authHeader)) as {
+      ok: boolean;
+      status?: number;
+      error: string;
+      user?: { uid: string; email: string; emailVerified?: boolean; role?: string; status?: string };
+    };
+    if (supaResult.ok && supaResult.user) {
       return {
         ok: true,
         user: {
           uid: supaResult.user.uid,
           email: supaResult.user.email,
+          emailVerified: supaResult.user.emailVerified,
           idToken: token,
           role: supaResult.user.role,
           status: supaResult.user.status,
@@ -580,7 +602,7 @@ export async function verifyUniversalToken(
     }
     return {
       ok: false,
-      status: supaResult.status,
+      status: supaResult.status || 401,
       error: supaResult.error,
     };
   }
@@ -609,7 +631,14 @@ export async function verifyAdminBearerToken(
     };
   }
 
-  const { uid, email, role: tokenRole } = userCheck.user;
+  const { uid, email, emailVerified, role: tokenRole } = userCheck.user;
+  if (emailVerified !== true) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Forbidden: A verified administrator email address is required.',
+    };
+  }
   const admins = await getAuthorizedAdminEmails();
   const isSuperAdminEnv =
     email === (getEnvVar('SUPER_ADMIN_EMAIL') || '').trim().toLowerCase() ||

@@ -8,20 +8,6 @@ export default {
     ctx: WorkerExecutionContext
   ): Promise<Response> {
     setWorkerEnv(env);
-    const url = new URL(request.url);
-
-    if (
-      url.pathname.startsWith('/api/') ||
-      url.pathname === '/auth/callback' ||
-      url.pathname === '/auth/callback/'
-    ) {
-      return workerApp.fetch(request, env, ctx);
-    }
-
-    if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
-    }
-
-    return new Response('Static assets binding (ASSETS) not configured.', { status: 404 });
+    return workerApp.fetch(request, env, ctx);
   },
 };

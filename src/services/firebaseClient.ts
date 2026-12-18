@@ -48,8 +48,11 @@ import type {
   GeminiChatSession,
   Language,
   Message,
+  Order,
   PaymentRequest,
   PaymentRequestStatus,
+  PlatformSubscriptionSettings,
+  SubscriptionHistoryEntry,
   SubscriptionPlan,
   SubscriptionStatus,
   UserAccountSummary,
@@ -543,6 +546,50 @@ export async function deleteProductFromFirestore(businessId: string, productId: 
   }
 }
 
+export async function saveOrderToFirestore(businessId: string, order: Order): Promise<void> {
+  if (!auth.currentUser) return;
+  const orderId = sanitizeId(order.id, 'ord');
+  const path = `businesses/${businessId}/orders/${orderId}`;
+  const ref = doc(db, 'businesses', businessId, 'orders', orderId);
+  const rawPhone = clampString(order.phone || '', 40).trim();
+  const safePhone = rawPhone.length >= 4 ? rawPhone : '0000';
+  const allowedChannels = new Set(['instagram', 'whatsapp', 'messenger', 'manual']);
+  const safeChannel = allowedChannels.has(order.channel) ? order.channel : 'manual';
+  try {
+    const snap = await getDoc(ref);
+    const common = {
+      id: orderId,
+      businessId,
+      orderCode: clampString(order.orderCode || orderId, 40) || 'OP-0000',
+      customerName: clampString(order.customerName || 'Customer', 140) || 'Customer',
+      phone: safePhone,
+      address: clampString(order.address || '', 300),
+      wilaya: clampString(order.wilaya || '', 80),
+      channel: safeChannel,
+      items: (order.items || []).slice(0, 50),
+      subtotal: Math.max(0, Number(order.subtotal) || 0),
+      deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
+      total: Math.max(0, Number(order.total) || 0),
+      status: order.status,
+      ...(order.conversationId
+        ? { conversationId: clampString(order.conversationId, 128) }
+        : {}),
+      aiExtracted: Boolean(order.aiExtracted),
+      ...(order.deliveryTrackingRef
+        ? { deliveryTrackingRef: clampString(order.deliveryTrackingRef, 120) }
+        : {}),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, { ...common, createdAt: serverTimestamp() });
+    } else {
+      await updateDoc(ref, common);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 // ── Default Subscription Plans & Mapper ─────────────────────────────────────
 export function getDefaultSubscriptionPlans(): SubscriptionPlan[] {
   const now = new Date().toISOString();
@@ -822,12 +869,50 @@ function docToBusinessSubscription(id: string, d: Record<string, unknown>): Busi
   };
 }
 
+async function sha256HexBrowser(value: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback below if WebCrypto unavailable
+  }
+  return encodeURIComponent(value).replace(/%/g, '_');
+}
+
+export async function loadPlatformSubscriptionSettingsFromFirestore(): Promise<PlatformSubscriptionSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'platformConfig', 'subscriptionSettings'));
+    if (snap.exists()) {
+      const data = snap.data() as Record<string, unknown>;
+      return {
+        trialDurationDays: Math.min(60, Math.max(1, Number(data.trialDurationDays) || 7)),
+        allowFreeTrial: data.allowFreeTrial !== false,
+        updatedAt: toIsoString(data.updatedAt),
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    }
+  } catch {
+    // Fall back to default 7-day trial settings
+  }
+  return {
+    trialDurationDays: 7,
+    allowFreeTrial: true,
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
 export async function loadBusinessSubscriptionFromFirestore(
   businessId: string,
   opts?: { ownerId?: string; businessName?: string; ownerEmail?: string }
 ): Promise<{
   subscription: BusinessSubscriptionRecord | null;
   daysRemaining: number;
+  hoursRemaining: number;
+  trialExpiringSoon: boolean;
   isExpired: boolean;
   isSuspended: boolean;
 }> {
@@ -835,38 +920,82 @@ export async function loadBusinessSubscriptionFromFirestore(
   try {
     const bizRef = doc(db, 'businesses', businessId);
     const subRef = doc(db, 'businessSubscriptions', businessId);
-    const [bizSnap, subSnap] = await Promise.all([getDoc(bizRef), getDoc(subRef)]);
+    const [bizSnap, subSnap, trialSettings] = await Promise.all([
+      getDoc(bizRef),
+      getDoc(subRef),
+      loadPlatformSubscriptionSettingsFromFirestore(),
+    ]);
 
     const bizSuspended = bizSnap.exists() ? Boolean(bizSnap.data()?.isSuspended) : false;
 
     if (!subSnap.exists()) {
       const currentUid = auth.currentUser?.uid;
-      if (
-        bizSnap.exists() &&
-        currentUid &&
-        bizSnap.data()?.ownerId === currentUid
-      ) {
+      if (bizSnap.exists() && currentUid && bizSnap.data()?.ownerId === currentUid) {
+        const cleanEmail = (opts?.ownerEmail || auth.currentUser?.email || '').trim().toLowerCase();
+        const uidKey = `uid_${sanitizeId(currentUid, 'user')}`;
+        let trialEligible = trialSettings.allowFreeTrial;
+
+        try {
+          const uidClaimSnap = await getDoc(doc(db, 'trialClaims', uidKey));
+          if (uidClaimSnap.exists() && uidClaimSnap.data()?.businessId !== businessId) {
+            trialEligible = false;
+          }
+          if (trialEligible && cleanEmail.includes('@')) {
+            const emailHash = await sha256HexBrowser(cleanEmail);
+            const emailClaimSnap = await getDoc(doc(db, 'trialClaims', `email_${emailHash}`));
+            if (emailClaimSnap.exists() && emailClaimSnap.data()?.businessId !== businessId) {
+              trialEligible = false;
+            }
+          }
+        } catch {
+          // Proceed carefully if rules restrict reading trialClaims
+        }
+
         const start = new Date();
-        const expires = new Date(start.getTime() + 14 * 24 * 60 * 60 * 1000);
+        const trialDays = trialEligible ? trialSettings.trialDurationDays : 0;
+        const expires = new Date(start.getTime() + trialDays * 24 * 60 * 60 * 1000);
         const createdPayload = {
           id: businessId,
           businessId,
           businessName: clampString(opts?.businessName || bizSnap.data()?.name || 'My Store', 140),
           ownerId: currentUid,
-          ownerEmail: clampString(opts?.ownerEmail || auth.currentUser?.email || '', 254),
+          ownerEmail: clampString(cleanEmail, 254),
           planId: 'free',
           planName: 'Free Starter',
-          status: 'trialing' as const,
+          status: trialEligible ? ('trialing' as const) : ('pending_payment' as const),
           billingCycle: 'monthly' as const,
           startDate: Timestamp.fromDate(start),
           expiresAt: Timestamp.fromDate(expires),
           pricePaid: 0,
           currency: normalizeCurrency(bizSnap.data()?.currency || 'DZD'),
           autoRenew: false,
+          trialUsed: true,
+          trialDurationDays: trialDays,
+          notes: trialEligible
+            ? `Free trial active for ${trialDays} days.`
+            : 'Free trial already claimed on another store. Please select a paid plan.',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
         await setDoc(subRef, createdPayload);
+        if (trialEligible) {
+          void setDoc(doc(db, 'trialClaims', uidKey), {
+            claimKey: uidKey,
+            businessId,
+            uid: currentUid,
+            claimedAt: serverTimestamp(),
+          }).catch(() => {});
+          if (cleanEmail.includes('@')) {
+            void sha256HexBrowser(cleanEmail).then((emailHash) =>
+              setDoc(doc(db, 'trialClaims', `email_${emailHash}`), {
+                claimKey: `email_${emailHash}`,
+                businessId,
+                uid: currentUid,
+                claimedAt: serverTimestamp(),
+              }).catch(() => {})
+            );
+          }
+        }
         const record: BusinessSubscriptionRecord = {
           ...createdPayload,
           startDate: start.toISOString(),
@@ -874,16 +1003,21 @@ export async function loadBusinessSubscriptionFromFirestore(
           createdAt: start.toISOString(),
           updatedAt: start.toISOString(),
         };
+        const hoursRemaining = trialDays * 24;
         return {
           subscription: record,
-          daysRemaining: 14,
-          isExpired: false,
+          daysRemaining: trialDays,
+          hoursRemaining,
+          trialExpiringSoon: trialEligible && hoursRemaining <= 48 && hoursRemaining > 0,
+          isExpired: !trialEligible,
           isSuspended: bizSuspended,
         };
       }
       return {
         subscription: null,
-        daysRemaining: 14,
+        daysRemaining: trialSettings.trialDurationDays,
+        hoursRemaining: trialSettings.trialDurationDays * 24,
+        trialExpiringSoon: false,
         isExpired: false,
         isSuspended: bizSuspended,
       };
@@ -892,13 +1026,79 @@ export async function loadBusinessSubscriptionFromFirestore(
     const sub = docToBusinessSubscription(subSnap.id, subSnap.data() as Record<string, unknown>);
     const nowMs = Date.now();
     const expiryMs = new Date(sub.expiresAt).getTime();
-    const daysRemaining = Math.max(0, Math.ceil((expiryMs - nowMs) / (1000 * 60 * 60 * 24)));
-    const isExpired = sub.status === 'expired' || nowMs > expiryMs;
+    const diffMs = expiryMs - nowMs;
+    const hoursRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60)));
+    const daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+    const isExpired =
+      sub.status === 'expired' ||
+      sub.status === 'cancelled' ||
+      sub.status === 'pending_payment' ||
+      (diffMs <= 0 && sub.status !== 'active') ||
+      (sub.status === 'active' && diffMs <= 0);
+    const trialExpiringSoon = sub.status === 'trialing' && diffMs > 0 && hoursRemaining <= 48;
     const isSuspended = bizSuspended || sub.status === 'suspended';
 
-    return { subscription: sub, daysRemaining, isExpired, isSuspended };
+    return {
+      subscription: sub,
+      daysRemaining,
+      hoursRemaining,
+      trialExpiringSoon,
+      isExpired,
+      isSuspended,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function cancelBusinessSubscriptionInFirestore(
+  businessId: string,
+  reason?: string
+): Promise<void> {
+  const path = `businessSubscriptions/${businessId}`;
+  try {
+    await updateDoc(doc(db, 'businessSubscriptions', businessId), {
+      status: 'cancelled',
+      autoRenew: false,
+      cancelledAt: new Date().toISOString(),
+      cancelReason: clampString(reason || 'Cancelled by store owner.', 400),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function loadSubscriptionHistoryFromFirestore(
+  businessId: string
+): Promise<SubscriptionHistoryEntry[]> {
+  try {
+    const q = query(
+      collection(db, 'subscriptionHistory'),
+      where('businessId', '==', businessId),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: String(data.id || d.id),
+          businessId: String(data.businessId || businessId),
+          eventType: (data.eventType as SubscriptionHistoryEntry['eventType']) || 'activated',
+          planId: String(data.planId || 'free'),
+          planName: String(data.planName || 'Free Starter'),
+          status: (data.status as SubscriptionStatus) || 'active',
+          amount: typeof data.amount === 'number' ? data.amount : undefined,
+          currency: data.currency ? normalizeCurrency(data.currency) : undefined,
+          actorEmail: data.actorEmail ? String(data.actorEmail) : undefined,
+          notes: data.notes ? String(data.notes) : undefined,
+          createdAt: toIsoString(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch {
+    return [];
   }
 }
 
@@ -1363,7 +1563,7 @@ export async function loadSuperAdminDashboardFromFirestore(
     for (const b of businesses) {
       if (!subByBizId.has(b.id)) {
         const nowIso = new Date().toISOString();
-        const trialEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+        const trialEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
         const synthetic: BusinessSubscriptionRecord = {
           id: b.id,
           businessId: b.id,
@@ -1459,7 +1659,13 @@ export async function loadSuperAdminDashboardFromFirestore(
     let pendingPaymentRequests = 0;
     for (const r of paymentRequests) {
       if (r.status === 'APPROVED') totalRevenue += r.amount;
-      else if (r.status === 'PENDING') pendingPaymentRequests += 1;
+      else if (
+        r.status === 'PENDING' ||
+        r.status === 'PAYMENT_SUBMITTED' ||
+        r.status === 'UNDER_REVIEW'
+      ) {
+        pendingPaymentRequests += 1;
+      }
     }
 
     const activeBusinesses = businesses.filter((b) => !b.isSuspended).length;

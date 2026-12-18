@@ -1,20 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Bell,
   CheckCheck,
-  CreditCard,
   Download,
   HelpCircle,
+  Lock,
   Plus,
   Shield,
   Trash2,
   Users,
-  Upload,
-  CheckCircle2,
-  Clock,
-  AlertTriangle,
-  FileText,
-  Lock,
 } from 'lucide-react';
 import type {
   Currency,
@@ -23,27 +17,18 @@ import type {
   TeamRole,
   ThemeMode,
   UiMode,
-  SubscriptionPlan,
-  BusinessSubscriptionRecord,
-  PaymentRequest,
-  PaymentInstructions,
 } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
-import { evaluateResourceUsageThreshold } from '../shared/aiRouter';
 import { AiProvidersPage } from './AiProvidersPage';
+import { SubscriptionsPage } from './SubscriptionsPage';
 import {
   auth,
-  createPaymentRequestInFirestore,
-  getDefaultSubscriptionPlans,
   getFirebaseAuthHeaders,
-  loadBusinessPaymentRequestsFromFirestore,
-  loadBusinessSubscriptionFromFirestore,
-  loadSubscriptionPlansFromFirestore,
   updateFirebaseAccountPassword,
 } from '../services/firebaseClient';
 import { isSupabaseConfigured, updateAccountPassword } from '../services/supabaseClient';
-import { Button, Card, InputField, Modal, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
+import { Button, Card, InputField, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 import { FirebaseDiagnosticsCard } from './FirebaseDiagnosticsCard';
 
 interface NotificationsPageProps {
@@ -234,108 +219,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  // Live Subscription & Payment Request States
-  const [livePlans, setLivePlans] = useState<SubscriptionPlan[]>(() => getDefaultSubscriptionPlans());
-  const [liveSub, setLiveSub] = useState<BusinessSubscriptionRecord | null>(null);
-  const [daysRemaining, setDaysRemaining] = useState<number | null>(null);
-  const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
-  const [selectedPlanForPayment, setSelectedPlanForPayment] = useState<SubscriptionPlan | null>(null);
-  const [paymentCycle, setPaymentCycle] = useState<'monthly' | 'yearly'>('monthly');
-  const [paymentRefNumber, setPaymentRefNumber] = useState('');
-  const [paymentNotes, setPaymentNotes] = useState('');
-  const [paymentProofData, setPaymentProofData] = useState<string | undefined>();
-  const [paymentProofFileName, setPaymentProofFileName] = useState<string | undefined>();
-  const [submittingPayment, setSubmittingPayment] = useState(false);
-  const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructions | null>(null);
-
-  // Resource Usage Metrics (70% / 85% / 95% Threshold Alerts)
-  const [aiUsageCounts, setAiUsageCounts] = useState<{ dailyUsed: number; dailyLimit: number }>({
-    dailyUsed: workspace.aiUsageRecords.length,
-    dailyLimit: workspace.aiSettings.dailyMessageLimit || 100,
-  });
+  const [invitingMember, setInvitingMember] = useState(false);
 
   // Password Change State
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordFeedback, setPasswordFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
-
-  useEffect(() => {
-    if (sectionTab !== 'billing') return;
-    void (async () => {
-      const authHeaders = await getFirebaseAuthHeaders();
-      // Fetch live AI service usage status alongside billing
-      void fetch(`/api/ai/service-status/${encodeURIComponent(workspace.business.id)}`, {
-        headers: authHeaders,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d && typeof d.businessDailyUsed === 'number' && typeof d.businessDailyLimit === 'number') {
-            setAiUsageCounts({ dailyUsed: d.businessDailyUsed, dailyLimit: d.businessDailyLimit });
-          }
-        })
-        .catch(() => {});
-
-      void fetch('/api/payment-instructions')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d?.ok && d.instructions) {
-            setPaymentInstructions(d.instructions as PaymentInstructions);
-          }
-        })
-        .catch(() => {});
-
-      const currentUser = auth.currentUser;
-      if (currentUser && !isSupabaseConfigured()) {
-        try {
-          const [plansList, subState, reqsList] = await Promise.all([
-            loadSubscriptionPlansFromFirestore(true),
-            loadBusinessSubscriptionFromFirestore(workspace.business.id, {
-              ownerId: workspace.business.ownerId,
-              businessName: workspace.business.name,
-              ownerEmail: currentUser.email || workspace.subscription.billingEmail,
-            }),
-            loadBusinessPaymentRequestsFromFirestore(currentUser.uid, workspace.business.id),
-          ]);
-          setLivePlans(plansList.length > 0 ? plansList : getDefaultSubscriptionPlans());
-          if (subState.subscription) {
-            setLiveSub(subState.subscription);
-            setDaysRemaining(subState.daysRemaining);
-          }
-          setPaymentRequests(reqsList);
-          return;
-        } catch {
-          // Fall back gracefully to server/defaults below
-        }
-      }
-
-      try {
-        const [plansRes, subRes, reqsRes] = await Promise.all([
-          fetch('/api/plans'),
-          fetch(`/api/subscriptions/${workspace.business.id}`, { headers: authHeaders }),
-          fetch(`/api/payment-requests/${workspace.business.id}`, { headers: authHeaders }),
-        ]);
-        if (plansRes.ok) {
-          const data = await plansRes.json();
-          if (data.plans) setLivePlans(data.plans);
-        }
-        if (subRes.ok) {
-          const data = await subRes.json();
-          if (data.subscription) {
-            setLiveSub(data.subscription);
-            setDaysRemaining(data.daysRemaining);
-          }
-        }
-        if (reqsRes.ok) {
-          const data = await reqsRes.json();
-          if (data.requests) setPaymentRequests(data.requests);
-        }
-      } catch {
-        setLivePlans(getDefaultSubscriptionPlans());
-      }
-    })();
-  }, [sectionTab, workspace.business.id, workspace.business.name, workspace.business.ownerId, workspace.subscription.billingEmail]);
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -408,160 +298,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const compressImageDataUrl = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        if (!file.type.startsWith('image/')) {
-          resolve(dataUrl);
-          return;
-        }
-        const img = new Image();
-        img.onerror = () => resolve(dataUrl);
-        img.onload = () => {
-          const maxDim = 960;
-          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(dataUrl);
-            return;
-          }
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          let out = canvas.toDataURL('image/jpeg', 0.72);
-          if (out.length > 140000) {
-            out = canvas.toDataURL('image/jpeg', 0.45);
-          }
-          resolve(out);
-        };
-        img.src = dataUrl;
-      };
-      reader.readAsDataURL(file);
-    });
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      onToast(language === 'ar' ? 'حجم الملف يجب ألا يتجاوز 5 ميغابايت.' : 'File size must be under 5MB.', 'error');
-      return;
-    }
-    try {
-      const processed = await compressImageDataUrl(file);
-      if (processed.length > 148000) {
-        onToast(
-          language === 'ar'
-            ? 'حجم الملف بعد الضغط ما زال كبيراً. يرجى اختيار صورة أصغر للإيصال.'
-            : 'Receipt file is too large for cloud storage. Please upload a smaller image.',
-          'error'
-        );
-        return;
-      }
-      setPaymentProofData(processed);
-      setPaymentProofFileName(file.name);
-    } catch {
-      onToast(language === 'ar' ? 'تعذر قراءة ملف الإيصال.' : 'Unable to read receipt file.', 'error');
-    }
-  };
-
-  const handleSubmitPaymentRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPlanForPayment) return;
-    setSubmittingPayment(true);
-    try {
-      const authHeaders = await getFirebaseAuthHeaders();
-      const currentUser = auth.currentUser;
-      if (currentUser) {
-        const created = await createPaymentRequestInFirestore({
-          businessId: workspace.business.id,
-          businessName: workspace.business.name,
-          ownerId: currentUser.uid,
-          ownerEmail: currentUser.email || workspace.subscription.billingEmail || '',
-          plan: selectedPlanForPayment,
-          billingCycle: paymentCycle,
-          proofData: paymentProofData,
-          proofFileName: paymentProofFileName,
-          referenceNumber: paymentRefNumber.trim(),
-          customerNotes: paymentNotes.trim(),
-        });
-
-        // Fire-and-forget sync to server vault
-        void fetch('/api/payment-requests', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({
-            businessId: workspace.business.id,
-            businessName: workspace.business.name,
-            ownerId: currentUser.uid,
-            ownerEmail: currentUser.email || workspace.subscription.billingEmail || '',
-            planId: selectedPlanForPayment.id,
-            billingCycle: paymentCycle,
-            proofData: paymentProofData,
-            proofFileName: paymentProofFileName,
-            referenceNumber: paymentRefNumber.trim(),
-            customerNotes: paymentNotes.trim(),
-          }),
-        }).catch(() => {});
-
-        setPaymentRequests((prev) => [created, ...prev]);
-      } else {
-        const res = await fetch('/api/payment-requests', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({
-            businessId: workspace.business.id,
-            businessName: workspace.business.name,
-            ownerId: workspace.business.ownerId,
-            ownerEmail: workspace.subscription.billingEmail || '',
-            planId: selectedPlanForPayment.id,
-            billingCycle: paymentCycle,
-            proofData: paymentProofData,
-            proofFileName: paymentProofFileName,
-            referenceNumber: paymentRefNumber.trim(),
-            customerNotes: paymentNotes.trim(),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          onToast(data.error || 'Failed to submit payment request.', 'error');
-          return;
-        }
-        const reqsRes = await fetch(`/api/payment-requests/${workspace.business.id}`, {
-          headers: authHeaders,
-        });
-        if (reqsRes.ok) {
-          const d = await reqsRes.json();
-          setPaymentRequests(d.requests || []);
-        }
-      }
-
-      onToast(
-        language === 'ar'
-          ? 'تم إرسال طلب الدفع بنجاح! سيقوم المشرف بمراجعته وتفعيل اشتراكك قريباً.'
-          : 'Payment request submitted! The administrator will review and activate your plan.',
-        'success'
-      );
-      setPaymentModalOpen(false);
-      setPaymentRefNumber('');
-      setPaymentNotes('');
-      setPaymentProofData(undefined);
-      setPaymentProofFileName(undefined);
-    } catch {
-      onToast(
-        language === 'ar'
-          ? 'تعذر إرسال طلب الدفع. تأكد من اتصالك بالإنترنت.'
-          : 'Connection error submitting payment request.',
-        'error'
-      );
-    } finally {
-      setSubmittingPayment(false);
-    }
-  };
-
   const uiMode: UiMode = workspace.business.uiMode || 'simple';
 
   const handleExportAllJson = () => {
@@ -577,67 +313,67 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     onToast(language === 'ar' ? 'تم تصدير جميع بيانات المتجر.' : 'Workspace exported.', 'success');
   };
 
-  const handleInviteMember = (e: React.FormEvent) => {
+  const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteName.trim() || !inviteEmail.trim()) return;
-    onUpdateWorkspace((prev) => ({
-      ...prev,
-      teamMembers: [
-        ...prev.teamMembers,
-        {
-          id: `mem_${Date.now()}`,
-          businessId: prev.business.id,
-          userId: `invited_${Date.now()}`,
-          displayName: inviteName.trim(),
-          email: inviteEmail.trim(),
-          role: inviteRole,
-          status: 'invited',
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      auditLogs: [
-        {
-          id: `log_${Date.now()}`,
-          businessId: prev.business.id,
-          actorName: 'Owner',
-          action: `Invited ${inviteEmail.trim()} as ${inviteRole}`,
-          target: 'Team RBAC',
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.auditLogs,
-      ],
-    }));
-    setInviteName('');
-    setInviteEmail('');
-    onToast(language === 'ar' ? 'تمت إضافة العضو للفريق.' : 'Team member invited.', 'success');
-  };
+    setInvitingMember(true);
+    try {
+      const authHeaders = await getFirebaseAuthHeaders();
+      if (authHeaders.Authorization) {
+        const quotaRes = await fetch(
+          `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              feature: 'add_team_member',
+              currentTeamCount: workspace.teamMembers.length,
+            }),
+          }
+        ).catch(() => null);
+        if (quotaRes && !quotaRes.ok) {
+          const data = await quotaRes.json().catch(() => ({}));
+          if (quotaRes.status >= 400 && quotaRes.status < 500 && data?.reason) {
+            onToast(data.reason, 'error');
+            return;
+          }
+        }
+      }
 
-  const plans = [
-    {
-      id: 'free_trial',
-      name: 'Free Trial',
-      price: '0 DZD',
-      limits: '100 conversations · 1 channel · 20 products · 2 team members',
-    },
-    {
-      id: 'starter',
-      name: 'Starter',
-      price: '3,900 DZD / mo',
-      limits: '1,000 conversations · 2 channels · 100 products · 3 team members',
-    },
-    {
-      id: 'pro',
-      name: 'Pro',
-      price: '7,900 DZD / mo',
-      limits: '5,000 conversations · 3 channels · Unlimited products · 10 team members',
-    },
-    {
-      id: 'business',
-      name: 'Business',
-      price: '14,900 DZD / mo',
-      limits: 'Unlimited conversations · 3 channels · Priority RBAC & Audit Logs',
-    },
-  ] as const;
+      onUpdateWorkspace((prev) => ({
+        ...prev,
+        teamMembers: [
+          ...prev.teamMembers,
+          {
+            id: `mem_${Date.now()}`,
+            businessId: prev.business.id,
+            userId: `invited_${Date.now()}`,
+            displayName: inviteName.trim(),
+            email: inviteEmail.trim(),
+            role: inviteRole,
+            status: 'invited',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        auditLogs: [
+          {
+            id: `log_${Date.now()}`,
+            businessId: prev.business.id,
+            actorName: 'Owner',
+            action: `Invited ${inviteEmail.trim()} as ${inviteRole}`,
+            target: 'Team RBAC',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.auditLogs,
+        ],
+      }));
+      setInviteName('');
+      setInviteEmail('');
+      onToast(language === 'ar' ? 'تمت إضافة العضو للفريق.' : 'Team member invited.', 'success');
+    } finally {
+      setInvitingMember(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -880,7 +616,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <option value="support_agent">Support Agent</option>
                 <option value="viewer">Viewer</option>
               </SelectField>
-              <Button type="submit" variant="primary">{language === 'ar' ? 'دعوة عضو' : 'Invite'}</Button>
+              <Button type="submit" variant="primary" loading={invitingMember}>
+                {language === 'ar' ? 'دعوة عضو' : 'Invite'}
+              </Button>
             </form>
 
             <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-sm">
@@ -949,445 +687,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       )}
 
       {sectionTab === 'billing' && (
-        <div className="space-y-6">
-          {/* Active Subscription Status Banner */}
-          <Card padding="md">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#FF7A36]/10 text-[#FF7A36] flex items-center justify-center shrink-0">
-                  <CreditCard className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-                    {language === 'ar' ? 'الخطة الحالية:' : 'Current Plan:'}{' '}
-                    <span className="text-[#FF7A36] font-bold">
-                      {liveSub?.planName || workspace.subscription.plan.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
-                    {liveSub ? (
-                      <span>
-                        {language === 'ar' ? 'الصلاحية حتى:' : 'Valid until:'}{' '}
-                        <strong className="font-mono-num">{new Date(liveSub.expiresAt).toLocaleDateString()}</strong>
-                        {typeof daysRemaining === 'number' && (
-                          <span className="ms-2">({daysRemaining} {language === 'ar' ? 'يوم متبقي' : 'days left'})</span>
-                        )}
-                      </span>
-                    ) : (
-                      <span>{language === 'ar' ? 'فوترة المنصة منفصلة تماماً عن مزودي الذكاء (BYOK).' : 'SaaS billing is independent of AI providers.'}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-bold ${
-                    liveSub?.status === 'active'
-                      ? 'bg-[#16A36A]/10 text-[#16A36A]'
-                      : liveSub?.status === 'suspended'
-                      ? 'bg-[#E5484D]/10 text-[#E5484D]'
-                      : 'bg-[#F5A623]/10 text-[#F5A623]'
-                  }`}
-                >
-                  {(liveSub?.status || workspace.subscription.status).toUpperCase()}
-                </span>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => {
-                    setSelectedPlanForPayment(livePlans[1] || livePlans[0] || null);
-                    setPaymentModalOpen(true);
-                  }}
-                >
-                  {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
-                </Button>
-              </div>
-            </div>
-          </Card>
-
-          {/* Resource Usage & Plan Limits (70% / 85% / 95% Threshold Alerts) */}
-          {(() => {
-            const activePlan =
-              livePlans.find((p) => p.id === (liveSub?.planId || workspace.subscription.plan)) ||
-              livePlans[0];
-            const aiLimit = activePlan?.aiLimits?.dailyUsageLimit ?? aiUsageCounts.dailyLimit;
-            const productLimit = activePlan?.productLimit ?? 20;
-            const teamLimit = activePlan?.teamMemberLimit ?? 1;
-            const channelLimit = activePlan?.channelLimit ?? 1;
-            const connectedChannelsCount = workspace.integrations.filter(
-              (i) => i.status === 'connected'
-            ).length;
-
-            const meters = [
-              {
-                key: 'ai',
-                label: language === 'ar' ? 'ردود الذكاء الاصطناعي اليومية' : 'Daily AI Replies',
-                eval: evaluateResourceUsageThreshold(aiUsageCounts.dailyUsed, aiLimit),
-              },
-              {
-                key: 'products',
-                label: language === 'ar' ? 'المنتجات في الكتالوج' : 'Catalog Products',
-                eval: evaluateResourceUsageThreshold(workspace.products.length, productLimit),
-              },
-              {
-                key: 'team',
-                label: language === 'ar' ? 'أعضاء الفريق' : 'Team Members',
-                eval: evaluateResourceUsageThreshold(workspace.teamMembers.length, teamLimit),
-              },
-              {
-                key: 'channels',
-                label: language === 'ar' ? 'القنوات المرتبطة' : 'Connected Channels',
-                eval: evaluateResourceUsageThreshold(connectedChannelsCount, channelLimit),
-              },
-            ];
-
-            const highestAlert = meters.some((m) => m.eval.level === 'critical_95')
-              ? 'critical_95'
-              : meters.some((m) => m.eval.level === 'high_85')
-              ? 'high_85'
-              : meters.some((m) => m.eval.level === 'warning_70')
-              ? 'warning_70'
-              : 'ok';
-
-            return (
-              <Card padding="md" className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-                      {language === 'ar' ? 'استهلاك موارد الخطة والتنبيهات' : 'Plan Resource Usage & Quota Alerts'}
-                    </h3>
-                    <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                      {language === 'ar'
-                        ? 'مراقبة ذكية للحدود مع تنبيهات تلقائية عند 70% و 85% و 95%.'
-                        : 'Live monitoring with automatic alerts at 70%, 85%, and 95% capacity.'}
-                    </p>
-                  </div>
-                  {highestAlert !== 'ok' && (
-                    <span
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
-                        highestAlert === 'critical_95'
-                          ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                          : highestAlert === 'high_85'
-                          ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/50 dark:text-orange-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                      }`}
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>
-                        {highestAlert === 'critical_95'
-                          ? language === 'ar' ? 'تنبيه حرج (95%+)' : 'Critical Limit (95%+)'
-                          : highestAlert === 'high_85'
-                          ? language === 'ar' ? 'استهلاك مرتفع (85%+)' : 'High Usage (85%+)'
-                          : language === 'ar' ? 'اقتراب من الحد (70%+)' : 'Approaching Limit (70%+)'}
-                      </span>
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {meters.map((m) => (
-                    <div
-                      key={m.key}
-                      className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">{m.label}</span>
-                        <span className="font-mono-num font-bold text-[#667085] dark:text-[#A8B3C7]">
-                          {m.eval.used} / {m.eval.unlimited ? '∞' : m.eval.limit}
-                        </span>
-                      </div>
-                      <div className="h-2 rounded-full bg-[#E5E7EB] dark:bg-[#1E293B] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all ${
-                            m.eval.level === 'critical_95'
-                              ? 'bg-[#E5484D]'
-                              : m.eval.level === 'high_85'
-                              ? 'bg-[#FF7A36]'
-                              : m.eval.level === 'warning_70'
-                              ? 'bg-[#F5A623]'
-                              : 'bg-[#16A36A]'
-                          }`}
-                          style={{ width: `${m.eval.unlimited ? 15 : m.eval.percent}%` }}
-                        />
-                      </div>
-                      <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] flex justify-between">
-                        <span>{m.eval.unlimited ? (language === 'ar' ? 'غير محدود' : 'Unlimited') : `${m.eval.percent}%`}</span>
-                        {m.eval.level !== 'ok' && (
-                          <span className="font-semibold text-[#FF7A36]">
-                            {m.eval.level === 'critical_95' ? '≥95%' : m.eval.level === 'high_85' ? '≥85%' : '≥70%'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            );
-          })()}
-
-          {/* Available Plans Catalog */}
-          <div>
-            <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] mb-3">
-              {language === 'ar' ? 'باقات الاشتراك المتاحة' : 'Available Subscription Tiers'}
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {(livePlans.length > 0 ? livePlans : plans).map((p: any) => {
-                const planId = p.id;
-                const isCurrent =
-                  (liveSub?.planId || workspace.subscription.plan) === planId;
-                const monthlyPrice = p.priceMonthly !== undefined ? `${p.priceMonthly} ${p.currency || 'DZD'} / mo` : p.price;
-                return (
-                  <Card key={planId} padding="md" className="flex flex-col justify-between space-y-4 border">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</span>
-                        {p.isPopular && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FF7A36] text-white font-bold">
-                            Popular
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-mono-num text-xl font-bold text-[#FF7A36] mt-2">
-                        {monthlyPrice}
-                      </div>
-                      <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-2 leading-relaxed">
-                        {p.description || p.limits}
-                      </p>
-                      {p.aiLimits && (
-                        <div className="pt-2 text-[11px] text-[#667085] space-y-1">
-                          <div>
-                            • AI: {p.aiLimits.messagesPerMonth === -1 ? 'Unlimited msgs' : `${p.aiLimits.messagesPerMonth} msgs/mo`}
-                          </div>
-                          <div>
-                            • Products: {p.productLimit === -1 ? 'Unlimited' : `${p.productLimit} max`}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <Button
-                      size="sm"
-                      variant={isCurrent ? 'secondary' : 'outline'}
-                      disabled={isCurrent}
-                      onClick={() => {
-                        setSelectedPlanForPayment(p);
-                        setPaymentModalOpen(true);
-                      }}
-                    >
-                      {isCurrent
-                        ? language === 'ar'
-                          ? 'خطتك الحالية'
-                          : 'Current Plan'
-                        : language === 'ar'
-                        ? 'طلب ترقية / دفع'
-                        : 'Request Upgrade'}
-                    </Button>
-                  </Card>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Payment Requests & Invoices History */}
-          <div className="space-y-3">
-            <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-              {language === 'ar' ? 'سجل طلبات الدفع والتحويل' : 'Payment Requests & Invoices'}
-            </h3>
-            {paymentRequests.length === 0 ? (
-              <Card padding="md" className="text-center text-xs text-[#667085]">
-                {language === 'ar'
-                  ? 'لم يتم تقديم أي طلبات دفع سابقة بعد.'
-                  : 'No payment requests submitted yet.'}
-              </Card>
-            ) : (
-              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] overflow-hidden text-xs">
-                {paymentRequests.map((req: PaymentRequest) => (
-                  <div key={req.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
-                          {req.planName} ({req.billingCycle})
-                        </span>
-                        <span className="font-mono-num text-[#FF7A36] font-bold">
-                          {req.amount} {req.currency}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#667085]">
-                        Ref: <span className="font-mono-num">{req.referenceNumber || 'N/A'}</span> · Submitted on {new Date(req.createdAt).toLocaleDateString()}
-                      </div>
-                      {req.adminNotes && (
-                        <div className="text-[11px] text-[#3485E4] font-medium">
-                          Admin note: {req.adminNotes}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                          req.status === 'APPROVED'
-                            ? 'bg-[#16A36A]/10 text-[#16A36A]'
-                            : req.status === 'REJECTED'
-                            ? 'bg-[#E5484D]/10 text-[#E5484D]'
-                            : 'bg-[#F5A623]/10 text-[#F5A623]'
-                        }`}
-                      >
-                        {req.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Payment Request Submission Modal */}
-          {paymentModalOpen && (
-            <Modal
-              open={paymentModalOpen}
-              onClose={() => setPaymentModalOpen(false)}
-              title={language === 'ar' ? 'تقديم طلب ترقية واشتراك جديد' : 'Submit Subscription Payment Request'}
-              maxWidthClass="max-w-2xl"
-            >
-              <form onSubmit={handleSubmitPaymentRequest} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <SelectField
-                    label={language === 'ar' ? 'الخطة المختارة' : 'Selected Plan'}
-                    value={selectedPlanForPayment?.id || ''}
-                    onChange={(e) => {
-                      const found = livePlans.find((p) => p.id === e.target.value);
-                      if (found) setSelectedPlanForPayment(found);
-                    }}
-                  >
-                    {(livePlans.length > 0 ? livePlans : plans).map((p: { id: string; name: string }) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </SelectField>
-
-                  <SelectField
-                    label={language === 'ar' ? 'دورة الدفع' : 'Billing Cycle'}
-                    value={paymentCycle}
-                    onChange={(e) => setPaymentCycle(e.target.value as any)}
-                  >
-                    <option value="monthly">Monthly (30 Days)</option>
-                    <option value="yearly">Yearly (365 Days — 2 Months Free)</option>
-                  </SelectField>
-                </div>
-
-                {/* Amount preview */}
-                <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] flex justify-between items-center text-xs">
-                  <div>
-                    <span className="text-[#667085]">{language === 'ar' ? 'المبلغ الإجمالي للدفع:' : 'Total Payable Amount:'}</span>
-                    <div className="text-lg font-bold font-mono-num text-[#FF7A36]">
-                      {paymentCycle === 'yearly'
-                        ? (selectedPlanForPayment?.priceYearly || 39000).toLocaleString()
-                        : (selectedPlanForPayment?.priceMonthly || 3900).toLocaleString()}{' '}
-                      {selectedPlanForPayment?.currency || 'DZD'}
-                    </div>
-                  </div>
-                  <span className="text-xs text-[#667085]">
-                    Duration: {paymentCycle === 'yearly' ? '365 Days' : '30 Days'}
-                  </span>
-                </div>
-
-                {/* Admin-Configured Bank / CCP / BaridiMob Payment Instructions */}
-                <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-1.5 text-[#172033] dark:text-[#F8FAFC]">
-                  <div className="font-bold flex items-center gap-1.5 text-[#3485E4]">
-                    <CreditCard className="w-4 h-4" />
-                    <span>{language === 'ar' ? 'معلومات التحويل البنكي و CCP / بريدي موب' : 'Bank & BaridiMob Transfer Instructions'}</span>
-                  </div>
-                  {paymentInstructions &&
-                  paymentInstructions.enabled &&
-                  (paymentInstructions.rip || paymentInstructions.ccp || paymentInstructions.baridimob) ? (
-                    <div className="text-[#667085] dark:text-[#A8B3C7] space-y-0.5 font-mono-num">
-                      {paymentInstructions.rip && (
-                        <div>RIP: <strong>{paymentInstructions.rip}</strong></div>
-                      )}
-                      {paymentInstructions.baridimob && (
-                        <div>BaridiMob: <strong>{paymentInstructions.baridimob}</strong></div>
-                      )}
-                      {paymentInstructions.ccp && (
-                        <div>CCP: <strong>{paymentInstructions.ccp}</strong></div>
-                      )}
-                      {paymentInstructions.accountHolder && (
-                        <div>{language === 'ar' ? 'المستفيد:' : 'Account Holder:'} <strong>{paymentInstructions.accountHolder}</strong></div>
-                      )}
-                      {paymentInstructions.notes && (
-                        <div className="font-sans text-[11px] pt-1">{paymentInstructions.notes}</div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
-                      {language === 'ar'
-                        ? 'لم يقم مدير المنصة بتحديد إحداثيات الدفع بعد. يمكنك مراسلة فريق الدعم للحصول على تفاصيل التحويل.'
-                        : 'Payment transfer coordinates have not been published by the administrator yet. Please contact Support.'}
-                    </div>
-                  )}
-                  <div className="text-[11px] text-[#667085] pt-1">
-                    {language === 'ar'
-                      ? 'بعد إتمام التحويل، يرجى إدخال رقم المعاملة وإرفاق الوصل للمراجعة وتفعيل الحساب خلال 24–48 ساعة.'
-                      : 'After transfer, enter transaction reference and attach receipt. Activation typically takes 24–48 hours.'}
-                  </div>
-                </div>
-
-                <InputField
-                  label={language === 'ar' ? 'رقم الحوالة أو وصل الإيداع (Transaction Reference)' : 'Transaction Reference #'}
-                  placeholder="e.g. RIP-2026-987654 or Receipt #445"
-                  value={paymentRefNumber}
-                  onChange={(e) => setPaymentRefNumber(e.target.value)}
-                  required
-                />
-
-                {/* File Upload for Payment Receipt */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                    {language === 'ar' ? 'إرفاق إثبات الدفع (صورة الوصل أو PDF)' : 'Payment Receipt Proof (Image or PDF)'}
-                  </label>
-                  <div className="border-2 border-dashed border-[#E5E7EB] dark:border-[#263247] rounded-xl p-4 text-center cursor-pointer hover:bg-black/[0.02]">
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                      id="payment-proof-input"
-                    />
-                    <label htmlFor="payment-proof-input" className="cursor-pointer space-y-1 block">
-                      <Upload className="w-6 h-6 text-[#667085] mx-auto" />
-                      <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                        {paymentProofFileName ? paymentProofFileName : language === 'ar' ? 'اضغط لاختيار صورة الوصل' : 'Click to select receipt file'}
-                      </div>
-                      <div className="text-[11px] text-[#667085]">PNG, JPG, WebP up to 5MB</div>
-                    </label>
-                  </div>
-                  {paymentProofData && paymentProofData.startsWith('data:image') && (
-                    <div className="mt-2 max-h-32 flex items-center justify-center border rounded-lg p-1 bg-black/5">
-                      <img src={paymentProofData} alt="Proof preview" className="max-h-28 object-contain rounded" />
-                    </div>
-                  )}
-                </div>
-
-                <InputField
-                  label={language === 'ar' ? 'ملاحظات إضافية (اختياري)' : 'Customer Notes'}
-                  placeholder="e.g. Paid via BaridiMob app by Ahmed"
-                  value={paymentNotes}
-                  onChange={(e) => setPaymentNotes(e.target.value)}
-                />
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="outline" onClick={() => setPaymentModalOpen(false)}>
-                    {language === 'ar' ? 'إلغاء' : 'Cancel'}
-                  </Button>
-                  <Button variant="primary" type="submit" loading={submittingPayment}>
-                    {language === 'ar' ? 'إرسال طلب الدفع للمراجعة' : 'Submit Payment Request'}
-                  </Button>
-                </div>
-              </form>
-            </Modal>
-          )}
-        </div>
+        <SubscriptionsPage
+          workspace={workspace}
+          language={language}
+          isCloudAuth={Boolean(auth.currentUser || isSupabaseConfigured())}
+          embedded
+          onNavigate={onNavigate}
+          onStartTour={onStartTour}
+          onToast={onToast}
+        />
       )}
 
       {sectionTab === 'security' && (

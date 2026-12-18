@@ -188,6 +188,7 @@
       "description": "Customer order requiring owner review before approval",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "orderCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
@@ -195,6 +196,8 @@
         "address": { "type": "string", "maxLength": 300 },
         "wilaya": { "type": "string", "maxLength": 80 },
         "channel": { "type": "string", "enum": ["instagram", "whatsapp", "messenger", "manual"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
         "deliveryFee": { "type": "number" },
         "total": { "type": "number" },
         "status": {
@@ -203,6 +206,7 @@
         },
         "conversationId": { "type": "string", "maxLength": 128 },
         "aiExtracted": { "type": "boolean" },
+        "deliveryTrackingRef": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -444,6 +448,10 @@
         "pricePaid": { "type": "number" },
         "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
         "autoRenew": { "type": "boolean" },
+        "trialUsed": { "type": "boolean" },
+        "trialDurationDays": { "type": "number" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "cancelReason": { "type": "string", "maxLength": 400 },
         "suspendedReason": { "type": "string", "maxLength": 400 },
         "notes": { "type": "string", "maxLength": 600 },
         "pendingPaymentRequestId": { "type": "string", "maxLength": 128 },
@@ -451,6 +459,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerId", "planId", "planName", "status", "billingCycle", "startDate", "expiresAt", "pricePaid", "currency", "autoRenew", "createdAt", "updatedAt"]
+    },
+    "TrialClaim": {
+      "title": "TrialClaim",
+      "description": "Immutable per-UID and hashed-email record preventing duplicate free trial claims",
+      "type": "object",
+      "properties": {
+        "claimKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimKey", "businessId", "uid", "claimedAt"]
+    },
+    "SubscriptionHistoryEntry": {
+      "title": "SubscriptionHistoryEntry",
+      "description": "Immutable audit log of subscription lifecycle events",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventType": { "type": "string", "enum": ["trial_started", "trial_denied_duplicate", "trial_expiring_notified", "activated", "renewed", "cancelled", "expired", "suspended", "reactivated"] },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["trialing", "pending_payment", "payment_submitted", "under_review", "active", "rejected", "expired", "suspended", "cancelled"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["DZD", "EUR", "USD", "MAD", "TND", "SAR", "AED"] },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "eventType", "planId", "planName", "status", "createdAt"]
     },
     "PaymentRequest": {
       "title": "PaymentRequest",
@@ -678,7 +717,15 @@
     },
     "/platformConfig/{docId}": {
       "schema": { "$ref": "#/entities/PaymentInstructions" },
-      "description": "Platform payment instructions document (bootstrapLock is server-only and denied to client)"
+      "description": "Platform payment instructions and subscriptionSettings (bootstrapLock is server-only and denied to client)"
+    },
+    "/trialClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/TrialClaim" },
+      "description": "Immutable anti-abuse free trial claim records per UID and hashed email"
+    },
+    "/subscriptionHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/SubscriptionHistoryEntry" },
+      "description": "Immutable subscription lifecycle history scoped to business members and platform admins"
     },
     "/supportConversations/{conversationId}": {
       "schema": { "$ref": "#/entities/SupportConversation" },

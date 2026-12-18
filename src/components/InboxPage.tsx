@@ -22,7 +22,7 @@ import {
   UserCircle2,
   Volume2,
 } from 'lucide-react';
-import type { ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
+import type { AiProviderId, ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import {
   extractOrderDraftFromConversation,
@@ -222,7 +222,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     try {
       const headers = await authHeaders();
       let metaExplanation = '';
-      let metaProviderId = 'platform_ai';
+      let metaProviderId: AiProviderId | 'platform_ai' = 'platform_ai';
 
       const result = await streamSseEndpoint<
         { providerId?: string; explanation?: string },
@@ -252,7 +252,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         },
         onMeta: (meta) => {
           if (meta.explanation) metaExplanation = meta.explanation;
-          if (meta.providerId) metaProviderId = meta.providerId;
+          if (meta.providerId) metaProviderId = meta.providerId as AiProviderId | 'platform_ai';
         },
         onToken: (_delta, fullText) => {
           setComposerText(fullText);
@@ -286,7 +286,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           {
             id: `use_${Date.now()}`,
             businessId: prev.business.id,
-            providerId: result.donePayload?.providerId || metaProviderId,
+            providerId: (result.donePayload?.providerId as AiProviderId | 'platform_ai') || metaProviderId,
             model: result.donePayload?.model || 'platform-managed',
             requestType: 'suggested_reply',
             success: true,
