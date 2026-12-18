@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectFreeProviderRoute } from './src/shared/aiRouter';
 import { sanitizeCustomerMessage } from './src/shared/security';
+import { matchCatalogProductsByVisualAttributes } from './src/shared/visualSearch';
 import {
   generateLayeredSvgDraftWithGemini,
   invokeGeminiChatTurn,
@@ -37,6 +38,7 @@ import {
   saveBusinessProviderKey,
 } from './src/server/cryptoVault';
 import {
+  analyzeProductImageWithGemini,
   discoverFreeModels,
   invokeProviderChat,
   isGeminiConfiguredOnServer,
@@ -1098,10 +1100,10 @@ app.post('/api/support/conversations/:id/messages', requireAuthenticatedUser, as
     userEmail: authUser.email,
     text,
   });
-  if (!result) {
-    return res.status(404).json({ ok: false, error: 'Support conversation not found.' });
+  if (!result.ok) {
+    return res.status(result.status).json({ ok: false, error: result.error });
   }
-  return res.json({ ok: true, ...result });
+  return res.json({ ok: true, conversation: result.conversation, message: result.message });
 });
 
 app.post('/api/support/conversations/:id/read', requireAuthenticatedUser, async (req, res) => {
@@ -1170,7 +1172,7 @@ app.post('/api/admin/support/conversations/:id/reply', requirePlatformAdmin, asy
     targetName: result.conversation.userEmail,
     details: `Replied to support ticket ${convId} for ${result.conversation.userEmail}`,
   });
-  return res.json({ ok: true, ...result });
+  return res.json({ ok: true, conversation: result.conversation, message: result.message });
 });
 
 app.post('/api/admin/support/conversations/:id/status', requirePlatformAdmin, async (req, res) => {
@@ -1369,6 +1371,59 @@ app.post('/api/admin/activation-requests/:id/review', requireSuperAdmin, async (
 
 
 // ── Server-Side Free AI Router, Streaming & Voice Endpoints ─────────────────
+app.post('/api/ai/visual-search', requireAuthenticatedUser, requireUserAiRateLimit, async (req, res) => {
+  const { businessId, imageBase64, mimeType, products, aiSettings } = req.body as {
+    businessId?: string;
+    imageBase64?: string;
+    mimeType?: string;
+    products?: Product[];
+    aiSettings?: AiSettings;
+  };
+  if (!businessId || !imageBase64 || !mimeType) {
+    return res.status(400).json({ ok: false, error: 'businessId, imageBase64, and mimeType are required.' });
+  }
+  const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+  if (!verified) return;
+
+  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+  if (!enforcement.allowed) {
+    return res.status(enforcement.httpStatus || 403).json({
+      ok: false,
+      reasonCode: enforcement.reasonCode,
+      error: enforcement.errorMessage,
+    });
+  }
+
+  const catalog = Array.isArray(products) ? products : [];
+  const categories = Array.from(new Set(catalog.map((p) => p.category).filter(Boolean)));
+  const vision = await analyzeProductImageWithGemini({
+    imageBase64,
+    mimeType,
+    catalogCategories: categories,
+  });
+  if (!vision.ok || !vision.attributes) {
+    return res.status(vision.status).json({
+      ok: false,
+      error: vision.error || 'Visual analysis failed.',
+    });
+  }
+
+  const matchResult = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+    maxResults: aiSettings?.maxRecommendations ?? 3,
+    hideOutOfStock: aiSettings?.hideOutOfStockRecommendations !== false,
+    showPrices: aiSettings?.showProductPrices !== false,
+  });
+
+  return res.json({
+    ok: true,
+    model: vision.model,
+    attributes: matchResult.attributes,
+    matches: matchResult.matches,
+    lowConfidence: matchResult.lowConfidence,
+    promptContext: matchResult.promptContext,
+  });
+});
+
 app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
   const {
     businessId,
@@ -1381,6 +1436,8 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     providers,
     deliveryAreas,
     useCustomStoreProvider,
+    imageBase64,
+    imageMimeType,
   } = req.body as {
     businessId?: string;
     customerMessage?: string;
@@ -1392,6 +1449,8 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     providers?: AiProviderState[];
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
     useCustomStoreProvider?: boolean;
+    imageBase64?: string;
+    imageMimeType?: string;
   };
 
   if (!businessId || !customerMessage || !knowledge) {
@@ -1410,6 +1469,26 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     });
   }
 
+  let visualSearchContext: string | undefined;
+  if (imageBase64 && imageMimeType) {
+    const catalog = products ?? [];
+    const vision = await analyzeProductImageWithGemini({
+      imageBase64,
+      mimeType: imageMimeType,
+      catalogCategories: Array.from(new Set(catalog.map((p) => p.category).filter(Boolean))),
+    });
+    if (vision.ok && vision.attributes) {
+      visualSearchContext = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+        maxResults: aiSettings?.maxRecommendations ?? 3,
+        hideOutOfStock: aiSettings?.hideOutOfStockRecommendations !== false,
+        showPrices: aiSettings?.showProductPrices !== false,
+      }).promptContext;
+    } else {
+      visualSearchContext =
+        'Visual Product Search: Customer attached an image, but automatic visual analysis is unavailable. Ask politely for product details rather than guessing.';
+    }
+  }
+
   const sanitizedMsg = sanitizeCustomerMessage(customerMessage);
   const systemInstruction = buildGroundedSystemInstruction({
     language: language || aiSettings?.defaultLanguage || 'ar',
@@ -1418,6 +1497,7 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     aiSettings,
     deliveryAreas,
     customerMessage: sanitizedMsg,
+    visualSearchContext,
   });
 
   if (useCustomStoreProvider) {
@@ -1500,17 +1580,29 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
 });
 
 app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
-  const { businessId, customerMessage, conversationHistory, language, products, knowledge, aiSettings, deliveryAreas } =
-    req.body as {
-      businessId?: string;
-      customerMessage?: string;
-      conversationHistory?: { role: 'user' | 'model'; text: string }[];
-      language?: Language;
-      products?: Product[];
-      knowledge?: BusinessKnowledge;
-      aiSettings?: AiSettings;
-      deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
-    };
+  const {
+    businessId,
+    customerMessage,
+    conversationHistory,
+    language,
+    products,
+    knowledge,
+    aiSettings,
+    deliveryAreas,
+    imageBase64,
+    imageMimeType,
+  } = req.body as {
+    businessId?: string;
+    customerMessage?: string;
+    conversationHistory?: { role: 'user' | 'model'; text: string }[];
+    language?: Language;
+    products?: Product[];
+    knowledge?: BusinessKnowledge;
+    aiSettings?: AiSettings;
+    deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+    imageBase64?: string;
+    imageMimeType?: string;
+  };
 
   if (!businessId || !customerMessage || !knowledge) {
     return res.status(400).json({ ok: false, error: 'Missing required fields for AI streaming.' });
@@ -1528,6 +1620,26 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
     });
   }
 
+  let visualSearchContext: string | undefined;
+  if (imageBase64 && imageMimeType) {
+    const catalog = products ?? [];
+    const vision = await analyzeProductImageWithGemini({
+      imageBase64,
+      mimeType: imageMimeType,
+      catalogCategories: Array.from(new Set(catalog.map((p) => p.category).filter(Boolean))),
+    });
+    if (vision.ok && vision.attributes) {
+      visualSearchContext = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+        maxResults: aiSettings?.maxRecommendations ?? 3,
+        hideOutOfStock: aiSettings?.hideOutOfStockRecommendations !== false,
+        showPrices: aiSettings?.showProductPrices !== false,
+      }).promptContext;
+    } else {
+      visualSearchContext =
+        'Visual Product Search: Customer attached an image, but automatic visual analysis is unavailable. Ask politely for product details rather than guessing.';
+    }
+  }
+
   const sanitizedMsg = sanitizeCustomerMessage(customerMessage);
   const systemInstruction = buildGroundedSystemInstruction({
     language: language || aiSettings?.defaultLanguage || 'ar',
@@ -1536,6 +1648,7 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
     aiSettings,
     deliveryAreas,
     customerMessage: sanitizedMsg,
+    visualSearchContext,
   });
 
   await sendExpressSse(res, () =>
@@ -1622,7 +1735,7 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, requireUserAiRateLim
   });
   await recordAiLatencyMetric({
     providerId: 'gemini',
-    model: 'gemini-3.5-transcribe',
+    model: result.result?.model || 'gemini-3.5-transcribe',
     endpoint: 'voice_stt',
     latencyMs: Date.now() - startedAt,
     success: result.ok,
@@ -1659,7 +1772,8 @@ app.post('/api/voice/tts', requireAuthenticatedUser, requireUserAiRateLimit, asy
   if (!tts.ok || !tts.wavBytes) {
     return res.status(tts.status || 503).json({
       ok: false,
-      error: tts.error || 'Speech synthesis failed.',
+      fallbackClientTts: tts.status === 501,
+      error: tts.error || 'Speech synthesis unavailable.',
     });
   }
   res.status(200).setHeader('Content-Type', 'audio/wav');

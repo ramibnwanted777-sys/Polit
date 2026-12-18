@@ -164,6 +164,8 @@ service cloud.firestore {
         data.available is bool &&
         (!('sizes' in data) || (data.sizes is list && data.sizes.size() <= 20 && (data.sizes.size() == 0 || data.sizes[0] is string))) &&
         (!('colors' in data) || (data.colors is list && data.colors.size() <= 20 && (data.colors.size() == 0 || data.colors[0] is string))) &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 160000)) &&
+        (!('images' in data) || (data.images is list && data.images.size() <= 4 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 160000)))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -756,7 +758,7 @@ service cloud.firestore {
           isValidProduct(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().keys().hasAll(['businessId', 'name', 'sku', 'price', 'stockQuantity', 'available', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['businessId', 'name', 'description', 'sku', 'category', 'price', 'salePrice', 'stockQuantity', 'available', 'sizes', 'colors', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'name', 'description', 'sku', 'category', 'price', 'salePrice', 'stockQuantity', 'available', 'sizes', 'colors', 'imageUrl', 'images', 'createdAt', 'updatedAt']) &&
           incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isVerified() && isValidId(businessId) && isValidId(productId) &&
           isValidProduct(incoming(), businessId) &&
@@ -764,7 +766,7 @@ service cloud.firestore {
           incoming().businessId == existing().businessId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'sku', 'category', 'price', 'salePrice', 'stockQuantity', 'available', 'sizes', 'colors', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'sku', 'category', 'price', 'salePrice', 'stockQuantity', 'available', 'sizes', 'colors', 'imageUrl', 'images', 'updatedAt']);
         allow delete: if isVerified() && isValidId(businessId) && isValidId(productId) && canManageCatalog(businessId);
       }
 

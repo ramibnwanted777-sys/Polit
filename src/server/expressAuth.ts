@@ -1,17 +1,29 @@
-import type { Request, Response, NextFunction } from 'express';
-import type { AuthenticatedUserContext } from './adminAuth';
-import { verifyAdminBearerToken } from './adminAuth';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  verifyAdminBearerToken,
+  verifyUniversalToken,
+  type AuthenticatedUserContext,
+  type VerifiedAdminContext,
+} from './adminAuth';
+
+export interface AuthenticatedExpressRequest extends Request {
+  authUser?: AuthenticatedUserContext;
+  adminUser?: VerifiedAdminContext;
+}
 
 export async function requireAuthenticatedUser(
-  req: Request & { authUser?: AuthenticatedUserContext },
+  req: AuthenticatedExpressRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   const authHeader = req.headers['authorization'] || req.headers['Authorization'];
   const token = typeof authHeader === 'string' ? authHeader : '';
-  const verification = await verifyAdminBearerToken(token);
-  if (!verification.ok || !verification.user) {
-    res.status(verification.status || 401).json({ ok: false, error: verification.error || 'Authentication required.' });
+  const verification = await verifyUniversalToken(token);
+  if (!verification.ok) {
+    res.status(verification.status || 401).json({
+      ok: false,
+      error: verification.error || 'Authentication required.',
+    });
     return;
   }
   req.authUser = verification.user;
@@ -19,26 +31,46 @@ export async function requireAuthenticatedUser(
 }
 
 export async function requirePlatformAdmin(
-  req: Request & { authUser?: AuthenticatedUserContext },
+  req: AuthenticatedExpressRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  await requireAuthenticatedUser(req, res, async () => {
-    const user = req.authUser;
-    if (!user) return;
-    const isSuper = user.email === process.env['SUPER_ADMIN_EMAIL'] || user.email === 'ramibusnes@gmail.com';
-    if (!isSuper) {
-      res.status(403).json({ ok: false, error: 'Platform admin privileges required.' });
-      return;
-    }
-    next();
-  });
+  const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+  const token = typeof authHeader === 'string' ? authHeader : '';
+  const verification = await verifyAdminBearerToken(token);
+  if (!verification.ok) {
+    res.status(verification.status || 403).json({
+      ok: false,
+      error: verification.error || 'Platform admin privileges required.',
+    });
+    return;
+  }
+  req.adminUser = verification.admin;
+  next();
 }
 
 export async function requireSuperAdmin(
-  req: Request & { authUser?: AuthenticatedUserContext },
+  req: AuthenticatedExpressRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  await requirePlatformAdmin(req, res, next);
+  const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+  const token = typeof authHeader === 'string' ? authHeader : '';
+  const verification = await verifyAdminBearerToken(token);
+  if (!verification.ok) {
+    res.status(verification.status || 403).json({
+      ok: false,
+      error: verification.error || 'Super Admin privileges required.',
+    });
+    return;
+  }
+  if (!verification.admin.isSuperAdmin) {
+    res.status(403).json({
+      ok: false,
+      error: 'Forbidden: Super Admin privileges are required.',
+    });
+    return;
+  }
+  req.adminUser = verification.admin;
+  next();
 }

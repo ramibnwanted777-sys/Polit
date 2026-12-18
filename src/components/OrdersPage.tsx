@@ -287,6 +287,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           void saveOfflineOrderDraft(workspace.business.id, newOrder);
         }
       });
+    } else if (isCloudAuth) {
+      void saveOrderToFirestore(workspace.business.id, newOrder).catch(() => {});
     }
     setCreateOpen(false);
     setCustName('');

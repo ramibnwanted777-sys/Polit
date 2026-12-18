@@ -840,19 +840,80 @@ export function buildGroundedSystemInstruction(params: {
   aiSettings?: AiSettings;
   deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
   customerMessage?: string;
+  visualSearchContext?: string;
 }): string {
-  const { language, products, knowledge, aiSettings, deliveryAreas, customerMessage } = params;
+  const {
+    language,
+    products,
+    knowledge,
+    aiSettings,
+    deliveryAreas,
+    customerMessage,
+    visualSearchContext,
+  } = params;
 
-  const catalogSummary = products
+  const recommendProducts = aiSettings?.recommendProducts !== false;
+  const maxRecommendations = Math.max(1, Math.min(aiSettings?.maxRecommendations ?? 3, 5));
+  const showProductPrices = aiSettings?.showProductPrices !== false;
+  const showProductImages = aiSettings?.showProductImages !== false;
+  const hideOutOfStock = aiSettings?.hideOutOfStockRecommendations !== false;
+  const prioritizePromos = aiSettings?.prioritizePromos !== false;
+
+  const orderedProducts = [...(products ?? [])].sort((a, b) => {
+    const aInStock = a.available && a.stockQuantity > 0 ? 1 : 0;
+    const bInStock = b.available && b.stockQuantity > 0 ? 1 : 0;
+    if (aInStock !== bInStock) return bInStock - aInStock;
+    if (prioritizePromos) {
+      const aPromo = a.salePrice && a.salePrice > 0 && a.salePrice < a.price ? 1 : 0;
+      const bPromo = b.salePrice && b.salePrice > 0 && b.salePrice < b.price ? 1 : 0;
+      if (aPromo !== bPromo) return bPromo - aPromo;
+    }
+    return 0;
+  });
+
+  const visibleCatalogProducts = hideOutOfStock
+    ? orderedProducts.filter((p) => p.available && p.stockQuantity > 0)
+    : orderedProducts;
+
+  const catalogSummary = visibleCatalogProducts
     .slice(0, 30)
-    .map(
-      (p) =>
-        `- ${p.name} (SKU: ${p.sku}) | Price: ${
-          p.salePrice && p.salePrice > 0 ? p.salePrice : p.price
-        } | Stock: ${p.stockQuantity} | Available: ${p.available ? 'Yes' : 'No'}${
-          p.sizes.length ? ` | Sizes: ${p.sizes.join('/')}` : ''
-        }${p.colors.length ? ` | Colors: ${p.colors.join('/')}` : ''}`
-    )
+    .map((p) => {
+      const hasPromo = Boolean(p.salePrice && p.salePrice > 0 && p.salePrice < p.price);
+      const effectivePrice = p.salePrice && p.salePrice > 0 ? p.salePrice : p.price;
+      const priceText = showProductPrices
+        ? hasPromo
+          ? ` | Promo Price: ${effectivePrice} (was ${p.price})`
+          : ` | Price: ${effectivePrice}`
+        : '';
+      const imageText = showProductImages
+        ? ` | Has Photo: ${p.imageUrl || (p.images && p.images.length > 0) ? 'Yes' : 'No'}`
+        : '';
+      return `- ${p.name} (SKU: ${p.sku}) | Category: ${p.category || 'General'}${priceText} | Stock: ${
+        p.stockQuantity
+      } | Available: ${p.available ? 'Yes' : 'No'}${
+        p.sizes.length ? ` | Sizes: ${p.sizes.join('/')}` : ''
+      }${p.colors.length ? ` | Colors: ${p.colors.join('/')}` : ''}${imageText}`;
+    })
+    .join('\n');
+
+  const recommendationRules = [
+    recommendProducts
+      ? `Product Recommendations: You may recommend up to ${maxRecommendations} relevant verified products per reply when helpful.`
+      : 'Product Recommendations: Do NOT proactively suggest unrelated products; only answer about the exact product the customer mentions.',
+    prioritizePromos
+      ? 'Promotions: Prioritize verified discounted/promo items first when recommending suitable options.'
+      : '',
+    hideOutOfStock
+      ? 'Stock Filter: Do NOT recommend out-of-stock or unavailable products; only suggest in-stock alternatives.'
+      : 'Stock Transparency: If a mentioned item is out of stock, clearly state it is currently unavailable.',
+    showProductPrices
+      ? 'Pricing Display: State exact verified product prices accurately.'
+      : 'Pricing Display: Do NOT include unsolicited prices unless the customer explicitly asks for the price.',
+    showProductImages
+      ? 'Product Photos: You may mention whether a verified product photo exists, but NEVER fabricate image URLs.'
+      : 'Product Photos: Do NOT offer or reference product images unless specifically requested.',
+  ]
+    .filter(Boolean)
     .join('\n');
 
   const deliverySummary = (deliveryAreas ?? [])
@@ -872,7 +933,9 @@ export function buildGroundedSystemInstruction(params: {
     : '';
   const entityHints = analysis
     ? [
-        analysis.detectedWilaya ? `Customer mentioned wilaya: ${analysis.detectedWilaya.nameAr} (${analysis.detectedWilaya.code}).` : '',
+        analysis.detectedWilaya
+          ? `Customer mentioned wilaya: ${analysis.detectedWilaya.nameAr} (${analysis.detectedWilaya.code}).`
+          : '',
         analysis.detectedPhone ? `Customer provided phone: ${analysis.detectedPhone}.` : '',
         analysis.needsClarification && analysis.clarificationHint
           ? `Clarification rule: ${analysis.clarificationHint}`
@@ -892,6 +955,8 @@ export function buildGroundedSystemInstruction(params: {
     `Personality & Tone: ${buildToneInstruction(aiSettings?.tone)} Max length: ~${
       aiSettings?.maxResponseLength || 450
     } characters.`,
+    recommendationRules,
+    visualSearchContext ? visualSearchContext : '',
     `Business Description: ${knowledge.description}`,
     `Working Hours: ${knowledge.workingHours}`,
     `Delivery Policy: ${knowledge.deliveryPolicy}`,

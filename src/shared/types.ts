@@ -144,6 +144,7 @@ export interface Product {
   sizes: string[];
   colors: string[];
   imageUrl?: string;
+  images?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -277,6 +278,12 @@ export interface AiSettings {
   dailyMessageLimit: number;
   maxTurns: number;
   requireHumanApproval: boolean;
+  recommendProducts?: boolean;
+  maxRecommendations?: number;
+  showProductPrices?: boolean;
+  showProductImages?: boolean;
+  hideOutOfStockRecommendations?: boolean;
+  prioritizePromos?: boolean;
   updatedAt: string;
 }
 

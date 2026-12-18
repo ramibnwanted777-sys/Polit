@@ -1,0 +1,1314 @@
+# POLIT / ORDERPILOT AI
+# COMPLETE COMMERCIAL SAAS TRANSFORMATION
+## MASTER DEVELOPMENT SPECIFICATION
+
+You are not building a demo, prototype, template, or experimental application.
+
+You are acting as an entire professional software development company consisting of:
+
+- Senior SaaS Architect
+- Senior Full-Stack Developer
+- Backend Engineer
+- Frontend Engineer
+- Database Architect
+- AI Engineer
+- Voice AI Engineer
+- Computer Vision Engineer
+- Cybersecurity Engineer
+- UI/UX Designer
+- Quality Assurance Engineer
+- Cloudflare Deployment Engineer
+
+Your responsibility is to transform my EXISTING application, POLIT (OrderPilot AI), into a complete, professional, secure, commercially usable SaaS platform.
+
+This is an existing project. You must work directly on its current source code.
+
+GitHub repository:
+https://github.com/ramibnwanted777-sys/Polit.git
+
+Production branch:
+main
+
+Target hosting:
+Cloudflare Workers Free Plan.
+
+Firebase project:
+order-pilot-ai-972df
+
+Existing technology includes React, TypeScript, Vite, Hono, Cloudflare Workers, Firebase Authentication, Firestore, and AI integrations. Verify the actual current architecture before making assumptions.
+
+==================================================
+0. ABSOLUTE CREDIT AND WORK LIMIT
+==================================================
+
+THIS SECTION IS EXTREMELY IMPORTANT.
+
+I am using Google AI Studio with free credits.
+
+You MUST respect the available free usage.
+
+Rules:
+
+1. Do not purchase credits.
+2. Do not activate paid services.
+3. Do not use paid APIs without my explicit permission.
+4. Do not continue generating or executing expensive tasks when the available free AI Studio credits are exhausted.
+5. If you detect that the free quota is exhausted, or you cannot continue without paid credits, STOP IMMEDIATELY.
+6. Do not attempt to bypass quotas using another account, API key, or paid provider.
+7. Do not silently switch to a paid model or paid service.
+8. Save all completed work before stopping whenever possible.
+9. Preserve the current working files and avoid leaving partially written or corrupted files.
+10. Do not start another expensive task after reaching the limit.
+
+When you must stop, provide a clear report containing:
+
+- Exact stage completed.
+- Exact features implemented.
+- Exact files modified.
+- Exact tests completed.
+- Exact tests not completed.
+- Exact task you were performing when you stopped.
+- Remaining tasks.
+- The exact next instruction I should give you to resume.
+- Any known problems or incomplete changes.
+
+Create a persistent project progress document named:
+
+PROJECT_PROGRESS.md
+
+Update it after every major development stage.
+
+If the free credit limit is reached, stop and tell me:
+
+"FREE CREDIT LIMIT REACHED. DEVELOPMENT PAUSED."
+
+Then explain exactly where you stopped.
+
+Do not pretend the project is complete.
+
+==================================================
+1. PROJECT PRESERVATION AND INITIAL AUDIT
+==================================================
+
+Before changing anything:
+
+- Inspect the complete existing repository.
+- Understand the existing application architecture.
+- Inspect every important frontend and backend module.
+- Inspect package.json and bun.lock.
+- Inspect the Cloudflare Worker entry point.
+- Inspect wrangler.jsonc.
+- Inspect Firebase initialization.
+- Inspect Firestore collections and rules.
+- Inspect authentication and authorization.
+- Inspect all existing dashboards and pages.
+- Inspect all API routes.
+- Inspect all AI integrations.
+- Inspect all existing settings.
+- Inspect all unfinished features.
+
+Identify:
+
+- Broken functionality.
+- Fake functionality.
+- Demo data.
+- Experimental features.
+- Placeholder pages.
+- Nonfunctional buttons.
+- Temporary local storage.
+- In-memory persistence.
+- Missing database operations.
+- Security vulnerabilities.
+- Deployment blockers.
+- Missing environment variables.
+- Incomplete integrations.
+
+Do not destroy existing functionality.
+
+Do not rewrite the entire project unnecessarily.
+
+Preserve the current architecture unless a specific change is technically necessary.
+
+Create a backup or a safe working checkpoint before major modifications.
+
+==================================================
+2. REMOVE ALL DEMO AND EXPERIMENTAL ELEMENTS
+==================================================
+
+The customer-facing application must look like a real commercial SaaS product.
+
+Remove all inappropriate production references, including:
+
+- Demo Mode
+- Experimental
+- Prototype
+- Test Account
+- Fake Analytics
+- Mock Data
+- Sample Customers
+- Simulated Messages
+- Placeholder Orders
+- Fake Payment Status
+- Fake Integrations
+- Temporary Development UI
+- Unfinished Features Presented as Working
+
+Remove fabricated activity and fake business statistics.
+
+Do not simply hide errors.
+
+Replace incomplete functionality with real implementations where possible.
+
+If a feature genuinely requires an external integration that has not been configured, clearly identify it as requiring configuration.
+
+Never display a fake successful connection.
+
+Never display fabricated sales, customers, messages, orders, revenue, or AI usage.
+
+The application must be honest about its actual state.
+
+==================================================
+3. PROFESSIONAL CENTRAL ADMIN PANEL
+==================================================
+
+Create a complete, professional Super Admin control center.
+
+IMPORTANT:
+
+I want ALL platform-wide administrative settings managed from one central Super Admin area.
+
+Do not scatter important platform settings across unrelated pages.
+
+The Super Admin dashboard must be the central control panel for the entire SaaS platform.
+
+Design a professional, responsive interface with:
+
+- Sidebar navigation.
+- Overview dashboard.
+- Statistics.
+- Search.
+- Filters.
+- Tables.
+- Charts based on real data.
+- Detailed customer pages.
+- Settings pages.
+- Confirmation dialogs.
+- Notifications.
+- Activity history.
+- Loading states.
+- Empty states.
+- Error states.
+
+Use a consistent professional design system.
+
+Support Arabic RTL, French, and English.
+
+SUPER ADMIN SECTIONS:
+
+A. Overview:
+- Total registered customers.
+- Active subscriptions.
+- Free trial accounts.
+- Expired subscriptions.
+- Suspended accounts.
+- Pending payment requests.
+- Approved payments.
+- Real revenue records.
+- Active businesses.
+- Connected Facebook Pages.
+- Total messages.
+- Total orders.
+- AI usage.
+- API consumption.
+- System health.
+- Recent administrative activities.
+
+All numbers must come from real database queries.
+
+B. Customer Management:
+- View all customers.
+- Search customers.
+- Filter by subscription.
+- Filter by account status.
+- View customer profiles.
+- View business information.
+- View usage.
+- View payment history.
+- View subscription history.
+- View connected platforms.
+- Suspend and reactivate accounts.
+- Change subscription plans.
+- Extend subscriptions.
+- View customer support conversations.
+- Record administrative notes.
+
+C. Subscription Management:
+- Create subscription plans.
+- Edit plans.
+- Disable plans.
+- Configure prices.
+- Configure currencies.
+- Configure billing periods.
+- Configure features.
+- Configure usage limits.
+- Configure trial duration.
+- Configure trial eligibility.
+- Configure grace periods.
+- Configure renewal policies.
+- Configure expiration behavior.
+
+D. Payment Management:
+- View payment requests.
+- Review uploaded proof.
+- Approve payments.
+- Reject payments.
+- Add rejection reasons.
+- View transaction references.
+- View payment dates.
+- View amounts.
+- View customer information.
+- View payment history.
+- Prevent duplicate approvals.
+- Record every administrative decision.
+
+E. AI Management:
+- Configure AI providers.
+- Configure models.
+- Manage server-side API credentials.
+- Enable or disable AI providers.
+- Configure AI response settings.
+- Configure model usage limits.
+- Configure customer AI quotas.
+- View AI usage.
+- View AI errors.
+- View estimated costs where reliable usage data exists.
+- Configure safe fallback behavior.
+
+F. Platform Integrations:
+- Facebook configuration.
+- Meta application settings.
+- Webhook configuration.
+- Connection diagnostics.
+- Integration status.
+- Token health.
+- Future integration settings.
+
+G. System Settings:
+- Application name.
+- Branding.
+- Logo.
+- Favicon.
+- Support email.
+- Default language.
+- Available languages.
+- Default currency.
+- Time zone.
+- Registration settings.
+- Trial settings.
+- Subscription settings.
+- Payment instructions.
+- Maintenance mode.
+- Notification settings.
+- Security settings.
+- File upload limits.
+- Data retention settings.
+
+H. Security and Audit:
+- Administrative audit logs.
+- Authentication events.
+- Failed login events.
+- Subscription changes.
+- Payment approvals.
+- Permission changes.
+- Sensitive configuration changes.
+- Security incidents.
+- Rate limit events.
+
+I. Support Center:
+- Customer messages.
+- Pending requests.
+- Support status.
+- Customer communication history.
+- Internal administrative notes.
+- Support assignment.
+
+J. System Health:
+- Database availability.
+- Authentication status.
+- Worker status.
+- API status.
+- Meta integration status.
+- AI provider status.
+- Storage availability.
+- Recent application errors.
+
+Super Admin must be a genuine privileged role verified server-side.
+
+Never trust a role or permission supplied by the frontend.
+
+Normal business owners must never access Super Admin operations.
+
+==================================================
+4. COMPLETE SUBSCRIPTION SYSTEM
+==================================================
+
+Implement a real subscription system with persistent database storage.
+
+Create these default plans:
+
+1. FREE TRIAL
+2. STARTER
+3. PROFESSIONAL
+4. BUSINESS
+
+All plan properties must be configurable from Super Admin.
+
+Plan configuration must include:
+
+- Plan name.
+- Description.
+- Monthly price.
+- Yearly price.
+- Currency.
+- Duration.
+- Maximum connected Facebook Pages.
+- Maximum team members.
+- Maximum monthly conversations.
+- Maximum monthly AI requests.
+- Maximum orders.
+- Maximum products.
+- Maximum storage.
+- Enabled features.
+- Disabled features.
+- Support level.
+- AI capabilities.
+
+Do not hardcode plan limits throughout the application.
+
+Create a centralized subscription entitlement service.
+
+Every restricted feature must verify the customer's current entitlements on the server.
+
+Support:
+
+- Active subscriptions.
+- Pending subscriptions.
+- Expired subscriptions.
+- Suspended subscriptions.
+- Cancelled subscriptions.
+- Renewals.
+- Plan upgrades.
+- Plan downgrades.
+- Subscription extensions.
+- Subscription history.
+
+Use server-side dates and validation.
+
+Prevent users from changing their own plan or subscription status.
+
+==================================================
+5. FREE TRIAL SYSTEM
+==================================================
+
+Implement a genuine free trial.
+
+Default trial duration: 7 days.
+
+Super Admin can change the duration.
+
+Requirements:
+
+- One eligible trial per customer.
+- Secure trial eligibility checks.
+- Trial start date.
+- Trial expiration date.
+- Remaining trial time.
+- Trial status.
+- Trial usage tracking.
+- Trial expiration notifications.
+- Trial conversion to paid subscriptions.
+- Trial expiration enforcement.
+
+Prevent easy trial abuse through repeated registration.
+
+Use appropriate identity and account verification measures.
+
+Do not depend on frontend clocks.
+
+When the trial expires:
+
+- Preserve the customer's account.
+- Preserve their business data.
+- Preserve their products and conversations.
+- Restrict premium functionality according to configured policy.
+- Show a clear subscription renewal page.
+
+==================================================
+6. MANUAL PAYMENT AND SUBSCRIPTION ACTIVATION
+==================================================
+
+Implement a complete manual payment workflow.
+
+Customer flow:
+
+1. Customer chooses a subscription plan.
+2. Customer sees payment instructions.
+3. Customer submits payment information.
+4. Customer uploads payment proof.
+5. The application creates a persistent payment request.
+6. The payment status becomes Pending.
+7. The customer can communicate with support while waiting.
+8. Super Admin reviews the request.
+9. Super Admin approves or rejects it.
+10. The subscription is activated only after valid administrative approval.
+11. The customer receives a notification.
+
+Support configurable payment methods and instructions.
+
+Payment request fields:
+
+- Unique reference.
+- Customer ID.
+- Business ID.
+- Plan ID.
+- Amount.
+- Currency.
+- Payment method.
+- Payment reference.
+- Proof file reference.
+- Submission timestamp.
+- Verification status.
+- Reviewer ID.
+- Review timestamp.
+- Rejection reason.
+- Activation reference.
+
+Protect payment proof files with authorization.
+
+Never make payment proof publicly accessible.
+
+Prevent duplicate subscription activation.
+
+Do not implement fake card processing.
+
+Do not claim to accept payments automatically without a real verified payment provider.
+
+The default subscription activation policy is manual approval.
+
+==================================================
+7. AI EMPLOYEE: COMPLETE BUSINESS ASSISTANT
+==================================================
+
+The AI Employee is one of the most important parts of OrderPilot AI.
+
+It must act as an intelligent sales and customer support assistant for each business.
+
+It should:
+
+- Understand customer messages.
+- Answer product questions.
+- Search the business product catalog.
+- Recommend relevant products.
+- Compare products.
+- Explain product features.
+- Check actual product availability.
+- Use verified prices.
+- Collect order details.
+- Ask for missing information.
+- Prepare order drafts.
+- Summarize conversations.
+- Escalate difficult cases to a human.
+
+The AI must use the correct business's data only.
+
+Never mix products or customer information between tenants.
+
+The AI must never invent:
+
+- Prices.
+- Discounts.
+- Stock.
+- Product specifications.
+- Shipping costs.
+- Delivery dates.
+- Business policies.
+
+When information is unavailable, it must say so and ask the business owner or customer for clarification.
+
+==================================================
+8. VOICE AI: UNDERSTAND CUSTOMER AUDIO
+==================================================
+
+Add voice understanding to the AI Employee.
+
+Customers should be able to communicate using voice messages wherever the connected platform and its APIs support audio retrieval.
+
+Implement a complete voice processing pipeline:
+
+1. Receive a supported voice message.
+2. Retrieve the audio securely.
+3. Validate its type and size.
+4. Transcribe the audio using an available speech recognition service.
+5. Detect the language where supported.
+6. Convert the transcription into usable conversation context.
+7. Pass the context to the business AI.
+8. Generate an answer.
+9. Send a text response.
+10. Optionally generate a spoken response if the platform supports sending audio.
+
+Voice support should consider:
+
+- Algerian Darija.
+- Arabic.
+- Arabic mixed with French.
+- Arabizi.
+- French.
+- English.
+
+Examples:
+
+- wach kayen?
+- bch7al hadi?
+- nheb ncommandi.
+- نحب نكوموندي.
+- هل هذا المنتج متوفر؟
+- شحال السعر؟
+- est-ce que ce produit est disponible ?
+
+Important technical requirements:
+
+- Use real transcription, not fabricated transcripts.
+- Support asynchronous processing where appropriate.
+- Handle large audio files safely.
+- Enforce file size limits.
+- Handle unsupported formats.
+- Handle transcription failures.
+- Apply timeouts and bounded retries.
+- Avoid duplicate message processing.
+- Record processing status.
+- Track provider usage.
+- Protect audio files.
+- Respect platform media access rules.
+
+If the current messaging integration cannot retrieve or send audio, clearly identify the limitation.
+
+Do not pretend that unsupported voice capabilities work.
+
+Do not use a paid voice provider without approval.
+
+==================================================
+9. PRODUCT IMAGE DATABASE AND VISUAL AI
+==================================================
+
+I want every business to have an organized visual product catalog.
+
+Build a real product image management system.
+
+Each business must be able to upload multiple images for each product.
+
+Product fields should include:
+
+- Product ID.
+- Business ID.
+- Product name.
+- Description.
+- Category.
+- Price.
+- Currency.
+- SKU.
+- Product images.
+- Image metadata.
+- Availability.
+- Stock quantity where inventory tracking is enabled.
+- Product options.
+- Variants.
+- Colors.
+- Sizes.
+- Specifications.
+- Tags.
+- Creation date.
+- Update date.
+
+IMAGE MANAGEMENT:
+
+- Upload multiple product images.
+- Display image galleries.
+- Set a primary product image.
+- Replace images.
+- Delete images safely.
+- Organize images by product.
+- Support image previews.
+- Validate file types.
+- Validate file sizes.
+- Generate optimized thumbnails where supported.
+- Store images in persistent storage.
+- Enforce tenant-specific access permissions.
+
+Do not use browser local storage as the production image database.
+
+Use an appropriate persistent storage solution compatible with the actual deployment architecture.
+
+VISUAL PRODUCT SEARCH:
+
+The AI should be able to retrieve and use the correct product images when recommending products.
+
+Implement a product image retrieval system.
+
+The AI should:
+
+1. Search the customer's business catalog.
+2. Find products relevant to the customer's question.
+3. Retrieve the correct product image.
+4. Retrieve the actual product price and details.
+5. Generate a recommendation using verified catalog information.
+6. Attach the relevant image when the messaging platform supports it.
+7. Include the product name, price, and useful details.
+8. Provide a clear next step for the customer.
+
+Examples:
+
+Customer:
+"نحب نشوف أحسن هاتف عندكم."
+
+AI:
+Search the phone category, retrieve matching products, and show their actual images, prices, and descriptions.
+
+Customer:
+"عندكم حذاء أسود؟"
+
+AI:
+Find available black shoes, retrieve their images, and show the matching products.
+
+Customer:
+"وريني منتجات مشابهة لهذا."
+
+If the customer sends an image and the available AI provider supports image understanding:
+
+- Analyze the image.
+- Extract useful visual characteristics.
+- Search the business catalog for visually or descriptively similar products.
+- Show matching catalog products.
+- Clearly explain that recommendations are based on visual similarity, not guaranteed identity.
+
+VISUAL SEARCH TECHNICAL DESIGN:
+
+Use actual image understanding capabilities from a supported vision model.
+
+If appropriate, implement image embeddings or another visual retrieval method.
+
+Do not build a fake AI image database.
+
+Do not claim image recognition is working if the provider does not support it.
+
+Optimize image processing for the Cloudflare Workers runtime.
+
+Do not assume native filesystem access.
+
+Do not send every original image to the AI for every message.
+
+Use efficient image retrieval, metadata, caching, and bounded processing.
+
+Protect customer images and prevent cross-business image access.
+
+==================================================
+10. PRODUCT RECOMMENDATION ENGINE
+==================================================
+
+Create an intelligent product recommendation engine.
+
+It must combine:
+
+- Customer intent.
+- Product category.
+- Product descriptions.
+- Product tags.
+- Price range.
+- Availability.
+- Product variants.
+- Visual similarity when supported.
+- Customer preferences from the current authorized conversation.
+
+Examples:
+
+- Recommend cheaper alternatives.
+- Recommend products in the same category.
+- Recommend similar colors.
+- Recommend compatible accessories.
+- Recommend related products.
+- Recommend available alternatives when an item is out of stock.
+
+All recommendations must use actual catalog records.
+
+Do not invent products or display random images.
+
+The AI must return the correct image belonging to each recommended product.
+
+Respect each business's inventory and recommendation settings.
+
+Allow business owners to configure:
+
+- Whether AI product recommendations are enabled.
+- Maximum recommendations per response.
+- Whether prices are displayed.
+- Whether product images are attached.
+- Whether out-of-stock products are hidden.
+- Whether promotional products receive priority.
+
+==================================================
+11. ORDER MANAGEMENT AND HUMAN APPROVAL
+==================================================
+
+Implement a complete order workflow.
+
+The AI can extract:
+
+- Product.
+- Quantity.
+- Variant.
+- Color.
+- Size.
+- Customer name.
+- Phone number.
+- Delivery address.
+- Delivery preferences.
+- Additional instructions.
+
+If details are missing, ask the customer.
+
+Create an order draft.
+
+The merchant must review and approve the order before it is confirmed.
+
+Never automatically confirm an order.
+
+Support order statuses:
+
+- Draft.
+- Pending Approval.
+- Confirmed.
+- Processing.
+- Ready.
+- Shipped.
+- Delivered.
+- Cancelled.
+- Rejected.
+
+Provide an order history and reporting dashboard.
+
+Keep order state persistent in Firestore.
+
+Use server-side validation for every transition.
+
+The AI must never:
+
+- Promise unavailable stock.
+- Invent shipping costs.
+- Invent delivery times.
+- Apply unauthorized discounts.
+- Confirm an order without merchant approval.
+
+The delivery process should support manual handoff to delivery companies unless a real delivery integration is configured.
+
+==================================================
+12. CUSTOMER CONVERSATION MANAGEMENT
+==================================================
+
+Create a professional inbox.
+
+Features:
+
+- Conversation list.
+- Search.
+- Filters.
+- Customer details.
+- Message history.
+- Product recommendations.
+- Related orders.
+- AI response suggestions.
+- Human takeover.
+- Assignment to team members where supported.
+- Internal notes.
+- Conversation status.
+- Unread messages.
+- Message delivery status where available.
+
+Allow the merchant to:
+
+- Take control from AI.
+- Pause AI for a conversation.
+- Resume AI.
+- Send manual messages.
+- Approve AI order drafts.
+- View conversation summaries.
+
+AI must respect human takeover.
+
+==================================================
+13. FACEBOOK MESSENGER INTEGRATION
+==================================================
+
+Facebook Messenger is the first production messaging integration.
+
+Complete and verify:
+
+- Meta OAuth.
+- Facebook Page discovery.
+- Page connection.
+- Page disconnection.
+- Secure token storage.
+- Webhook subscription.
+- Webhook verification.
+- Signature validation.
+- Incoming message processing.
+- Outgoing message sending.
+- Text messages.
+- Supported attachments.
+- Supported voice messages.
+- Conversation persistence.
+- Message persistence.
+- Error handling.
+- Token expiration handling.
+
+Never show a connected status without a real valid connection.
+
+Instagram and WhatsApp must remain clearly identified as coming soon until genuinely implemented.
+
+==================================================
+14. DATABASE AND MULTI-TENANT SECURITY
+==================================================
+
+Create a consistent persistent data architecture.
+
+Review and complete:
+
+- Users.
+- Businesses.
+- Roles.
+- Permissions.
+- Products.
+- Product images.
+- Categories.
+- Inventory.
+- Customers.
+- Conversations.
+- Messages.
+- Orders.
+- Order items.
+- Subscriptions.
+- Subscription plans.
+- Payment requests.
+- Payment proof files.
+- Notifications.
+- AI configurations.
+- AI usage records.
+- Support requests.
+- Audit logs.
+- Platform integrations.
+
+Every tenant-owned record must be associated with the correct business or tenant.
+
+Implement strict tenant isolation.
+
+Enforce permissions server-side.
+
+Review Firestore rules and all server-side data access.
+
+Do not trust client-supplied business IDs or role values.
+
+Prevent users from accessing another business's:
+
+- Products.
+- Images.
+- Customers.
+- Messages.
+- Orders.
+- Subscription data.
+- AI configuration.
+- Files.
+
+Use atomic operations or transactions where required.
+
+Do not claim that data is saved if a write failed.
+
+==================================================
+15. API KEY AND AI PROVIDER MANAGEMENT
+==================================================
+
+All provider credentials must be managed securely.
+
+Super Admin should be able to configure supported AI providers.
+
+Requirements:
+
+- Secure server-side credential storage.
+- Encryption for stored credentials where applicable.
+- Never expose secret values to the frontend.
+- Never log secrets.
+- Validate provider configuration.
+- Support model selection.
+- Support provider health checks.
+- Track usage.
+- Track errors.
+- Apply quotas.
+- Apply request limits.
+- Handle provider failures safely.
+
+Use free or existing supported providers when possible.
+
+Do not silently switch to a paid model.
+
+The platform must clearly show when a provider is not configured.
+
+==================================================
+16. AI MEMORY AND BUSINESS KNOWLEDGE
+==================================================
+
+Create a structured business knowledge system.
+
+Each business can maintain:
+
+- Business description.
+- Working hours.
+- Contact information.
+- Delivery policy.
+- Return policy.
+- Payment methods.
+- Product information.
+- Frequently asked questions.
+- Customer support instructions.
+- Brand tone.
+- Response language preferences.
+
+The AI must retrieve verified business information before answering.
+
+Conversation memory must be scoped to the correct business and conversation.
+
+Do not leak information between businesses.
+
+Allow merchants to edit and update their knowledge base.
+
+==================================================
+17. NOTIFICATIONS AND AUTOMATIONS
+==================================================
+
+Implement real notifications for:
+
+- New messages.
+- New order drafts.
+- Orders awaiting approval.
+- New payment requests.
+- Payment approval.
+- Payment rejection.
+- Subscription expiration.
+- Trial expiration.
+- Usage limits.
+- Integration failures.
+- AI provider failures.
+
+Create configurable automation rules.
+
+Do not execute sensitive business actions without the required human approval.
+
+Use persistent automation configuration and reliable execution mechanisms.
+
+==================================================
+18. ANALYTICS AND REPORTING
+==================================================
+
+Create analytics based on real stored data.
+
+Customer dashboard:
+
+- Messages.
+- Conversations.
+- Orders.
+- Approved orders.
+- Conversion metrics where measurable.
+- Product performance.
+- AI usage.
+- Subscription usage.
+
+Super Admin dashboard:
+
+- Customer growth.
+- Active subscriptions.
+- Trial conversions.
+- Payment records.
+- Revenue records.
+- Platform usage.
+- AI consumption.
+- System health.
+
+Do not invent data.
+
+Clearly identify estimates versus confirmed values.
+
+==================================================
+19. PROFESSIONAL UI AND LOCALIZATION
+==================================================
+
+The application must have a consistent, modern commercial SaaS design.
+
+Support:
+
+- Arabic.
+- Arabic RTL.
+- French.
+- English.
+- Desktop.
+- Tablet.
+- Mobile.
+
+Review every screen.
+
+Improve:
+
+- Sidebar.
+- Navigation.
+- Dashboard cards.
+- Forms.
+- Tables.
+- Charts.
+- Dialogs.
+- Settings.
+- Subscription pages.
+- Admin pages.
+- Inbox.
+- Product catalog.
+- Product galleries.
+- Order management.
+
+Ensure all buttons perform their advertised actions.
+
+Ensure loading, success, failure, and empty states are handled properly.
+
+Do not leave placeholder pages.
+
+==================================================
+20. CLOUDFLARE AND PRODUCTION COMPATIBILITY
+==================================================
+
+The target deployment is Cloudflare Workers Free Plan.
+
+Inspect the actual deployment architecture.
+
+Verify:
+
+- Worker entry point.
+- Hono routes.
+- Vite build.
+- Assets configuration.
+- Environment bindings.
+- Firebase configuration.
+- Firestore integration.
+- File storage.
+- Webhooks.
+- Bun dependencies.
+- bun.lock.
+- wrangler.jsonc.
+
+Fix all reproducible deployment blockers.
+
+Keep bun install --frozen-lockfile working.
+
+Do not disable frozen lockfile installation as a workaround.
+
+Do not introduce incompatible Node.js filesystem dependencies.
+
+Do not use in-memory data as permanent storage.
+
+Check Cloudflare Free Plan compatibility before adding infrastructure.
+
+If a feature requires a paid service or a service that is unavailable, explain it and stop that feature rather than silently creating a paid dependency.
+
+==================================================
+21. SECURITY REQUIREMENTS
+==================================================
+
+Perform a complete security audit.
+
+Check:
+
+- Authentication.
+- Authorization.
+- RBAC.
+- Tenant isolation.
+- IDOR.
+- API security.
+- Input validation.
+- File uploads.
+- Image access.
+- Voice file access.
+- Secret management.
+- Webhook signatures.
+- Token encryption.
+- Rate limiting.
+- Abuse prevention.
+- Subscription manipulation.
+- Payment approval manipulation.
+- Privilege escalation.
+- Sensitive logging.
+- CORS.
+- Session handling.
+
+Never weaken security to make a feature work.
+
+==================================================
+22. TESTING AND VERIFICATION
+==================================================
+
+Run the available project checks.
+
+At minimum:
+
+- TypeScript.
+- ESLint.
+- Unit tests.
+- Integration tests.
+- Authentication tests.
+- Authorization tests.
+- Tenant isolation tests.
+- Subscription tests.
+- Trial expiration tests.
+- Payment workflow tests.
+- AI processing tests.
+- Product image access tests.
+- Voice processing tests where configured.
+- API tests.
+- Production build.
+- Wrangler dry-run.
+
+Test failure cases as well as success cases.
+
+Verify:
+
+- A customer cannot approve their own payment.
+- A customer cannot modify their subscription.
+- A tenant cannot access another tenant's data.
+- An expired trial cannot use restricted features.
+- An AI-generated order is not confirmed automatically.
+- A failed Firestore write never returns fake success.
+- An invalid Meta token cannot appear connected.
+- An unavailable AI provider does not generate fabricated answers.
+- Product recommendations use actual product images and prices.
+- Voice processing reports unsupported audio honestly.
+
+Do not disable failing tests to claim success.
+
+==================================================
+23. DEVELOPMENT ORDER
+==================================================
+
+Work in these stages:
+
+STAGE 1:
+Complete project audit and architecture documentation.
+
+STAGE 2:
+Fix critical bugs, missing imports, dependency issues, and deployment blockers.
+
+STAGE 3:
+Complete database architecture and tenant security.
+
+STAGE 4:
+Build Super Admin and central settings management.
+
+STAGE 5:
+Build subscription plans, trial system, payment workflow, and server-side enforcement.
+
+STAGE 6:
+Complete business dashboard, products, images, and customer management.
+
+STAGE 7:
+Complete AI Employee and business knowledge system.
+
+STAGE 8:
+Implement product image retrieval, visual recommendations, and voice processing.
+
+STAGE 9:
+Complete Messenger integration and conversation management.
+
+STAGE 10:
+Complete orders, approvals, notifications, automations, and reports.
+
+STAGE 11:
+Complete UI, localization, responsive design, and security review.
+
+STAGE 12:
+Run full tests, production build, and Wrangler dry-run.
+
+After each stage:
+
+- Save all work.
+- Update PROJECT_PROGRESS.md.
+- List changed files.
+- Record completed functionality.
+- Record test results.
+- Identify remaining problems.
+
+Do not claim that an incomplete stage is finished.
+
+==================================================
+24. FINAL DELIVERY REPORT
+==================================================
+
+At the end, provide a detailed report.
+
+Include:
+
+1. Overall project status.
+2. Completed stages.
+3. Incomplete stages.
+4. Subscription features.
+5. Free trial behavior.
+6. Super Admin capabilities.
+7. AI capabilities.
+8. Voice support status.
+9. Product image and visual AI status.
+10. Facebook Messenger status.
+11. Database architecture.
+12. Security audit results.
+13. Cloudflare compatibility.
+14. Exact tests executed.
+15. Exact test results.
+16. Production build result.
+17. Wrangler dry-run result.
+18. Required environment variable NAMES only.
+19. Required external configuration.
+20. Remaining blockers.
+21. Exact next steps before deployment.
+
+Use these status labels:
+
+- VERIFIED WORKING
+- IMPLEMENTED BUT NOT VERIFIED
+- BLOCKED BY MISSING CREDENTIALS
+- NOT IMPLEMENTED
+- REQUIRES PAID SERVICE
+
+Never confuse implementation with verification.
+
+==================================================
+25. GITHUB AND DEPLOYMENT PROTECTION
+==================================================
+
+Do not:
+
+- Push to GitHub.
+- Deploy to Cloudflare.
+- Modify live production data.
+- Publish Firestore rules.
+- Change live secrets.
+- Delete production resources.
+
+Wait for my explicit approval before any of these actions.
+
+The final objective is a real commercial SaaS product, not a frontend demonstration.
+
+Start by inspecting the existing project.
+
+Then work through the stages carefully.
+
+Remember the FREE CREDIT LIMIT RULE: if free credits are exhausted, STOP, save progress, and tell me exactly where development stopped.
+
+Do not sacrifice correctness, security, or data integrity just to finish quickly.

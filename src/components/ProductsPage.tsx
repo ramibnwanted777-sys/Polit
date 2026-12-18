@@ -9,8 +9,10 @@ import {
   Package,
   Plus,
   Search,
+  Star,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { Language, NavSectionId, Product } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
@@ -130,7 +132,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   const [stockQuantity, setStockQuantity] = useState('10');
   const [sizes, setSizes] = useState('');
   const [colors, setColors] = useState('');
-  const [imageUrl, setImageUrl] = useState<string>('');
+  const [productImages, setProductImages] = useState<string[]>([]);
   const [available, setAvailable] = useState(true);
 
   // Import Assistant Modal State
@@ -174,7 +176,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       setStockQuantity(String(p.stockQuantity));
       setSizes(p.sizes.join(', '));
       setColors(p.colors.join(', '));
-      setImageUrl(p.imageUrl || '');
+      const initialImgs = [
+        ...(p.imageUrl ? [p.imageUrl] : []),
+        ...(Array.isArray(p.images) ? p.images : []),
+      ]
+        .map((u) => sanitizeProductImageUrl(u))
+        .filter((u): u is string => Boolean(u));
+      setProductImages(Array.from(new Set(initialImgs)).slice(0, 4));
       setAvailable(p.available);
     } else {
       if (isSuspended) {
@@ -205,26 +213,61 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       setStockQuantity('10');
       setSizes('');
       setColors('');
-      setImageUrl('');
+      setProductImages([]);
       setAvailable(true);
     }
     setModalOpen(true);
   };
 
   const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      const safe = sanitizeProductImageUrl(dataUrl);
-      if (!safe) {
-        onToast(language === 'ar' ? 'صيغة الصورة غير مدعومة.' : 'Unsupported image format.', 'error');
-        return;
-      }
-      setImageUrl(safe);
-    } catch {
-      onToast(language === 'ar' ? 'تعذر قراءة الصورة.' : 'Could not load image.', 'error');
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = Math.max(0, 4 - productImages.length);
+    if (remainingSlots === 0) {
+      onToast(
+        language === 'ar'
+          ? 'الحد الأقصى هو 4 صور لكل منتج.'
+          : 'Maximum of 4 images per product reached.',
+        'info'
+      );
+      return;
     }
+
+    const uploaded: string[] = [];
+    for (const file of files.slice(0, remainingSlots)) {
+      try {
+        const dataUrl = await resizeImageToDataUrl(file);
+        const safe = sanitizeProductImageUrl(dataUrl);
+        if (!safe) {
+          onToast(
+            language === 'ar' ? 'صيغة إحدى الصور غير مدعومة.' : 'Unsupported image format.',
+            'error'
+          );
+          continue;
+        }
+        uploaded.push(safe);
+      } catch {
+        onToast(language === 'ar' ? 'تعذر قراءة الصورة.' : 'Could not load image.', 'error');
+      }
+    }
+
+    if (uploaded.length > 0) {
+      setProductImages((prev) => Array.from(new Set([...prev, ...uploaded])).slice(0, 4));
+    }
+  };
+
+  const handleSetPrimaryImage = (idx: number) => {
+    setProductImages((prev) => {
+      if (idx <= 0 || idx >= prev.length) return prev;
+      const target = prev[idx];
+      return [target, ...prev.filter((_, i) => i !== idx)];
+    });
+  };
+
+  const handleRemoveImage = (idx: number) => {
+    setProductImages((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const checkProductQuota = async (targetCountIfAdded: number): Promise<boolean> => {
@@ -292,7 +335,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       const allowed = await checkProductQuota(workspace.products.length + 1);
       if (!allowed) return;
     }
-    const safeImage = sanitizeProductImageUrl(imageUrl);
+    const sanitizedGallery = productImages
+      .map((u) => sanitizeProductImageUrl(u))
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 4);
+    const safeImage = sanitizedGallery[0];
     const product: Product = {
       id: editingProduct?.id || `prod_${Date.now()}`,
       businessId: workspace.business.id,
@@ -307,6 +354,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       sizes: sizes.split(',').map((s) => s.trim()).filter(Boolean),
       colors: colors.split(',').map((c) => c.trim()).filter(Boolean),
       imageUrl: safeImage,
+      images: sanitizedGallery,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -563,11 +611,20 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           <Card key={p.id} padding="md" className="space-y-3">
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-3 min-w-0">
-                <div className="w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
-                  {sanitizeProductImageUrl(p.imageUrl) ? (
-                    <img src={sanitizeProductImageUrl(p.imageUrl)} alt={p.name} className="w-full h-full object-cover" />
+                <div className="relative w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
+                  {sanitizeProductImageUrl(p.imageUrl || p.images?.[0]) ? (
+                    <img
+                      src={sanitizeProductImageUrl(p.imageUrl || p.images?.[0])}
+                      alt={p.name}
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     <Package className="w-5 h-5 text-[#98A2B3]" />
+                  )}
+                  {(p.images?.length || 0) > 1 && (
+                    <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#101828]/80 text-white text-[9px] font-mono-num">
+                      {p.images?.length}
+                    </span>
                   )}
                 </div>
                 <div className="min-w-0">
@@ -671,11 +728,20 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                 <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]">
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
-                        {sanitizeProductImageUrl(p.imageUrl) ? (
-                          <img src={sanitizeProductImageUrl(p.imageUrl)} alt={p.name} className="w-full h-full object-cover" />
+                      <div className="relative w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
+                        {sanitizeProductImageUrl(p.imageUrl || p.images?.[0]) ? (
+                          <img
+                            src={sanitizeProductImageUrl(p.imageUrl || p.images?.[0])}
+                            alt={p.name}
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
                           <Package className="w-4 h-4 text-[#98A2B3]" />
+                        )}
+                        {(p.images?.length || 0) > 1 && (
+                          <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#101828]/80 text-white text-[9px] font-mono-num">
+                            {p.images?.length}
+                          </span>
                         )}
                       </div>
                       <div>
@@ -769,26 +835,85 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
         }
       >
         <form onSubmit={handleSave} className="space-y-3.5">
-          {/* Product Image Upload */}
-          <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
-            <div className="w-14 h-14 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] flex items-center justify-center overflow-hidden shrink-0">
-              {imageUrl ? (
-                <img src={imageUrl} alt="Preview" className="w-full h-full object-cover" />
-              ) : (
-                <ImagePlus className="w-5 h-5 text-[#98A2B3]" />
+          {/* Product Multi-Image Upload (Up to 4 photos, primary image selection & delete) */}
+          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar'
+                    ? `صور المنتج (${productImages.length}/4)`
+                    : `Product Photos (${productImages.length}/4)`}
+                </div>
+                <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar'
+                    ? 'يستخدمها الموظف الذكي في البحث البصري والتعرف على صور العملاء.'
+                    : 'Used by visual AI search to match incoming customer photos.'}
+                </div>
+              </div>
+              {productImages.length < 4 && (
+                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#FF7A36]/15 text-[#FF7A36] text-xs font-semibold cursor-pointer hover:bg-[#FF7A36]/25 transition-colors">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'إضافة صور' : 'Add Photos'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleImageFile}
+                    className="hidden"
+                  />
+                </label>
               )}
             </div>
-            <div className="flex-1 space-y-1">
-              <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                {language === 'ar' ? 'صورة المنتج (اختياري)' : 'Product Photo (Optional)'}
-              </label>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleImageFile}
-                className="block w-full text-xs text-[#667085] file:me-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#FF7A36]/15 file:text-[#FF7A36] cursor-pointer"
-              />
-            </div>
+
+            {productImages.length > 0 && (
+              <div className="grid grid-cols-4 gap-2">
+                {productImages.map((imgUrl, idx) => (
+                  <div
+                    key={`${idx}-${imgUrl.slice(0, 24)}`}
+                    className={`relative aspect-square rounded-xl overflow-hidden border bg-white dark:bg-[#111C2E] ${
+                      idx === 0
+                        ? 'border-[#FF7A36] ring-2 ring-[#FF7A36]/30'
+                        : 'border-[#E5E7EB] dark:border-[#263247]'
+                    }`}
+                  >
+                    <img src={imgUrl} alt={`Product ${idx + 1}`} className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => handleSetPrimaryImage(idx)}
+                      title={
+                        idx === 0
+                          ? language === 'ar'
+                            ? 'الصورة الرئيسية'
+                            : 'Primary photo'
+                          : language === 'ar'
+                          ? 'تعيين كرئيسية'
+                          : 'Set as primary'
+                      }
+                      className={`absolute top-1 start-1 p-1 rounded-md text-[10px] cursor-pointer ${
+                        idx === 0
+                          ? 'bg-[#FF7A36] text-white'
+                          : 'bg-black/60 text-white hover:bg-[#FF7A36]'
+                      }`}
+                    >
+                      <Star className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveImage(idx)}
+                      aria-label={language === 'ar' ? 'حذف الصورة' : 'Remove photo'}
+                      className="absolute top-1 end-1 p-1 rounded-md bg-black/65 text-white hover:bg-[#E5484D] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                    {idx === 0 && (
+                      <span className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded bg-[#101828]/80 text-white text-[9px] font-semibold">
+                        {language === 'ar' ? 'رئيسية' : 'Primary'}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <InputField

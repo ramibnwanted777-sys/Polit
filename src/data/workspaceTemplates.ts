@@ -267,6 +267,12 @@ export function createStarterWorkspace(params?: {
       dailyMessageLimit: 100,
       maxTurns: 15,
       requireHumanApproval: true,
+      recommendProducts: true,
+      maxRecommendations: 3,
+      showProductPrices: true,
+      showProductImages: true,
+      hideOutOfStockRecommendations: true,
+      prioritizePromos: false,
       updatedAt: now,
     },
     aiProviders: [

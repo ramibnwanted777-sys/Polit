@@ -2,6 +2,7 @@ import { Hono, type Context, type Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { selectFreeProviderRoute } from '../shared/aiRouter';
 import { sanitizeCustomerMessage } from '../shared/security';
+import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import type { ChatTurnPayload } from '../shared/geminiChat';
 import type {
   AiProviderId,
@@ -108,6 +109,7 @@ import {
   upsertAdminPlatformProvider,
 } from '../server/platformAiManager';
 import {
+  analyzeProductImageWithGemini,
   discoverFreeModels,
   invokeProviderChat,
   isGeminiConfiguredOnServer,
@@ -1255,10 +1257,10 @@ export function createWorkerApp() {
       userEmail: authUser.email,
       text,
     });
-    if (!result) {
-      return c.json({ ok: false, error: 'Support conversation not found.' }, 404);
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, asStatus(result.status, 404));
     }
-    return c.json({ ok: true, ...result });
+    return c.json({ ok: true, conversation: result.conversation, message: result.message });
   });
 
   app.post('/api/support/conversations/:id/read', requireAuth, async (c) => {
@@ -1326,7 +1328,7 @@ export function createWorkerApp() {
       targetName: result.conversation.userEmail,
       details: `Replied to support ticket ${convId} for ${result.conversation.userEmail}`,
     });
-    return c.json({ ok: true, ...result });
+    return c.json({ ok: true, conversation: result.conversation, message: result.message });
   });
 
   app.post('/api/admin/support/conversations/:id/status', requireAdmin, async (c) => {
@@ -1521,6 +1523,69 @@ export function createWorkerApp() {
   });
 
   // ── AI Reply, Streaming, Gemini Chat & Voice ────────────────────────────────
+  app.post('/api/ai/visual-search', requireAuth, async (c) => {
+    const limited = checkUserMeterLimit(c);
+    if (limited) return limited;
+
+    const body = await readJsonBody<{
+      businessId?: string;
+      imageBase64?: string;
+      mimeType?: string;
+      products?: Product[];
+      aiSettings?: AiSettings;
+    }>(c);
+
+    if (!body.businessId || !body.imageBase64 || !body.mimeType) {
+      return c.json(
+        { ok: false, error: 'businessId, imageBase64, and mimeType are required.' },
+        400
+      );
+    }
+    const verified = await assertOwnedBusiness(c, body.businessId);
+    if (!verified.ok) return verified.response;
+
+    const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+    if (!enforcement.allowed) {
+      return c.json(
+        {
+          ok: false,
+          reasonCode: enforcement.reasonCode,
+          error: enforcement.errorMessage,
+        },
+        asStatus(enforcement.httpStatus, 403)
+      );
+    }
+
+    const catalog = Array.isArray(body.products) ? body.products : [];
+    const categories = Array.from(new Set(catalog.map((p) => p.category).filter(Boolean)));
+    const vision = await analyzeProductImageWithGemini({
+      imageBase64: body.imageBase64,
+      mimeType: body.mimeType,
+      catalogCategories: categories,
+    });
+    if (!vision.ok || !vision.attributes) {
+      return c.json(
+        { ok: false, error: vision.error || 'Visual analysis failed.' },
+        asStatus(vision.status, 502)
+      );
+    }
+
+    const matchResult = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+      maxResults: body.aiSettings?.maxRecommendations ?? 3,
+      hideOutOfStock: body.aiSettings?.hideOutOfStockRecommendations !== false,
+      showPrices: body.aiSettings?.showProductPrices !== false,
+    });
+
+    return c.json({
+      ok: true,
+      model: vision.model,
+      attributes: matchResult.attributes,
+      matches: matchResult.matches,
+      lowConfidence: matchResult.lowConfidence,
+      promptContext: matchResult.promptContext,
+    });
+  });
+
   app.post('/api/ai/reply', requireAuth, async (c) => {
     const body = await readJsonBody<{
       businessId?: string;
@@ -1533,6 +1598,8 @@ export function createWorkerApp() {
       providers?: AiProviderState[];
       deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
       useCustomStoreProvider?: boolean;
+      imageBase64?: string;
+      imageMimeType?: string;
     }>(c);
 
     if (!body.businessId || !body.customerMessage || !body.knowledge) {
@@ -1554,6 +1621,26 @@ export function createWorkerApp() {
       );
     }
 
+    let visualSearchContext: string | undefined;
+    if (body.imageBase64 && body.imageMimeType) {
+      const catalog = body.products ?? [];
+      const vision = await analyzeProductImageWithGemini({
+        imageBase64: body.imageBase64,
+        mimeType: body.imageMimeType,
+        catalogCategories: Array.from(new Set(catalog.map((p) => p.category).filter(Boolean))),
+      });
+      if (vision.ok && vision.attributes) {
+        visualSearchContext = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+          maxResults: body.aiSettings?.maxRecommendations ?? 3,
+          hideOutOfStock: body.aiSettings?.hideOutOfStockRecommendations !== false,
+          showPrices: body.aiSettings?.showProductPrices !== false,
+        }).promptContext;
+      } else {
+        visualSearchContext =
+          'Visual Product Search: Customer attached an image, but automatic visual analysis is unavailable. Ask politely for product details rather than guessing.';
+      }
+    }
+
     const sanitizedMsg = sanitizeCustomerMessage(body.customerMessage);
     const systemInstruction = buildGroundedSystemInstruction({
       language: body.language || body.aiSettings?.defaultLanguage || 'ar',
@@ -1562,6 +1649,7 @@ export function createWorkerApp() {
       aiSettings: body.aiSettings,
       deliveryAreas: body.deliveryAreas,
       customerMessage: sanitizedMsg,
+      visualSearchContext,
     });
 
     if (body.useCustomStoreProvider) {
@@ -1660,6 +1748,8 @@ export function createWorkerApp() {
       knowledge?: BusinessKnowledge;
       aiSettings?: AiSettings;
       deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+      imageBase64?: string;
+      imageMimeType?: string;
     }>(c);
 
     if (!body.businessId || !body.customerMessage || !body.knowledge) {
@@ -1681,6 +1771,26 @@ export function createWorkerApp() {
       );
     }
 
+    let visualSearchContext: string | undefined;
+    if (body.imageBase64 && body.imageMimeType) {
+      const catalog = body.products ?? [];
+      const vision = await analyzeProductImageWithGemini({
+        imageBase64: body.imageBase64,
+        mimeType: body.imageMimeType,
+        catalogCategories: Array.from(new Set(catalog.map((p) => p.category).filter(Boolean))),
+      });
+      if (vision.ok && vision.attributes) {
+        visualSearchContext = matchCatalogProductsByVisualAttributes(catalog, vision.attributes, {
+          maxResults: body.aiSettings?.maxRecommendations ?? 3,
+          hideOutOfStock: body.aiSettings?.hideOutOfStockRecommendations !== false,
+          showPrices: body.aiSettings?.showProductPrices !== false,
+        }).promptContext;
+      } else {
+        visualSearchContext =
+          'Visual Product Search: Customer attached an image, but automatic visual analysis is unavailable. Ask politely for product details rather than guessing.';
+      }
+    }
+
     const sanitizedMsg = sanitizeCustomerMessage(body.customerMessage);
     const systemInstruction = buildGroundedSystemInstruction({
       language: body.language || body.aiSettings?.defaultLanguage || 'ar',
@@ -1689,6 +1799,7 @@ export function createWorkerApp() {
       aiSettings: body.aiSettings,
       deliveryAreas: body.deliveryAreas,
       customerMessage: sanitizedMsg,
+      visualSearchContext,
     });
 
     return createWorkerSseResponse(() =>
@@ -1784,7 +1895,7 @@ export function createWorkerApp() {
     });
     await recordAiLatencyMetric({
       providerId: 'gemini',
-      model: 'gemini-3.5-transcribe',
+      model: result.result?.model || 'gemini-3.5-transcribe',
       endpoint: 'voice_stt',
       latencyMs: Date.now() - startedAt,
       success: result.ok,
@@ -1823,7 +1934,11 @@ export function createWorkerApp() {
     });
     if (!tts.ok || !tts.wavBytes) {
       return c.json(
-        { ok: false, error: tts.error || 'Speech synthesis failed.' },
+        {
+          ok: false,
+          fallbackClientTts: tts.status === 501,
+          error: tts.error || 'Speech synthesis unavailable.',
+        },
         asStatus(tts.status, 503)
       );
     }

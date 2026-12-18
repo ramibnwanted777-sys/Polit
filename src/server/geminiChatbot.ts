@@ -1,3 +1,4 @@
+import { extractSvgBlockFromText } from '../shared/svgLayers';
 import type { GeminiChatModelId } from '../shared/types';
 import type { ChatTurnPayload } from '../shared/geminiChat';
 import { invokeProviderChat, invokeProviderChatStream } from './providers';
@@ -68,11 +69,12 @@ export async function generateLayeredSvgDraftWithGemini(params: {
 }): Promise<{
   ok: boolean;
   status: number;
+  svg?: string;
   svgContent?: string;
   error?: string;
 }> {
-  const systemInstruction = `You are an expert SVG designer and UI engineer. Generate clean, valid SVG code based on the user request. Return ONLY the raw <svg>...</svg> XML string, with no markdown code blocks, no explanations, no HTML wrapping. Include viewBox, width, height, and distinct <g id="layer_..."> groups with data-layer-name attributes.`;
-  
+  const systemInstruction = `You are an expert SVG designer and UI engineer. Generate clean, valid SVG code based on the user request. Return ONLY the raw <svg>...</svg> XML string, with no markdown code blocks, no explanations, no HTML wrapping. Include viewBox, width, height, and distinct <g id="layer_..."> groups with data-layer-name attributes. Aspect ratio hint: ${params.aspectRatio || '16:9'}.`;
+
   const result = await invokeProviderChat({
     businessId: 'server_global',
     providerId: 'gemini',
@@ -84,25 +86,13 @@ export async function generateLayeredSvgDraftWithGemini(params: {
   if (!result.ok || !result.text) {
     return {
       ok: false,
-      status: 500,
+      status: result.errorClass === 'AUTH_ERROR' ? 401 : result.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 429 : 500,
       error: result.errorMessage || 'Failed to generate SVG draft.',
     };
   }
 
-  let svg = result.text.trim();
-  if (svg.startsWith('```xml')) {
-    svg = svg.slice(6);
-  } else if (svg.startsWith('```svg')) {
-    svg = svg.slice(6);
-  } else if (svg.startsWith('```')) {
-    svg = svg.slice(3);
-  }
-  if (svg.endsWith('```')) {
-    svg = svg.slice(0, -3);
-  }
-  svg = svg.trim();
-
-  if (!svg.startsWith('<svg')) {
+  const svg = extractSvgBlockFromText(result.text);
+  if (!svg || !svg.toLowerCase().startsWith('<svg')) {
     return {
       ok: false,
       status: 500,
@@ -113,6 +103,7 @@ export async function generateLayeredSvgDraftWithGemini(params: {
   return {
     ok: true,
     status: 200,
+    svg,
     svgContent: svg,
   };
 }

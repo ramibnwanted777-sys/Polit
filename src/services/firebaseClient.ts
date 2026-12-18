@@ -406,31 +406,12 @@ export async function createBusinessInFirestore(business: {
       updatedAt: serverTimestamp(),
     });
 
-    // Also initialize 14-day Free Starter trialing subscription in Firestore
-    const start = new Date();
-    const expires = new Date(start.getTime() + 14 * 24 * 60 * 60 * 1000);
-    const subRef = doc(db, 'businessSubscriptions', business.id);
-    const existingSub = await getDoc(subRef);
-    if (!existingSub.exists()) {
-      await setDoc(subRef, {
-        id: business.id,
-        businessId: business.id,
-        businessName: clampString(business.name, 140),
-        ownerId: business.ownerId,
-        ownerEmail: clampString(business.ownerEmail || auth.currentUser?.email || '', 254),
-        planId: 'free',
-        planName: 'Free Starter',
-        status: 'trialing',
-        billingCycle: 'monthly',
-        startDate: Timestamp.fromDate(start),
-        expiresAt: Timestamp.fromDate(expires),
-        pricePaid: 0,
-        currency: normalizeCurrency(business.currency),
-        autoRenew: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    // Initialize Free Starter trial subscription via platform settings (7-day default + anti-abuse check)
+    await loadBusinessSubscriptionFromFirestore(business.id, {
+      ownerId: business.ownerId,
+      businessName: business.name,
+      ownerEmail: business.ownerEmail || auth.currentUser?.email || '',
+    });
 
     // Fire-and-forget sync to server registry with verified ID token
     void (auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(''))
@@ -497,6 +478,24 @@ export async function loadBusinessProductsFromFirestore(businessId: string) {
   }
 }
 
+function sanitizeFirestoreProductImage(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 155000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject invalid URL
+  }
+  return undefined;
+}
+
 export async function saveProductToFirestore(businessId: string, product: {
   id: string;
   name: string;
@@ -509,9 +508,23 @@ export async function saveProductToFirestore(businessId: string, product: {
   available: boolean;
   sizes: string[];
   colors: string[];
+  imageUrl?: string;
+  images?: string[];
 }, isNew: boolean) {
   const path = `businesses/${businessId}/products/${product.id}`;
   try {
+    const rawImages = Array.isArray(product.images) ? product.images : [];
+    const safeImages = rawImages
+      .map((u) => sanitizeFirestoreProductImage(u))
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 4);
+    const safePrimary =
+      sanitizeFirestoreProductImage(product.imageUrl) || safeImages[0];
+    if (safePrimary && !safeImages.includes(safePrimary)) {
+      safeImages.unshift(safePrimary);
+    }
+    const finalImages = safeImages.slice(0, 4);
+
     const payload = {
       businessId,
       name: clampString(product.name, 160),
@@ -524,6 +537,8 @@ export async function saveProductToFirestore(businessId: string, product: {
       available: product.available,
       sizes: product.sizes.slice(0, 20),
       colors: product.colors.slice(0, 20),
+      ...(safePrimary ? { imageUrl: safePrimary } : {}),
+      ...(finalImages.length > 0 ? { images: finalImages } : { images: [] }),
       updatedAt: serverTimestamp(),
       ...(isNew ? { createdAt: serverTimestamp() } : {}),
     };

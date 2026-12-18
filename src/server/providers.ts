@@ -6,6 +6,10 @@ import {
   type ProviderErrorClass,
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
+import {
+  normalizeExtractedImageAttributes,
+  type ExtractedImageProductAttributes,
+} from '../shared/visualSearch';
 import { getBusinessProviderKey } from './cryptoVault';
 import { getEnvVar } from './runtimeEnv';
 
@@ -929,4 +933,241 @@ export async function* invokeProviderChatStream(params: {
       errorMessage: single.errorMessage || 'Streaming failed',
     };
   }
+}
+
+const ALLOWED_VISION_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_VISION_IMAGE_BYTES = 4 * 1024 * 1024;
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function estimateBase64Bytes(base64Clean: string): number {
+  const padding = base64Clean.endsWith('==') ? 2 : base64Clean.endsWith('=') ? 1 : 0;
+  return Math.floor((base64Clean.length * 3) / 4) - padding;
+}
+
+export async function fetchSafeRemoteAttachment(
+  rawUrl: string,
+  options: {
+    expectedKind: 'image' | 'audio';
+    maxBytes: number;
+    timeoutMs?: number;
+  }
+): Promise<{
+  ok: boolean;
+  base64?: string;
+  mimeType?: string;
+  byteLength?: number;
+  error?: string;
+}> {
+  let parsed: URL;
+  try {
+    parsed = new URL((rawUrl || '').trim());
+  } catch {
+    return { ok: false, error: 'Invalid attachment URL.' };
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return { ok: false, error: 'Attachment URL must use clean HTTPS.' };
+  }
+  if (isPrivateOrLocalHostname(parsed.hostname)) {
+    return { ok: false, error: 'Blocked unsafe attachment host.' };
+  }
+
+  const timeoutMs = options.timeoutMs ?? 10000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Attachment download failed (HTTP ${res.status}).` };
+    }
+
+    const declaredLen = Number(res.headers.get('content-length') || 0);
+    if (declaredLen > options.maxBytes) {
+      return { ok: false, error: `Attachment exceeds ${Math.round(options.maxBytes / (1024 * 1024))}MB limit.` };
+    }
+
+    const rawMime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const expectedPrefix = `${options.expectedKind}/`;
+    const isExpectedMime = rawMime.startsWith(expectedPrefix);
+    const isGenericOctet = !rawMime || rawMime === 'application/octet-stream';
+    if (!isExpectedMime && !isGenericOctet) {
+      return { ok: false, error: `Unexpected attachment content-type "${rawMime}".` };
+    }
+
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength <= 16) {
+      return { ok: false, error: 'Attachment payload is empty.' };
+    }
+    if (buf.byteLength > options.maxBytes) {
+      return { ok: false, error: `Attachment exceeds ${Math.round(options.maxBytes / (1024 * 1024))}MB limit.` };
+    }
+
+    const bytes = new Uint8Array(buf);
+    const fallbackMime = options.expectedKind === 'image' ? 'image/jpeg' : 'audio/mpeg';
+    return {
+      ok: true,
+      base64: uint8ToBase64(bytes),
+      mimeType: isExpectedMime ? rawMime : fallbackMime,
+      byteLength: bytes.byteLength,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Attachment download failed.';
+    return {
+      ok: false,
+      error: /abort/i.test(msg) ? 'Attachment download timed out.' : msg,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function analyzeProductImageWithGemini(params: {
+  imageBase64: string;
+  mimeType: string;
+  catalogCategories?: string[];
+  overrideApiKey?: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  attributes?: ExtractedImageProductAttributes;
+  model?: string;
+  error?: string;
+}> {
+  const cleanMime = (params.mimeType || '').split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_VISION_IMAGE_MIMES.has(cleanMime)) {
+    return { ok: false, status: 400, error: `Unsupported image type: ${cleanMime || 'unknown'}` };
+  }
+
+  const normalizedMime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+  const cleanBase64 = (params.imageBase64 || '')
+    .trim()
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+
+  if (!cleanBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+    return { ok: false, status: 400, error: 'Invalid base64 image payload.' };
+  }
+
+  const approxBytes = estimateBase64Bytes(cleanBase64);
+  if (approxBytes < 16 || approxBytes > MAX_VISION_IMAGE_BYTES) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Image must be between 16 bytes and 4MB.',
+    };
+  }
+
+  const ai = createGeminiClient(params.overrideApiKey);
+  if (!ai) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'GEMINI_API_KEY is not configured on the server for visual product search.',
+    };
+  }
+
+  const categoryHint =
+    params.catalogCategories && params.catalogCategories.length > 0
+      ? `Store catalog categories for reference: ${params.catalogCategories.slice(0, 20).join(', ')}.`
+      : '';
+
+  const prompt = [
+    'Analyze this customer product photo for e-commerce catalog matching.',
+    categoryHint,
+    'Extract only visually observable attributes: product category, dominant colors, descriptive keywords (English, French, and Arabic terms if relevant), short visual description, and confidence (0.0 to 1.0).',
+    'Never guess prices, brand names not clearly printed, or SKU codes.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  let lastError = 'Visual analysis failed.';
+
+  for (const model of candidateModels) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const interactionPromise = ai.interactions.create({
+        model,
+        input: [
+          {
+            type: 'image',
+            mime_type: normalizedMime,
+            data: cleanBase64,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              category: { type: 'string' },
+              colors: { type: 'array', items: { type: 'string' } },
+              keywords: { type: 'array', items: { type: 'string' } },
+              description: { type: 'string' },
+              confidence: { type: 'number' },
+            },
+            required: ['category', 'colors', 'keywords', 'description', 'confidence'],
+          },
+        },
+        store: false,
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini vision request timed out.')), 12000);
+      });
+
+      const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        lastError = `Empty visual analysis response from ${model}.`;
+        continue;
+      }
+
+      const attributes = normalizeExtractedImageAttributes(rawText);
+      return {
+        ok: true,
+        status: 200,
+        attributes,
+        model,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Visual analysis failed.';
+      if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(lastError)) {
+        return { ok: false, status: 403, error: lastError };
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: false,
+    status: /RESOURCE_EXHAUSTED|429/i.test(lastError) ? 429 : 502,
+    error: lastError,
+  };
 }

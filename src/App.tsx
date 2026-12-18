@@ -385,22 +385,33 @@ export function AppContent() {
             loadBusinessProductsFromFirestore(bizId),
             loadBusinessConversationsAndIntegrationsFromFirestore(bizId).catch(() => null),
           ]);
-          const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => ({
-            id: String(p.id),
-            businessId: String(p.businessId || bizId),
-            name: String(p.name || ''),
-            description: String(p.description || ''),
-            sku: String(p.sku || ''),
-            category: String(p.category || ''),
-            price: Number(p.price || 0),
-            salePrice: typeof p.salePrice === 'number' ? p.salePrice : undefined,
-            stockQuantity: Number(p.stockQuantity || 0),
-            available: Boolean(p.available),
-            sizes: Array.isArray(p.sizes) ? (p.sizes as string[]) : [],
-            colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          }));
+          const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => {
+            const imgs = Array.isArray(p.images)
+              ? (p.images as string[]).filter((u) => typeof u === 'string' && u.length > 0).slice(0, 4)
+              : [];
+            const primaryImg =
+              typeof p.imageUrl === 'string' && p.imageUrl.length > 0
+                ? p.imageUrl
+                : imgs[0];
+            return {
+              id: String(p.id),
+              businessId: String(p.businessId || bizId),
+              name: String(p.name || ''),
+              description: String(p.description || ''),
+              sku: String(p.sku || ''),
+              category: String(p.category || ''),
+              price: Number(p.price || 0),
+              salePrice: typeof p.salePrice === 'number' ? p.salePrice : undefined,
+              stockQuantity: Number(p.stockQuantity || 0),
+              available: Boolean(p.available),
+              sizes: Array.isArray(p.sizes) ? (p.sizes as string[]) : [],
+              colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
+              imageUrl: primaryImg,
+              images: imgs.length > 0 ? imgs : primaryImg ? [primaryImg] : [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+          });
           const ws = buildCloudStarterWorkspace(b, user, language, products, cloudMessenger);
           setWorkspace(ws);
           setShowOnboarding(!ws.business.onboardingCompleted);

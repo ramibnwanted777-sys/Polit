@@ -197,15 +197,17 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         svg?: string;
+        svgContent?: string;
         error?: string;
       };
-      if (!res.ok || !data.ok || !data.svg) {
+      const returnedSvg = data.svg || data.svgContent;
+      if (!res.ok || !data.ok || !returnedSvg) {
         const msg = formatGeminiClientError(res.status, data.error || '', language);
         setErrorMsg(msg);
         onToast(msg, 'error');
         return;
       }
-      const safeSvg = sanitizeSvgStrict(data.svg);
+      const safeSvg = sanitizeSvgStrict(returnedSvg);
       setActiveDesignId(null);
       setDesignTitle(prompt.trim().slice(0, 60));
       setRawSvg(safeSvg);

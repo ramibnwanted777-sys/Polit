@@ -1204,6 +1204,79 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               />
             </div>
 
+            {/* Store-Controlled Product Recommendation Settings (Stage 7) */}
+            <div className="space-y-3 pt-3 border-t border-[#E5E7EB] dark:border-[#263247]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar'
+                      ? 'التحكم بتوصيات المنتجات من الكتالوج'
+                      : language === 'fr'
+                      ? 'Recommandations produits depuis le catalogue'
+                      : 'Catalog Product Recommendations'}
+                  </div>
+                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                    {language === 'ar'
+                      ? 'يوصي الموظف الذكي بالمنتجات الحقيقية فقط وفق القواعد التي تحددها.'
+                      : 'AI only suggests real catalog items matching the rules below.'}
+                  </div>
+                </div>
+                <SelectField
+                  label={language === 'ar' ? 'الحد الأقصى للترشيحات' : 'Max items'}
+                  value={String(aiSettings.maxRecommendations ?? 3)}
+                  onChange={(e) =>
+                    updateAi({
+                      maxRecommendations: Math.min(5, Math.max(1, Number(e.target.value) || 3)),
+                    })
+                  }
+                >
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="5">5</option>
+                </SelectField>
+              </div>
+              <ToggleSwitch
+                checked={aiSettings.recommendProducts !== false}
+                onChange={(v) => updateAi({ recommendProducts: v })}
+                label={
+                  language === 'ar'
+                    ? 'اقتراح منتجات مشابهة أو مناسبة للعميل'
+                    : 'Recommend Matching Catalog Products'
+                }
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <ToggleSwitch
+                  checked={aiSettings.showProductPrices !== false}
+                  onChange={(v) => updateAi({ showProductPrices: v })}
+                  label={language === 'ar' ? 'إظهار الأسعار الحقيقية' : 'Include Real Prices'}
+                />
+                <ToggleSwitch
+                  checked={aiSettings.showProductImages !== false}
+                  onChange={(v) => updateAi({ showProductImages: v })}
+                  label={language === 'ar' ? 'استخدام صور المنتجات' : 'Include Product Photos'}
+                />
+                <ToggleSwitch
+                  checked={aiSettings.hideOutOfStockRecommendations !== false}
+                  onChange={(v) => updateAi({ hideOutOfStockRecommendations: v })}
+                  label={
+                    language === 'ar'
+                      ? 'إخفاء المنتجات غير المتوفرة'
+                      : 'Hide Out-of-Stock Items'
+                  }
+                />
+                <ToggleSwitch
+                  checked={Boolean(aiSettings.prioritizePromos)}
+                  onChange={(v) => updateAi({ prioritizePromos: v })}
+                  label={
+                    language === 'ar'
+                      ? 'أولوية العروض والتخفيضات'
+                      : 'Prioritize Sale / Promo Items'
+                  }
+                />
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085] dark:text-[#A8B3C7]">
               <div className="flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#FF7A36]" />

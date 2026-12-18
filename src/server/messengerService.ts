@@ -8,6 +8,7 @@ import type {
   Message,
   Product,
 } from '../shared/types';
+import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import {
   fetchFacebookSenderProfile,
   findConnectionByPageId,
@@ -21,7 +22,9 @@ import {
   setServerDoc,
 } from './firestoreRest';
 import { buildGroundedSystemInstruction, runPlatformAiChat } from './platformAiManager';
+import { analyzeProductImageWithGemini, fetchSafeRemoteAttachment } from './providers';
 import { enforceBusinessSubscription } from './superAdminSystem';
+import { transcribeVoiceAudio } from './voiceService';
 
 const STORE_CONTEXTS_COLLECTION = 'storeContexts';
 const MESSENGER_INBOXES_COLLECTION = 'messengerInboxes';
@@ -291,6 +294,14 @@ export async function recordAndSendMessengerReply(params: {
   };
 }
 
+export interface MetaMessagingAttachment {
+  type?: string;
+  payload?: {
+    url?: string;
+    is_reusable?: boolean;
+  };
+}
+
 export interface MetaMessagingEvent {
   sender?: { id?: string };
   recipient?: { id?: string };
@@ -299,7 +310,7 @@ export interface MetaMessagingEvent {
     mid?: string;
     text?: string;
     is_echo?: boolean;
-    attachments?: { type?: string }[];
+    attachments?: MetaMessagingAttachment[];
   };
   postback?: {
     mid?: string;
@@ -388,12 +399,16 @@ export async function processMetaMessengerWebhookPayload(
         continue;
       }
 
-      const rawText =
+      const attachments = Array.isArray(evt.message?.attachments) ? evt.message.attachments : [];
+      const firstAudio = attachments.find((a) => a?.type === 'audio' && a?.payload?.url);
+      const firstImage = attachments.find((a) => a?.type === 'image' && a?.payload?.url);
+
+      let rawText =
         evt.message?.text?.trim() ||
         evt.postback?.title?.trim() ||
         evt.postback?.payload?.trim() ||
-        (evt.message?.attachments?.length
-          ? `[Customer sent ${evt.message.attachments[0]?.type || 'attachment'}]`
+        (attachments.length > 0
+          ? `[Customer sent ${attachments[0]?.type || 'attachment'}]`
           : '');
 
       if (!rawText) continue;
@@ -409,7 +424,39 @@ export async function processMetaMessengerWebhookPayload(
         continue;
       }
 
-      const inbox = await getBusinessMessengerInbox(businessId);
+      const [inbox, latestConn, storeCtx] = await Promise.all([
+        getBusinessMessengerInbox(businessId),
+        getChannelConnectionRecord(businessId, 'messenger'),
+        getStoreContext(businessId),
+      ]);
+
+      // Transcribe incoming audio attachment before saving customer message
+      if (firstAudio?.payload?.url) {
+        const downloadedAudio = await fetchSafeRemoteAttachment(firstAudio.payload.url, {
+          expectedKind: 'audio',
+          maxBytes: 5 * 1024 * 1024,
+          timeoutMs: 10000,
+        });
+        if (downloadedAudio.ok && downloadedAudio.base64 && downloadedAudio.mimeType) {
+          const sttRes = await transcribeVoiceAudio({
+            businessId,
+            audioBase64: downloadedAudio.base64,
+            mimeType: downloadedAudio.mimeType,
+            languageHint: storeCtx?.language,
+          });
+          if (sttRes.ok && (sttRes.result?.normalizedText || sttRes.result?.text)) {
+            const transcriptText = sttRes.result.normalizedText || sttRes.result.text || '';
+            rawText = evt.message?.text?.trim()
+              ? `${evt.message.text.trim()}\n[Voice Note]: ${transcriptText}`
+              : `[Voice Note]: ${transcriptText}`;
+          } else {
+            rawText = evt.message?.text?.trim()
+              ? `${evt.message.text.trim()}\n[Voice Note could not be transcribed automatically]`
+              : '[Customer sent audio — automatic transcription unavailable]';
+          }
+        }
+      }
+
       const existingConv = inbox.conversations.find(
         (c) => c.externalParticipantId === senderPsid
       );
@@ -449,10 +496,6 @@ export async function processMetaMessengerWebhookPayload(
       await saveBusinessMessengerInbox(inbox);
       summary.processedMessages += 1;
 
-      const [latestConn, storeCtx] = await Promise.all([
-        getChannelConnectionRecord(businessId, 'messenger'),
-        getStoreContext(businessId),
-      ]);
       const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
       const aiSettingsEnabled =
         !storeCtx?.aiSettings ||
@@ -471,6 +514,40 @@ export async function processMetaMessengerWebhookPayload(
         continue;
       }
 
+      let visualSearchContext: string | undefined;
+      if (firstImage?.payload?.url) {
+        const downloadedImage = await fetchSafeRemoteAttachment(firstImage.payload.url, {
+          expectedKind: 'image',
+          maxBytes: 4 * 1024 * 1024,
+          timeoutMs: 10000,
+        });
+        if (downloadedImage.ok && downloadedImage.base64 && downloadedImage.mimeType) {
+          const categories = Array.from(
+            new Set((storeCtx?.products ?? []).map((p) => p.category).filter(Boolean))
+          );
+          const visionRes = await analyzeProductImageWithGemini({
+            imageBase64: downloadedImage.base64,
+            mimeType: downloadedImage.mimeType,
+            catalogCategories: categories,
+          });
+          if (visionRes.ok && visionRes.attributes) {
+            const visualMatch = matchCatalogProductsByVisualAttributes(
+              storeCtx?.products ?? [],
+              visionRes.attributes,
+              {
+                maxResults: storeCtx?.aiSettings?.maxRecommendations ?? 3,
+                hideOutOfStock: storeCtx?.aiSettings?.hideOutOfStockRecommendations !== false,
+                showPrices: storeCtx?.aiSettings?.showProductPrices !== false,
+              }
+            );
+            visualSearchContext = visualMatch.promptContext;
+          } else {
+            visualSearchContext =
+              'Visual Product Search: Customer sent an image, but automatic visual matching failed or is unavailable. Do NOT guess the product; ask politely for the product name or code.';
+          }
+        }
+      }
+
       const knowledge =
         storeCtx?.knowledge || buildFallbackKnowledge(businessId, connection.accountName);
       const systemInstruction = buildGroundedSystemInstruction({
@@ -480,6 +557,7 @@ export async function processMetaMessengerWebhookPayload(
         aiSettings: storeCtx?.aiSettings,
         deliveryAreas: storeCtx?.deliveryAreas,
         customerMessage: rawText,
+        visualSearchContext,
       });
 
       const recentHistory = conv.messages
@@ -513,8 +591,9 @@ export async function processMetaMessengerWebhookPayload(
         text: aiResult.text,
         senderType: 'ai',
         providerUsed: 'platform_ai',
-        explanation:
-          'Automated Messenger reply grounded in store products, prices, and policies.',
+        explanation: visualSearchContext
+          ? 'Automated Messenger reply grounded in visual catalog matching, store prices, and policies.'
+          : 'Automated Messenger reply grounded in store products, prices, and policies.',
       });
 
       if (sendOutcome.ok) {

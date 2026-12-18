@@ -374,23 +374,32 @@ export async function loadProductsFromSupabase(storeId: string): Promise<Product
     .eq('store_id', storeId)
     .order('created_at', { ascending: false });
   if (error || !data) return [];
-  return data.map((row) => ({
-    id: String(row.id),
-    businessId: String(row.store_id || storeId),
-    name: String(row.name || ''),
-    description: String(row.description || ''),
-    sku: String(row.sku || ''),
-    category: String(row.category || ''),
-    price: Number(row.price || 0),
-    salePrice: typeof row.sale_price === 'number' ? row.sale_price : undefined,
-    stockQuantity: Number(row.stock_quantity || 0),
-    available: row.available !== false,
-    sizes: Array.isArray(row.sizes) ? (row.sizes as string[]) : [],
-    colors: Array.isArray(row.colors) ? (row.colors as string[]) : [],
-    imageUrl: row.image_url ? String(row.image_url) : undefined,
-    createdAt: String(row.created_at || new Date().toISOString()),
-    updatedAt: String(row.updated_at || new Date().toISOString()),
-  }));
+  return data.map((row) => {
+    const primaryUrl = row.image_url ? String(row.image_url) : undefined;
+    const rawImgs = Array.isArray(row.images)
+      ? (row.images as string[]).filter((u) => typeof u === 'string' && u.length > 0).slice(0, 4)
+      : primaryUrl
+      ? [primaryUrl]
+      : [];
+    return {
+      id: String(row.id),
+      businessId: String(row.store_id || storeId),
+      name: String(row.name || ''),
+      description: String(row.description || ''),
+      sku: String(row.sku || ''),
+      category: String(row.category || ''),
+      price: Number(row.price || 0),
+      salePrice: typeof row.sale_price === 'number' ? row.sale_price : undefined,
+      stockQuantity: Number(row.stock_quantity || 0),
+      available: row.available !== false,
+      sizes: Array.isArray(row.sizes) ? (row.sizes as string[]) : [],
+      colors: Array.isArray(row.colors) ? (row.colors as string[]) : [],
+      imageUrl: primaryUrl || rawImgs[0],
+      images: rawImgs,
+      createdAt: String(row.created_at || new Date().toISOString()),
+      updatedAt: String(row.updated_at || new Date().toISOString()),
+    };
+  });
 }
 
 export async function upsertProductInSupabase(
@@ -401,6 +410,7 @@ export async function upsertProductInSupabase(
   if (!client) {
     return { ok: false, error: 'Supabase is not configured.' };
   }
+  const primaryImage = product.imageUrl || product.images?.[0] || null;
   const { data, error } = await client
     .from('products')
     .upsert({
@@ -416,7 +426,7 @@ export async function upsertProductInSupabase(
       available: product.available,
       sizes: product.sizes,
       colors: product.colors,
-      image_url: product.imageUrl ?? null,
+      image_url: primaryImage,
       updated_at: new Date().toISOString(),
     })
     .select('*')

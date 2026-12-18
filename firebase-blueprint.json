@@ -113,6 +113,8 @@
         "available": { "type": "boolean" },
         "sizes": { "type": "array" },
         "colors": { "type": "array" },
+        "imageUrl": { "type": "string", "maxLength": 160000 },
+        "images": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

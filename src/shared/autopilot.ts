@@ -329,6 +329,12 @@ export function generateAutoAiProfile(
     restrictedSubjects: restrictedByLang[lang],
     escalationRules: escalationByLang[lang],
     requireHumanApproval: true,
+    recommendProducts: workspace.aiSettings.recommendProducts ?? true,
+    maxRecommendations: workspace.aiSettings.maxRecommendations ?? 3,
+    showProductPrices: workspace.aiSettings.showProductPrices ?? true,
+    showProductImages: workspace.aiSettings.showProductImages ?? true,
+    hideOutOfStockRecommendations: workspace.aiSettings.hideOutOfStockRecommendations ?? true,
+    prioritizePromos: workspace.aiSettings.prioritizePromos ?? false,
     updatedAt: new Date().toISOString(),
   };
 }
