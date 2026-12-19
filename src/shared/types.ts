@@ -114,6 +114,16 @@ export interface Business {
   workingHours: string;
   deliveryAreas: DeliveryArea[];
   offersDelivery?: boolean;
+  logoUrl?: string;
+  ownerName?: string;
+  email?: string;
+  phone?: string;
+  country?: string;
+  wilaya?: string;
+  city?: string;
+  address?: string;
+  returnPolicy?: string;
+  exchangePolicy?: string;
   timezone?: string;
   uiMode?: UiMode;
   autoPilotConfiguredAt?: string;

@@ -115,6 +115,20 @@ service cloud.firestore {
         (!('onboardingStep' in data) || (data.onboardingStep is number && data.onboardingStep >= 1 && data.onboardingStep <= 13)) &&
         (!('isSuspended' in data) || data.isSuspended is bool) &&
         (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400)) &&
+        (!('workingHours' in data) || (data.workingHours is string && data.workingHours.size() <= 400)) &&
+        (!('offersDelivery' in data) || data.offersDelivery is bool) &&
+        (!('deliveryAreas' in data) || (data.deliveryAreas is list && data.deliveryAreas.size() <= 100)) &&
+        (!('uiMode' in data) || data.uiMode in ['simple', 'advanced']) &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 160000)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('wilaya' in data) || (data.wilaya is string && data.wilaya.size() <= 80)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+        (!('returnPolicy' in data) || (data.returnPolicy is string && data.returnPolicy.size() <= 1500)) &&
+        (!('exchangePolicy' in data) || (data.exchangePolicy is string && data.exchangePolicy.size() <= 1500)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -237,6 +251,17 @@ service cloud.firestore {
         (!('dailyMessageLimit' in data) || (data.dailyMessageLimit is number && data.dailyMessageLimit >= 1 && data.dailyMessageLimit <= 100000)) &&
         (!('maxTurns' in data) || (data.maxTurns is number && data.maxTurns >= 1 && data.maxTurns <= 100)) &&
         data.requireHumanApproval is bool &&
+        (!('autoDetectCustomerLanguage' in data) || data.autoDetectCustomerLanguage is bool) &&
+        (!('welcomeMessage' in data) || (data.welcomeMessage is string && data.welcomeMessage.size() <= 1000)) &&
+        (!('businessInstructions' in data) || (data.businessInstructions is string && data.businessInstructions.size() <= 2000)) &&
+        (!('restrictedSubjects' in data) || (data.restrictedSubjects is string && data.restrictedSubjects.size() <= 2000)) &&
+        (!('escalationRules' in data) || (data.escalationRules is string && data.escalationRules.size() <= 2000)) &&
+        (!('recommendProducts' in data) || data.recommendProducts is bool) &&
+        (!('maxRecommendations' in data) || (data.maxRecommendations is number && data.maxRecommendations >= 1 && data.maxRecommendations <= 5)) &&
+        (!('showProductPrices' in data) || data.showProductPrices is bool) &&
+        (!('showProductImages' in data) || data.showProductImages is bool) &&
+        (!('hideOutOfStockRecommendations' in data) || data.hideOutOfStockRecommendations is bool) &&
+        (!('prioritizePromos' in data) || data.prioritizePromos is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -272,6 +297,10 @@ service cloud.firestore {
         (!('returnsPolicy' in data) || (data.returnsPolicy is string && data.returnsPolicy.size() <= 1500)) &&
         (!('refundPolicy' in data) || (data.refundPolicy is string && data.refundPolicy.size() <= 1500)) &&
         (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 2000)) &&
+        (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 254)) &&
+        (!('supportedLanguages' in data) || (data.supportedLanguages is list && data.supportedLanguages.size() <= 3 && (data.supportedLanguages.size() == 0 || data.supportedLanguages[0] in ['ar', 'fr', 'en']))) &&
+        (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30)) &&
         data.updatedAt is timestamp;
     }
 
@@ -661,7 +690,7 @@ service cloud.firestore {
         isValidBusiness(incoming(), businessId) &&
         incoming().ownerId == request.auth.uid &&
         incoming().keys().hasAll(['id', 'ownerId', 'name', 'language', 'currency', 'onboardingCompleted', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['id', 'ownerId', 'name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'ownerId', 'name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'workingHours', 'offersDelivery', 'deliveryAreas', 'uiMode', 'logoUrl', 'ownerName', 'email', 'phone', 'country', 'wilaya', 'city', 'address', 'returnPolicy', 'exchangePolicy', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(businessId) &&
         isValidBusiness(incoming(), businessId) &&
@@ -670,7 +699,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'updatedAt'])) ||
+          (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'language', 'currency', 'onboardingCompleted', 'onboardingStep', 'workingHours', 'offersDelivery', 'deliveryAreas', 'uiMode', 'logoUrl', 'ownerName', 'email', 'phone', 'country', 'wilaya', 'city', 'address', 'returnPolicy', 'exchangePolicy', 'updatedAt'])) ||
           (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isSuspended', 'suspendedReason', 'updatedAt']))
         );
       allow delete: if isVerified() && isValidId(businessId) && (isBusinessOwner(businessId) || isPlatformAdmin());
@@ -827,14 +856,14 @@ service cloud.firestore {
           isValidAiSettings(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().keys().hasAll(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'tone', 'requireHumanApproval', 'updatedAt']) &&
-          incoming().keys().hasOnly(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'tone', 'maxResponseLength', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']) &&
           incoming().updatedAt == request.time;
         allow update: if isVerified() && isValidId(businessId) && isValidId(settingId) &&
           isValidAiSettings(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'tone', 'maxResponseLength', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']);
       }
 
       match /aiProviders/{providerId} {
@@ -872,14 +901,14 @@ service cloud.firestore {
           isValidKnowledge(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().keys().hasAll(['businessId', 'businessName', 'updatedAt']) &&
-          incoming().keys().hasOnly(['businessId', 'businessName', 'description', 'workingHours', 'deliveryPolicy', 'returnsPolicy', 'refundPolicy', 'customInstructions', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'businessName', 'description', 'contactPhone', 'contactEmail', 'workingHours', 'deliveryPolicy', 'returnsPolicy', 'refundPolicy', 'customInstructions', 'supportedLanguages', 'faqs', 'updatedAt']) &&
           incoming().updatedAt == request.time;
         allow update: if isVerified() && isValidId(businessId) && isValidId(docId) &&
           isValidKnowledge(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'description', 'workingHours', 'deliveryPolicy', 'returnsPolicy', 'refundPolicy', 'customInstructions', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'description', 'contactPhone', 'contactEmail', 'workingHours', 'deliveryPolicy', 'returnsPolicy', 'refundPolicy', 'customInstructions', 'supportedLanguages', 'faqs', 'updatedAt']);
       }
 
       match /integrations/{integrationId} {

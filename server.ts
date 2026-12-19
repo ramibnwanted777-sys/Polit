@@ -65,6 +65,7 @@ import {
   getAdminAuditLogs,
   getAdminDashboardStats,
   getAllAdminRoles,
+  getAllRegisteredBusinesses,
   getAllPaymentRequests,
   getAllPlans,
   getAllSubscriptions,
@@ -181,6 +182,7 @@ import {
   updateSupportTicketStatus,
 } from './src/server/supportService';
 import { synthesizeSpeech, transcribeVoiceAudio } from './src/server/voiceService';
+import { getLogmothTracer, traceModelCall } from './src/server/logmothTrace';
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -577,6 +579,11 @@ app.get('/api/admin/users', requirePlatformAdmin, async (_req, res) => {
   return res.json({ ok: true, users });
 });
 
+app.get('/api/admin/businesses', requirePlatformAdmin, async (_req, res) => {
+  const businesses = await getAllRegisteredBusinesses();
+  return res.json({ ok: true, businesses });
+});
+
 app.post('/api/admin/users/status', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { uid, status, reason } = req.body as {
@@ -888,7 +895,7 @@ app.get('/api/admin/subscriptions', requirePlatformAdmin, async (_req, res) => {
   return res.json({ ok: true, subscriptions });
 });
 
-app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, async (req, res) => {
+app.post('/api/admin/subscriptions/assign', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { businessId, businessName, ownerEmail, planId, billingCycle, durationDays, notes } = req.body as {
     businessId?: string;
@@ -916,7 +923,7 @@ app.post('/api/admin/subscriptions/assign', requirePlatformAdmin, async (req, re
   return res.json({ ok: true, subscription: sub });
 });
 
-app.post('/api/admin/subscriptions/status', requirePlatformAdmin, async (req, res) => {
+app.post('/api/admin/subscriptions/status', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { businessId, status, reason, extendDays } = req.body as {
     businessId?: string;
@@ -1019,7 +1026,7 @@ app.get('/api/admin/payment-requests', requirePlatformAdmin, async (_req, res) =
   return res.json({ ok: true, requests });
 });
 
-app.post('/api/admin/payment-requests/:id/review', requirePlatformAdmin, async (req, res) => {
+app.post('/api/admin/payment-requests/:id/review', requireSuperAdmin, async (req, res) => {
   const admin = (req as Request & { adminUser?: VerifiedAdminContext }).adminUser;
   const { status, adminNotes, durationDays } = req.body as {
     status?: 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
@@ -1561,12 +1568,23 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     }
   }
 
-  const platformReply = await runPlatformAiChat({
-    businessId: verified.businessId,
-    systemInstruction,
-    userPrompt: sanitizedMsg,
-    conversationHistory,
-  });
+  const platformReply = await traceModelCall(
+    getLogmothTracer(),
+    {
+      operation: 'ai_reply',
+      model: 'platform-managed',
+      resolveModel: (reply) => reply.model || 'platform-managed',
+      resolveStatus: (reply) => (reply.ok && reply.text ? 'ok' : 'error'),
+      summary: 'Platform AI reply generated',
+    },
+    () =>
+      runPlatformAiChat({
+        businessId: verified.businessId,
+        systemInstruction,
+        userPrompt: sanitizedMsg,
+        conversationHistory,
+      })
+  );
 
   if (platformReply.ok && platformReply.text) {
     return res.json({

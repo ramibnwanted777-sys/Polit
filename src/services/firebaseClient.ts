@@ -38,6 +38,8 @@ import type {
   AdminAuditLog,
   AdminDashboardStats,
   AdminUserRecord,
+  AiSettings,
+  BusinessKnowledge,
   BusinessSubscriptionRecord,
   ChannelIntegration,
   ChannelType,
@@ -58,6 +60,12 @@ import type {
   UserAccountSummary,
 } from '../shared/types';
 
+import {
+  buildAiSettingsDocPayload,
+  buildBusinessProfilePatch,
+  buildKnowledgeDocPayload,
+  type BusinessProfilePatch,
+} from '../shared/storeProfile';
 import {
   EXPECTED_FIREBASE_PROJECT_ID,
   EXPECTED_FIREBASE_AUTH_DOMAIN,
@@ -440,25 +448,49 @@ export async function createBusinessInFirestore(business: {
 
 export async function updateBusinessInFirestore(
   businessId: string,
-  patch: {
-    name?: string;
-    category?: string;
-    description?: string;
-    language?: 'ar' | 'fr' | 'en';
-    currency?: string;
-    onboardingCompleted?: boolean;
-    onboardingStep?: number;
-  }
+  patch: Partial<BusinessProfilePatch>
 ) {
   const path = `businesses/${businessId}`;
+  const allowedKeys: Array<keyof BusinessProfilePatch> = [
+    'name',
+    'category',
+    'description',
+    'language',
+    'currency',
+    'onboardingCompleted',
+    'onboardingStep',
+    'workingHours',
+    'offersDelivery',
+    'deliveryAreas',
+    'uiMode',
+    'logoUrl',
+    'ownerName',
+    'email',
+    'phone',
+    'country',
+    'wilaya',
+    'city',
+    'address',
+    'returnPolicy',
+    'exchangePolicy',
+  ];
+  const safePatch: Record<string, unknown> = {};
+  for (const key of allowedKeys) {
+    if (patch[key] !== undefined) safePatch[key] = patch[key];
+  }
   try {
     await updateDoc(doc(db, 'businesses', businessId), {
-      ...patch,
+      ...safePatch,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+/** Persist the full merchant-editable profile using the same whitelist as Firestore rules. */
+export async function saveBusinessProfileToFirestore(businessId: string, business: Parameters<typeof buildBusinessProfilePatch>[0]) {
+  await updateBusinessInFirestore(businessId, buildBusinessProfilePatch(business));
 }
 
 export async function loadBusinessProductsFromFirestore(businessId: string) {
@@ -600,6 +632,163 @@ export async function saveOrderToFirestore(businessId: string, order: Order): Pr
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface BusinessWorkspaceExtras {
+  orders: Order[];
+  knowledge: Partial<BusinessKnowledge> | null;
+  aiSettings: Partial<AiSettings> | null;
+}
+
+export async function loadBusinessOrdersFromFirestore(businessId: string): Promise<Order[]> {
+  if (!auth.currentUser || !businessId) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'businesses', businessId, 'orders'),
+        where('businessId', '==', businessId),
+        limit(200)
+      )
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const items = Array.isArray(data.items)
+          ? (data.items as Array<Record<string, unknown>>).map((item) => ({
+              productId: String(item.productId || ''),
+              productName: String(item.productName || ''),
+              sku: String(item.sku || ''),
+              ...(item.variant ? { variant: String(item.variant) } : {}),
+              quantity: Math.max(1, Number(item.quantity) || 1),
+              unitPrice: Math.max(0, Number(item.unitPrice) || 0),
+            }))
+          : [];
+        const status = String(data.status || 'new') as Order['status'];
+        const channel = String(data.channel || 'manual') as Order['channel'];
+        return {
+          id: String(d.id),
+          businessId,
+          orderCode: String(data.orderCode || d.id),
+          ...(data.customerId ? { customerId: String(data.customerId) } : {}),
+          customerName: String(data.customerName || 'Customer'),
+          phone: String(data.phone || ''),
+          address: String(data.address || ''),
+          wilaya: String(data.wilaya || ''),
+          channel,
+          items,
+          subtotal: Math.max(0, Number(data.subtotal) || 0),
+          deliveryFee: Math.max(0, Number(data.deliveryFee) || 0),
+          total: Math.max(0, Number(data.total) || 0),
+          status,
+          ...(data.conversationId ? { conversationId: String(data.conversationId) } : {}),
+          aiExtracted: Boolean(data.aiExtracted),
+          ...(data.deliveryTrackingRef ? { deliveryTrackingRef: String(data.deliveryTrackingRef) } : {}),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        } as Order;
+      })
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  } catch {
+    // Orders are non-fatal if rules or network block a single collection read.
+    return [];
+  }
+}
+
+export async function loadBusinessWorkspaceExtrasFromFirestore(
+  businessId: string
+): Promise<BusinessWorkspaceExtras> {
+  if (!auth.currentUser || !businessId) {
+    return { orders: [], knowledge: null, aiSettings: null };
+  }
+  const [orders, knowledgeResult, settingsResult] = await Promise.all([
+    loadBusinessOrdersFromFirestore(businessId),
+    getDoc(doc(db, 'businesses', businessId, 'knowledge', 'main')).catch(() => null),
+    getDoc(doc(db, 'businesses', businessId, 'aiSettings', 'main')).catch(() => null),
+  ]);
+
+  let knowledge: Partial<BusinessKnowledge> | null = null;
+  if (knowledgeResult?.exists()) {
+    const data = knowledgeResult.data() as Record<string, unknown>;
+    const faqs = Array.isArray(data.faqs)
+      ? (data.faqs as Array<Record<string, unknown>>)
+          .map((faq, index) => ({
+            id: String(faq.id || `faq_${index + 1}`),
+            question: String(faq.question || ''),
+            answer: String(faq.answer || ''),
+          }))
+          .filter((faq) => faq.question.length > 0 && faq.answer.length > 0)
+      : [];
+    knowledge = {
+      businessName: String(data.businessName || ''),
+      description: String(data.description || ''),
+      contactPhone: String(data.contactPhone || ''),
+      contactEmail: String(data.contactEmail || ''),
+      workingHours: String(data.workingHours || ''),
+      deliveryPolicy: String(data.deliveryPolicy || ''),
+      returnsPolicy: String(data.returnsPolicy || ''),
+      refundPolicy: String(data.refundPolicy || ''),
+      customInstructions: String(data.customInstructions || ''),
+      supportedLanguages: Array.isArray(data.supportedLanguages)
+        ? (data.supportedLanguages as BusinessKnowledge['supportedLanguages'])
+        : ['ar', 'fr', 'en'],
+      faqs,
+    };
+  }
+
+  let aiSettings: Partial<AiSettings> | null = null;
+  if (settingsResult?.exists()) {
+    const data = settingsResult.data() as Record<string, unknown>;
+    aiSettings = {
+      enabled: Boolean(data.enabled),
+      autoReply: Boolean(data.autoReply),
+      suggestedReplies: data.suggestedReplies !== false,
+      defaultLanguage: (data.defaultLanguage as AiSettings['defaultLanguage']) || 'ar',
+      autoDetectCustomerLanguage: data.autoDetectCustomerLanguage !== false,
+      tone: (data.tone as AiSettings['tone']) || 'friendly',
+      maxResponseLength: Number(data.maxResponseLength) || 450,
+      welcomeMessage: String(data.welcomeMessage || ''),
+      businessInstructions: String(data.businessInstructions || ''),
+      restrictedSubjects: String(data.restrictedSubjects || ''),
+      escalationRules: String(data.escalationRules || ''),
+      dailyMessageLimit: Number(data.dailyMessageLimit) || 100,
+      maxTurns: Number(data.maxTurns) || 15,
+      requireHumanApproval: data.requireHumanApproval !== false,
+      recommendProducts: data.recommendProducts !== false,
+      maxRecommendations: Number(data.maxRecommendations) || 3,
+      showProductPrices: data.showProductPrices !== false,
+      showProductImages: data.showProductImages !== false,
+      hideOutOfStockRecommendations: data.hideOutOfStockRecommendations !== false,
+      prioritizePromos: Boolean(data.prioritizePromos),
+    };
+  }
+
+  return { orders, knowledge, aiSettings };
+}
+
+export async function saveBusinessKnowledgeAndAiSettingsToFirestore(
+  businessId: string,
+  knowledge: BusinessKnowledge,
+  aiSettings: AiSettings
+): Promise<void> {
+  if (!auth.currentUser || !businessId) return;
+  const knowledgePayload = buildKnowledgeDocPayload({ ...knowledge, businessId });
+  const settingsPayload = buildAiSettingsDocPayload({ ...aiSettings, businessId });
+  try {
+    await Promise.all([
+      setDoc(
+        doc(db, 'businesses', businessId, 'knowledge', 'main'),
+        { ...knowledgePayload, updatedAt: serverTimestamp() },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'businesses', businessId, 'aiSettings', 'main'),
+        { ...settingsPayload, updatedAt: serverTimestamp() },
+        { merge: true }
+      ),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `businesses/${businessId}/knowledge`);
   }
 }
 

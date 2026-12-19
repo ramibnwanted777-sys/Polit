@@ -432,6 +432,92 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }))
               }
             />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <InputField
+                label={language === 'ar' ? 'اسم المالك' : 'Owner Name'}
+                value={workspace.business.ownerName || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, ownerName: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'هاتف العمل' : 'Business Phone'}
+                value={workspace.business.phone || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, phone: e.target.value },
+                    knowledge: { ...prev.knowledge, contactPhone: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'البريد الإلكتروني للعمل' : 'Business Email'}
+                type="email"
+                value={workspace.business.email || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, email: e.target.value },
+                    knowledge: { ...prev.knowledge, contactEmail: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'رابط شعار المتجر' : 'Logo URL'}
+                value={workspace.business.logoUrl || ''}
+                placeholder="https://..."
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, logoUrl: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'البلد' : 'Country'}
+                value={workspace.business.country || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, country: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'الولاية' : 'Wilaya'}
+                value={workspace.business.wilaya || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, wilaya: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'المدينة' : 'City'}
+                value={workspace.business.city || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, city: e.target.value },
+                  }))
+                }
+              />
+              <InputField
+                label={language === 'ar' ? 'العنوان' : 'Address'}
+                value={workspace.business.address || ''}
+                onChange={(e) =>
+                  onUpdateWorkspace((prev) => ({
+                    ...prev,
+                    business: { ...prev.business, address: e.target.value },
+                  }))
+                }
+              />
+            </div>
             <SelectField
               label={language === 'ar' ? 'العملة الافتراضية' : 'Currency'}
               value={workspace.business.currency}
@@ -448,6 +534,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <option value="MAD">MAD</option>
               <option value="TND">TND</option>
             </SelectField>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium">
+                  {language === 'ar' ? 'سياسة الإرجاع' : 'Return Policy'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={workspace.business.returnPolicy || ''}
+                  onChange={(e) =>
+                    onUpdateWorkspace((prev) => ({
+                      ...prev,
+                      business: { ...prev.business, returnPolicy: e.target.value },
+                      knowledge: { ...prev.knowledge, returnsPolicy: e.target.value },
+                    }))
+                  }
+                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#172033] dark:text-[#F8FAFC]"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium">
+                  {language === 'ar' ? 'سياسة الاستبدال' : 'Exchange Policy'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={workspace.business.exchangePolicy || ''}
+                  onChange={(e) =>
+                    onUpdateWorkspace((prev) => ({
+                      ...prev,
+                      business: { ...prev.business, exchangePolicy: e.target.value },
+                    }))
+                  }
+                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#172033] dark:text-[#F8FAFC]"
+                />
+              </div>
+            </div>
             <Button
               variant="primary"
               onClick={() =>

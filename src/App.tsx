@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  AiSettings,
+  BusinessKnowledge,
   ChannelIntegration,
   Conversation,
   Customer,
@@ -44,6 +46,7 @@ import type {
   ThemeMode,
   UiMode,
 } from './shared/types';
+import { buildBusinessProfilePatch } from './shared/storeProfile';
 import { getTranslations } from './shared/i18n';
 import { createStarterWorkspace, type WorkspaceState } from './data/workspaceTemplates';
 import {
@@ -56,10 +59,14 @@ import {
   loadBusinessConversationsAndIntegrationsFromFirestore,
   loadBusinessProductsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
+  loadBusinessWorkspaceExtrasFromFirestore,
   loadUserBusinessesFromFirestore,
   logoutFirebaseUser,
   onAuthStateChanged,
   onIdTokenChanged,
+  resendFirebaseVerificationEmail,
+  saveBusinessKnowledgeAndAiSettingsToFirestore,
+  saveProductToFirestore,
   signInWithGooglePopup,
   syncMessengerStateToFirestore,
   testFirestoreConnection,
@@ -101,6 +108,7 @@ import {
   loadOrdersFromSupabase,
   loadConversationsFromSupabase,
   upsertOrderInSupabase,
+  upsertProductInSupabase,
   updateStoreInSupabase,
   type UserProfile,
   type StoreRecord,
@@ -166,6 +174,125 @@ class ErrorBoundary extends React.Component<
   }
 }
 
+function EmailVerificationGate({
+  language,
+  email,
+  onVerified,
+  onLogout,
+}: {
+  language: Language;
+  email: string;
+  onVerified: () => Promise<void>;
+  onLogout: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const copy = {
+    ar: {
+      title: 'أكد بريدك الإلكتروني للمتابعة',
+      body: 'أرسلنا رابط تأكيد إلى بريدك الإلكتروني. بعد الضغط على الرابط، ارجع هنا واضغط "تحققت من البريد" لبدء إعداد متجرك.',
+      resend: 'إعادة إرسال رابط التأكيد',
+      verified: 'تحققت من البريد',
+      logout: 'تسجيل الخروج',
+      resent: 'تمت إعادة إرسال رابط التأكيد.',
+      notYet: 'لم يتم تأكيد البريد بعد. افتح الرابط المرسل ثم حاول مرة أخرى.',
+      failed: 'تعذر الاتصال. حاول مرة أخرى.',
+    },
+    fr: {
+      title: 'Confirmez votre adresse e-mail pour continuer',
+      body: 'Nous avons envoyé un lien de confirmation à votre adresse e-mail. Après avoir cliqué sur le lien, revenez ici et cliquez sur « J’ai vérifié mon e-mail » pour commencer la configuration de votre boutique.',
+      resend: 'Renvoyer le lien de confirmation',
+      verified: 'J’ai vérifié mon e-mail',
+      logout: 'Se déconnecter',
+      resent: 'Le lien de confirmation a été renvoyé.',
+      notYet: 'Votre e-mail n’est pas encore confirmé. Ouvrez le lien reçu puis réessayez.',
+      failed: 'Connexion impossible. Veuillez réessayer.',
+    },
+    en: {
+      title: 'Verify your email to continue',
+      body: 'We sent a verification link to your email address. After you click the link, come back here and click “I verified my email” to start setting up your store.',
+      resend: 'Resend verification link',
+      verified: 'I verified my email',
+      logout: 'Sign out',
+      resent: 'Verification link resent.',
+      notYet: 'Your email is not verified yet. Open the link in your inbox, then try again.',
+      failed: 'Could not connect. Please try again.',
+    },
+  }[language];
+
+  const checkVerified = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const current = auth.currentUser;
+      if (!current) {
+        setError(copy.failed);
+        return;
+      }
+      await current.reload();
+      if (auth.currentUser?.emailVerified) {
+        await onVerified();
+      } else {
+        setError(copy.notYet);
+      }
+    } catch {
+      setError(copy.failed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resend = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await resendFirebaseVerificationEmail();
+      setNotice(copy.resent);
+    } catch {
+      setError(copy.failed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 flex items-center justify-center text-[#FF7A36]">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-[#172033] dark:text-[#F8FAFC]">{copy.title}</h1>
+        <p className="text-sm text-[#667085] dark:text-[#A8B3C7] leading-relaxed">{copy.body}</p>
+        <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] break-all">{email}</div>
+        {notice && (
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+            {error}
+          </div>
+        )}
+        <div className="flex flex-col gap-2">
+          <Button variant="primary" loading={busy} onClick={() => void checkVerified()}>
+            {copy.verified}
+          </Button>
+          <Button variant="outline" disabled={busy} onClick={() => void resend()}>
+            {copy.resend}
+          </Button>
+          <Button variant="ghost" disabled={busy} onClick={() => void onLogout()}>
+            {copy.logout}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function createEmptyInitialWorkspace(lang: Language): WorkspaceState {
   const starter = createStarterWorkspace({ language: lang });
   return {
@@ -187,7 +314,12 @@ function buildCloudStarterWorkspace(
     integrations: Partial<Record<'instagram' | 'whatsapp' | 'messenger', Partial<ChannelIntegration>>>;
     customers: Customer[];
     conversations: Conversation[];
-  } | null
+  } | null,
+  extras?: {
+    orders: Order[];
+    knowledge: Partial<BusinessKnowledge> | null;
+    aiSettings: Partial<AiSettings> | null;
+  }
 ): WorkspaceState {
   const base = createStarterWorkspace({
     businessId: String(businessDoc.id),
@@ -199,6 +331,18 @@ function buildCloudStarterWorkspace(
   });
   const businessId = String(businessDoc.id);
   const name = String(businessDoc.name || `${user.displayName || 'Store'} Shop`);
+  const savedKnowledge = extras?.knowledge || null;
+  const deliveryAreas = Array.isArray(businessDoc.deliveryAreas)
+    ? (businessDoc.deliveryAreas as Array<Record<string, unknown>>)
+        .slice(0, 100)
+        .map((area, index) => ({
+          id: String(area.id || `area_${index + 1}`),
+          name: String(area.name || ''),
+          fee: Math.max(0, Number(area.fee) || 0),
+          estimatedDays: String(area.estimatedDays || ''),
+        }))
+        .filter((area) => area.name.length > 0)
+    : base.business.deliveryAreas;
   return {
     ...base,
     business: {
@@ -211,17 +355,30 @@ function buildCloudStarterWorkspace(
       currency: (businessDoc.currency as WorkspaceState['business']['currency']) || 'DZD',
       onboardingCompleted: Boolean(businessDoc.onboardingCompleted),
       onboardingStep: Number(businessDoc.onboardingStep || 1),
-      workingHours: base.business.workingHours,
-      deliveryAreas: base.business.deliveryAreas,
-      offersDelivery: true,
-      uiMode: 'simple',
+      workingHours: String(businessDoc.workingHours || ''),
+      deliveryAreas,
+      offersDelivery: businessDoc.offersDelivery !== false,
+      logoUrl: typeof businessDoc.logoUrl === 'string' ? businessDoc.logoUrl : undefined,
+      ownerName:
+        typeof businessDoc.ownerName === 'string'
+          ? businessDoc.ownerName
+          : user.displayName || user.email || '',
+      email: typeof businessDoc.email === 'string' ? businessDoc.email : user.email || '',
+      phone: typeof businessDoc.phone === 'string' ? businessDoc.phone : '',
+      country: typeof businessDoc.country === 'string' ? businessDoc.country : '',
+      wilaya: typeof businessDoc.wilaya === 'string' ? businessDoc.wilaya : '',
+      city: typeof businessDoc.city === 'string' ? businessDoc.city : '',
+      address: typeof businessDoc.address === 'string' ? businessDoc.address : '',
+      returnPolicy: typeof businessDoc.returnPolicy === 'string' ? businessDoc.returnPolicy : '',
+      exchangePolicy: typeof businessDoc.exchangePolicy === 'string' ? businessDoc.exchangePolicy : '',
+      uiMode: (businessDoc.uiMode as UiMode) || 'simple',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     },
     products,
     customers: cloudMessenger?.customers || [],
     conversations: cloudMessenger?.conversations || [],
-    orders: [],
+    orders: extras?.orders || [],
     notifications: [],
     aiUsageRecords: [],
     integrations: base.integrations.map((i) => {
@@ -243,13 +400,18 @@ function buildCloudStarterWorkspace(
     })),
     knowledge: {
       ...base.knowledge,
+      ...(savedKnowledge || {}),
       businessId,
-      businessName: name,
-      description: String(businessDoc.description || ''),
-      faqs: [],
+      businessName: savedKnowledge?.businessName || name,
+      description: savedKnowledge?.description ?? String(businessDoc.description || ''),
+      faqs: Array.isArray(savedKnowledge?.faqs) ? savedKnowledge.faqs : [],
+      supportedLanguages: Array.isArray(savedKnowledge?.supportedLanguages)
+        ? savedKnowledge.supportedLanguages
+        : base.knowledge.supportedLanguages,
     },
     aiSettings: {
       ...base.aiSettings,
+      ...(extras?.aiSettings || {}),
       businessId,
     },
     teamMembers: [
@@ -375,9 +537,14 @@ export function AppContent() {
         if (businesses && businesses.length > 0) {
           const b = businesses[0] as Record<string, unknown>;
           const bizId = String(b.id);
-          const [rawProducts, cloudMessenger] = await Promise.all([
+          const [rawProducts, cloudMessenger, extras] = await Promise.all([
             loadBusinessProductsFromFirestore(bizId),
             loadBusinessConversationsAndIntegrationsFromFirestore(bizId).catch(() => null),
+            loadBusinessWorkspaceExtrasFromFirestore(bizId).catch(() => ({
+              orders: [],
+              knowledge: null,
+              aiSettings: null,
+            })),
           ]);
           const products: Product[] = (rawProducts || []).map((p: Record<string, unknown>) => {
             const imgs = Array.isArray(p.images)
@@ -406,7 +573,7 @@ export function AppContent() {
               updatedAt: new Date().toISOString(),
             };
           });
-          const ws = buildCloudStarterWorkspace(b, user, language, products, cloudMessenger);
+          const ws = buildCloudStarterWorkspace(b, user, language, products, cloudMessenger, extras);
           setWorkspace(ws);
           setShowOnboarding(!ws.business.onboardingCompleted);
           setMode('cloud');
@@ -779,6 +946,15 @@ export function AppContent() {
           try {
             // Verify token validity on restore to catch expired/revoked sessions cleanly
             await user.getIdTokenResult();
+            if (
+              !user.emailVerified &&
+              user.providerData.some((provider) => provider.providerId === 'password')
+            ) {
+              setIsPlatformAdmin(false);
+              setIsSuperAdmin(false);
+              setMode('auth');
+              return;
+            }
             await hydrateCloudWorkspace(user);
             const [fsAdmin, sessionRes] = await Promise.all([
               checkCurrentUserAdminStatusInFirestore(),
@@ -905,6 +1081,21 @@ export function AppContent() {
           deliveryAreas: workspace.business.deliveryAreas,
         }),
       });
+      // Persist the merchant-editable profile and AI knowledge base to Firestore
+      // so a refresh or new device restores the same data.
+      if (firebaseUser) {
+        await Promise.all([
+          updateBusinessInFirestore(
+            workspace.business.id,
+            buildBusinessProfilePatch(workspace.business)
+          ),
+          saveBusinessKnowledgeAndAiSettingsToFirestore(
+            workspace.business.id,
+            workspace.knowledge,
+            workspace.aiSettings
+          ),
+        ]).catch(() => {});
+      }
     } catch {
       // Non-blocking background sync
     }
@@ -1232,13 +1423,11 @@ export function AppContent() {
   };
 
   const handleLogout = async () => {
-    if (mode === 'cloud') {
-      if (supabaseUser) {
-        await logoutUser();
-      }
-      if (firebaseUser) {
-        await logoutFirebaseUser();
-      }
+    if (supabaseUser) {
+      await logoutUser();
+    }
+    if (firebaseUser || auth.currentUser) {
+      await logoutFirebaseUser();
     }
     setSupabaseUser(null);
     setSupabaseProfile(null);
@@ -1390,6 +1579,28 @@ export function AppContent() {
     );
   }
 
+  if (
+    mode === 'auth' &&
+    firebaseUser &&
+    !firebaseUser.emailVerified &&
+    firebaseUser.providerData.some((provider) => provider.providerId === 'password')
+  ) {
+    return (
+      <EmailVerificationGate
+        language={language}
+        email={firebaseUser.email || ''}
+        onLogout={handleLogout}
+        onVerified={async () => {
+          const current = auth.currentUser;
+          if (current) {
+            setAuthError(null);
+            await hydrateCloudWorkspace(current);
+          }
+        }}
+      />
+    );
+  }
+
   if (mode === 'auth') {
     return (
       <AuthScreen
@@ -1401,6 +1612,12 @@ export function AppContent() {
         onSupabaseGoogleSignIn={handleSupabaseGoogleSignIn}
         onAuthSuccess={async () => {
           if (auth.currentUser) {
+            if (
+              !auth.currentUser.emailVerified &&
+              auth.currentUser.providerData.some((provider) => provider.providerId === 'password')
+            ) {
+              return;
+            }
             await hydrateCloudWorkspace(auth.currentUser);
             return;
           }
@@ -1943,39 +2160,74 @@ export function AppContent() {
               onUpdateWorkspace={updateWorkspace}
               onChangeLanguage={setLanguage}
               onExitLater={() => setShowOnboarding(false)}
-              onComplete={async () => {
+              onOpenIntegrations={() => {
                 setShowOnboarding(false);
-                if (mode === 'cloud') {
-                  if (supabaseUser && supabaseStore) {
-                    try {
+                setActiveSection('integrations');
+              }}
+              onComplete={async (finalWorkspace) => {
+                const finalBusiness = {
+                  ...finalWorkspace.business,
+                  onboardingCompleted: true,
+                  onboardingStep: 6,
+                };
+                try {
+                  if (mode === 'cloud') {
+                    if (supabaseUser && supabaseStore) {
                       await updateStoreInSupabase(supabaseStore.id, {
-                        name: workspace.business.name,
-                        category: workspace.business.category,
-                        description: workspace.business.description,
-                        language: workspace.business.language,
-                        currency: workspace.business.currency,
+                        name: finalBusiness.name,
+                        category: finalBusiness.category,
+                        description: finalBusiness.description,
+                        language: finalBusiness.language,
+                        currency: finalBusiness.currency,
                         onboardingCompleted: true,
-                        onboardingStep: 13,
+                        onboardingStep: 6,
                       });
-                    } catch {
-                      // Non-fatal
-                    }
-                  } else if (firebaseUser) {
-                    try {
-                      await updateBusinessInFirestore(workspace.business.id, {
-                        name: workspace.business.name,
-                        category: workspace.business.category,
-                        description: workspace.business.description,
-                        language: workspace.business.language,
-                        currency: workspace.business.currency,
-                        onboardingCompleted: true,
-                        onboardingStep: 13,
-                      });
-                    } catch {
-                      // Handled via ErrorBoundary or toast
+                      const previousIds = new Set(workspace.products.map((p) => p.id));
+                      for (const product of finalWorkspace.products) {
+                        if (!previousIds.has(product.id)) {
+                          await upsertProductInSupabase(supabaseStore.id, product);
+                        }
+                      }
+                    } else if (firebaseUser) {
+                      const previousIds = new Set(workspace.products.map((p) => p.id));
+                      await Promise.all([
+                        updateBusinessInFirestore(
+                          finalBusiness.id,
+                          buildBusinessProfilePatch(finalBusiness)
+                        ),
+                        saveBusinessKnowledgeAndAiSettingsToFirestore(
+                          finalBusiness.id,
+                          finalWorkspace.knowledge,
+                          finalWorkspace.aiSettings
+                        ),
+                        ...finalWorkspace.products.map((product) =>
+                          saveProductToFirestore(
+                            finalBusiness.id,
+                            product,
+                            !previousIds.has(product.id)
+                          )
+                        ),
+                      ]);
                     }
                   }
+                } catch {
+                  updateWorkspace((prev) => ({
+                    ...prev,
+                    business: {
+                      ...prev.business,
+                      onboardingCompleted: false,
+                      onboardingStep: 1,
+                    },
+                  }));
+                  showToast(
+                    language === 'ar'
+                      ? 'تعذر حفظ إعداد المتجر. تحقق من الاتصال وحاول مرة أخرى.'
+                      : 'Could not save your store setup. Check your connection and try again.',
+                    'error'
+                  );
+                  return;
                 }
+                setShowOnboarding(false);
                 showToast(
                   language === 'ar'
                     ? 'تم تفعيل متجرك بنجاح!'
