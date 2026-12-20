@@ -65,6 +65,7 @@ import {
 } from '../server/metaDiagnostics';
 import {
   completeMetaOAuthCallback,
+  connectFacebookPageManually,
   connectPendingMetaAccount,
   fetchMetaPermissionReview,
   getMetaChannelSpec,
@@ -2646,13 +2647,71 @@ export function createWorkerApp() {
   });
 
   app.post('/api/integrations/:channel/connect', requireAuth, async (c) => {
+    const channel = reqParam(c, 'channel');
+    if (channel !== 'messenger') {
+      return c.json(
+        {
+          ok: false,
+          error:
+            'Manual token connection is available only for Facebook Pages. Use the official Meta OAuth button for Instagram and WhatsApp.',
+        },
+        410
+      );
+    }
+    const { businessId, accessToken, pageOrPhoneId, pageId, pageName, accountName } =
+      await readJsonBody<{
+        businessId?: string;
+        accessToken?: string;
+        pageOrPhoneId?: string;
+        pageId?: string;
+        pageName?: string;
+        accountName?: string;
+      }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+
+    const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
+    if (!subCheck.allowed) {
+      return c.json(
+        { ok: false, error: subCheck.errorMessage },
+        asStatus(subCheck.httpStatus, 403)
+      );
+    }
+
+    const [subRecord, currentChannels] = await Promise.all([
+      getBusinessSubscription(verified.businessId),
+      listSanitizedChannelStatuses(verified.businessId),
+    ]);
+    const activePlan = (await getPlanById(subRecord.planId)) || (await getAllPlans())[0];
+    const alreadyConnected = currentChannels.some(
+      (ch) => ch.channel === 'messenger' && ch.connected
+    );
+    const connectedCount = currentChannels.filter((ch) => ch.connected).length;
+    if (
+      activePlan &&
+      activePlan.channelLimit > 0 &&
+      !alreadyConnected &&
+      connectedCount >= activePlan.channelLimit
+    ) {
+      return c.json(
+        {
+          ok: false,
+          error: `Your "${activePlan.name}" plan allows ${activePlan.channelLimit} connected channel(s). Upgrade your plan to connect more channels.`,
+        },
+        402
+      );
+    }
+
+    const result = await connectFacebookPageManually({
+      businessId: verified.businessId,
+      ownerUid: verified.authUser.uid,
+      pageId: pageId || pageOrPhoneId || '',
+      accessToken: accessToken || '',
+      accountName: pageName || accountName,
+    });
     return c.json(
-      {
-        ok: false,
-        error:
-          'Manual token connection is disabled. Use the official Meta OAuth button in Settings → Integrations. Merchants never enter platform App ID, App Secret, or access tokens.',
-      },
-      410
+      { ok: result.ok, error: result.error, integration: result.integration },
+      asStatus(result.status, 400)
     );
   });
 

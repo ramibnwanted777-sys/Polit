@@ -131,6 +131,12 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [selectingAccount, setSelectingAccount] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualPageName, setManualPageName] = useState('');
+  const [manualPageId, setManualPageId] = useState('');
+  const [manualToken, setManualToken] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -496,6 +502,80 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
   };
 
+  const handleManualFacebookConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualError(null);
+    if (!manualPageId.trim() || !manualToken.trim()) {
+      setManualError(
+        tx(
+          'أدخل معرف الصفحة ورمز وصول الصفحة أولاً.',
+          'Entrez l’ID de la Page et le jeton d’accès de la Page.',
+          'Enter the Page ID and the Page Access Token first.'
+        )
+      );
+      return;
+    }
+    setManualBusy(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/integrations/messenger/connect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          pageOrPhoneId: manualPageId.trim(),
+          pageName: manualPageName.trim() || undefined,
+          accessToken: manualToken.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        integration?: Partial<ChannelIntegration>;
+      };
+      if (data.integration) {
+        applyServerIntegration('messenger', data.integration);
+      }
+      if (!res.ok || !data.ok) {
+        const errMsg =
+          data.error ||
+          tx(
+            'تعذر ربط صفحة فيسبوك. تحقق من البيانات وحاول مرة أخرى.',
+            'Impossible de connecter la Page Facebook. Vérifiez les données et réessayez.',
+            'Could not connect the Facebook Page. Check the details and try again.'
+          );
+        setManualError(errMsg);
+        onToast(errMsg, 'error');
+        return;
+      }
+      setManualOpen(false);
+      setManualPageName('');
+      setManualPageId('');
+      setManualToken('');
+      if (onRefreshMessengerStatus) {
+        await onRefreshMessengerStatus();
+      }
+      onToast(
+        tx(
+          'تم ربط صفحة فيسبوك والتحقق من الاتصال بنجاح.',
+          'La Page Facebook est connectée et vérifiée.',
+          'Facebook Page connected and verified successfully.'
+        ),
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error while connecting Facebook Page.';
+      setManualError(msg);
+      onToast(msg, 'error');
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const copyValue = async (val: string) => {
     try {
       await navigator.clipboard.writeText(val);
@@ -506,6 +586,187 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   };
 
   const webhookBase = typeof window !== 'undefined' ? window.location.origin : '';
+
+  if (manualOpen) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                setManualOpen(false);
+                setManualError(null);
+              }}
+              className="text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer mb-1"
+            >
+              {tx('← رجوع إلى التكاملات', '← Retour aux intégrations', '← Back to Integrations')}
+            </button>
+            <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
+              <Facebook className="w-6 h-6 text-[#1877F2]" />
+              {tx(
+                'ربط صفحة فيسبوك يدوياً',
+                'Connexion manuelle de votre Page Facebook',
+                'Connect your Facebook Page manually'
+              )}
+            </h1>
+            <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+              {tx(
+                'أدخل بيانات حساب صفحتك على فيسبوك واربطها بمتجرك بنفسك. لا تطلب المنصة كلمة مرور فيسبوك أبداً.',
+                'Entrez les données de votre Page Facebook et liez-la vous-même. La plateforme ne demande jamais votre mot de passe Facebook.',
+                'Enter your own Facebook Page details and link it yourself. The platform never asks for your Facebook password.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        {manualError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] px-4 py-3 text-xs text-[#E5484D] flex items-start gap-2.5"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="flex-1">{manualError}</div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <Card padding="lg" className="lg:col-span-2">
+            <form onSubmit={handleManualFacebookConnect} className="space-y-4">
+              <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+                <Facebook className="w-4 h-4 text-[#1877F2]" />
+                <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {tx('بيانات صفحة فيسبوك', 'Données de la Page Facebook', 'Facebook Page details')}
+                </h2>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  {tx('اسم الصفحة (اختياري)', 'Nom de la Page (optionnel)', 'Page Name (optional)')}
+                </label>
+                <input
+                  type="text"
+                  value={manualPageName}
+                  onChange={(e) => setManualPageName(e.target.value)}
+                  placeholder={tx('مثال: متجر النور', 'Ex : Boutique Annour', 'Example: Annour Store')}
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                />
+                <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                  {tx(
+                    'إن تركته فارغاً ستُقرأ أسماء الصفحة تلقائياً من Meta.',
+                    'Si vide, le nom sera lu depuis Meta.',
+                    'If empty, the name is read from Meta automatically.'
+                  )}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  {tx('معرف الصفحة (Page ID)', 'ID de la Page (Page ID)', 'Page ID')}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={manualPageId}
+                  onChange={(e) => setManualPageId(e.target.value)}
+                  placeholder="123456789012345"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  {tx('رمز وصول الصفحة (Page Access Token)', 'Jeton d’accès de la Page', 'Page Access Token')}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  autoComplete="new-password"
+                  value={manualToken}
+                  onChange={(e) => setManualToken(e.target.value)}
+                  placeholder="EAAB..."
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                />
+                <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                  {tx(
+                    'لا تدخل كلمة مرور فيسبوك. الصق فقط رمز وصول الصفحة الذي أنشأته من Meta for Developers.',
+                    'N’entrez jamais votre mot de passe Facebook. Collez uniquement le jeton de Page créé dans Meta for Developers.',
+                    'Never enter your Facebook password. Paste only the Page token created in Meta for Developers.'
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setManualOpen(false);
+                    setManualError(null);
+                  }}
+                >
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={manualBusy}
+                  disabled={!manualPageId.trim() || !manualToken.trim()}
+                  icon={<Facebook className="w-4 h-4" />}
+                >
+                  {tx('التحقق والربط', 'Vérifier et connecter', 'Verify & Connect')}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card padding="lg" className="space-y-3 text-xs text-[#667085] dark:text-[#A8B3C7]">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <HelpCircle className="w-4 h-4 text-[#1877F2]" />
+              {tx('من أين أحصل على البيانات؟', 'Où trouver ces données ?', 'Where do I get these details?')}
+            </div>
+            <ol className="list-decimal list-inside space-y-2 leading-relaxed">
+              <li>
+                {tx(
+                  'افتح صفحتك على فيسبوك ثم الإعدادات لمعرفة اسم الصفحة.',
+                  'Ouvrez votre Page Facebook pour lire son nom.',
+                  'Open your Facebook Page to read its name.'
+                )}
+              </li>
+              <li>
+                {tx(
+                  'انسخ Page ID من About ← Page transparency أو من Meta for Developers.',
+                  'Copiez le Page ID depuis About ← Page transparency ou Meta for Developers.',
+                  'Copy the Page ID from About → Page transparency or Meta for Developers.'
+                )}
+              </li>
+              <li>
+                {tx(
+                  'أنشئ Page Access Token من Meta for Developers ← Messenger ← Settings وانسخه كاملاً.',
+                  'Générez un Page Access Token dans Meta for Developers ← Messenger ← Settings et copiez-le en entier.',
+                  'Generate a Page Access Token in Meta for Developers → Messenger → Settings and copy it fully.'
+                )}
+              </li>
+              <li>
+                {tx(
+                  'اضغط «التحقق والربط». سيتحقق الخادم من الرمز لدى Meta ويشترك في webhook الصفحة قبل إظهار حالة «متصل».',
+                  'Cliquez sur « Vérifier et connecter ». Le serveur vérifie le jeton auprès de Meta et abonne le webhook avant d’afficher « connecté ».',
+                  'Click “Verify & Connect”. The server checks the token with Meta and subscribes the Page webhook before showing “Connected”.'
+                )}
+              </li>
+            </ol>
+            <p className="text-[11px] leading-relaxed pt-1">
+              {tx(
+                'إن رفضت Meta الرمز أو الصلاحيات سيظهر السبب الدقيق، ولن تُظهر الصفحة اتصالاً وهمياً.',
+                'Si Meta refuse le jeton ou les permissions, le motif exact s’affiche et aucun faux succès n’est montré.',
+                'If Meta rejects the token or permissions, the exact reason is shown and no fake success appears.'
+              )}
+            </p>
+          </Card>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -715,6 +976,19 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     onClick={() => void handleDisconnect(channel)}
                   >
                     {tx('فصل', 'Déconnecter', 'Disconnect')}
+                  </Button>
+                )}
+                {channel === 'messenger' && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
+                    onClick={() => {
+                      setManualError(null);
+                      setManualOpen(true);
+                    }}
+                  >
+                    {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
                   </Button>
                 )}
                 {channel === 'messenger' && (

@@ -1,6 +1,7 @@
 import { decryptSecret, encryptSecret } from './cryptoVault';
 import {
   classifyMetaApiError,
+  findConnectionByPageId,
   getSanitizedChannelStatus,
   saveChannelCredentials,
   subscribePageToInstagramWebhooks,
@@ -455,6 +456,126 @@ export function sanitizePendingMetaAccounts(accounts: PendingMetaAccount[]): Arr
       tasks: a.tasks,
     }),
   }));
+}
+
+export async function connectFacebookPageManually(params: {
+  businessId: string;
+  ownerUid: string;
+  pageId: string;
+  accessToken: string;
+  accountName?: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  error?: string;
+  integration: SanitizedChannelStatus;
+}> {
+  const pageId = (params.pageId || '').trim();
+  const accessToken = (params.accessToken || '').trim();
+  const providedName = (params.accountName || '').trim();
+  const currentIntegration = () => getSanitizedChannelStatus(params.businessId, 'messenger');
+
+  if (!/^\d{5,25}$/.test(pageId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Page ID must be the numeric Facebook Page ID (5 to 25 digits).',
+      integration: await currentIntegration(),
+    };
+  }
+  if (accessToken.length < 10) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Facebook Page Access Token is missing or too short. Copy the full Page Access Token from Meta Developers.',
+      integration: await currentIntegration(),
+    };
+  }
+
+  const conflict = await findConnectionByPageId('messenger', pageId);
+  if (
+    conflict &&
+    conflict.businessId !== params.businessId &&
+    conflict.ownerUid &&
+    conflict.ownerUid !== params.ownerUid
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This Facebook Page is already connected to another OrderPilot store account.',
+      integration: await currentIntegration(),
+    };
+  }
+
+  const creds = await getEffectiveMetaCredentials();
+  const graphVersion = creds.graphApiVersion || 'v21.0';
+  let verifiedName = providedName;
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(pageId)}?fields=id,name`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      name?: string;
+      error?: unknown;
+    };
+    if (!res.ok) {
+      const classified = classifyMetaApiError(res.status, data);
+      return {
+        ok: false,
+        status: 400,
+        error: classified.message,
+        integration: await currentIntegration(),
+      };
+    }
+    if (!data.id || String(data.id) !== pageId) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Meta did not confirm this Page ID for the supplied token. Check the Page ID and Page Access Token and try again.',
+        integration: await currentIntegration(),
+      };
+    }
+    verifiedName = providedName || data.name || pageId;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        err instanceof Error
+          ? `Could not reach Meta Graph API: ${err.message}`
+          : 'Could not reach Meta Graph API.',
+      integration: await currentIntegration(),
+    };
+  }
+
+  const sub = await subscribePageToMessengerWebhooks({ pageId, pageAccessToken: accessToken });
+  await saveChannelCredentials(params.businessId, 'messenger', {
+    ownerUid: params.ownerUid,
+    pageOrPhoneId: pageId,
+    accountName: verifiedName,
+    accessToken,
+    tokenStatus: sub.ok ? 'valid' : sub.tokenStatus,
+    webhookVerified: sub.ok,
+    webhookSubscribedFields: sub.ok ? ['messages', 'messaging_postbacks'] : [],
+    lastError: sub.ok ? undefined : sub.error,
+  });
+
+  const integration = await currentIntegration();
+  if (!sub.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        sub.error ||
+        'The token was verified, but Meta refused to subscribe the Page webhook. Confirm the token has pages_manage_metadata permission.',
+      integration,
+    };
+  }
+
+  return { ok: true, status: 200, integration };
 }
 
 export async function connectPendingMetaAccount(params: {
