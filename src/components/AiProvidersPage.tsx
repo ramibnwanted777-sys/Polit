@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,8 +13,12 @@ import {
 import type { AiProviderId, AiProviderState, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
-import { getFirebaseAuthHeaders } from '../services/firebaseClient';
+import {
+  getFirebaseAuthHeaders,
+  saveAiProviderStateToFirestore,
+} from '../services/firebaseClient';
 import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
+import { MerchantAiInsightsPanel } from './MerchantAiInsightsPanel';
 
 interface AiProvidersPageProps {
   workspace: WorkspaceState;
@@ -45,15 +49,66 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
 
   const updateProvider = (
     providerId: AiProviderId,
-    updater: (p: AiProviderState) => AiProviderState
+    updater: (p: AiProviderState) => AiProviderState,
+    persist = true
   ) => {
+    const current = workspace.aiProviders.find((p) => p.providerId === providerId);
+    if (!current) return;
+    const updated = updater(current);
     onUpdateWorkspace((prev) => ({
       ...prev,
       aiProviders: prev.aiProviders.map((p) =>
-        p.providerId === providerId ? updater(p) : p
+        p.providerId === providerId ? updated : p
       ),
     }));
+    if (persist) {
+      void saveAiProviderStateToFirestore(workspace.business.id, updated).catch(() => {});
+    }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadProviderStatuses = async () => {
+      try {
+        const headers = await getFirebaseAuthHeaders();
+        const res = await fetch(
+          `/api/ai/providers/status/${encodeURIComponent(workspace.business.id)}`,
+          { headers }
+        );
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as Record<
+          string,
+          { hasKey?: boolean; maskedKey?: string; managedByServer?: boolean }
+        >;
+        if (cancelled) return;
+        onUpdateWorkspace((prev) => ({
+          ...prev,
+          aiProviders: prev.aiProviders.map((p) => {
+            if (p.providerId === 'ollama') return p;
+            const serverState = data[p.providerId];
+            if (!serverState) return p;
+            const hasKey = Boolean(serverState.hasKey);
+            return {
+              ...p,
+              hasApiKey: hasKey,
+              maskedKey: serverState.maskedKey || p.maskedKey,
+              status: hasKey
+                ? p.status === 'error'
+                  ? 'error'
+                  : 'connected'
+                : 'not_configured',
+            };
+          }),
+        }));
+      } catch {
+        // Keep local defaults when server status is unavailable.
+      }
+    };
+    void loadProviderStatuses();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.business.id, onUpdateWorkspace]);
 
   const handleSaveKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,11 +183,16 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
     setBusyProvider(providerId);
     try {
       const authHeaders = await getFirebaseAuthHeaders();
-      await fetch('/api/ai/providers/key', {
+      const res = await fetch('/api/ai/providers/key', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ businessId: workspace.business.id, providerId }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        onToast(data.error || 'Failed to remove API key.', 'error');
+        return;
+      }
       updateProvider(providerId, (p) => ({
         ...p,
         hasApiKey: false,
@@ -237,18 +297,22 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
   };
 
   const setPriority = (providerId: AiProviderId, role: 'primary' | 'backup' | 'disabled') => {
-    onUpdateWorkspace((prev) => ({
-      ...prev,
-      aiProviders: prev.aiProviders.map((p) => {
-        if (p.providerId === providerId) {
-          return { ...p, priorityRole: role, enabled: role !== 'disabled' };
-        }
-        if (role === 'primary' && p.priorityRole === 'primary') {
-          return { ...p, priorityRole: 'backup' };
-        }
-        return p;
-      }),
-    }));
+    const nextProviders = workspace.aiProviders.map((p) => {
+      if (p.providerId === providerId) {
+        return { ...p, priorityRole: role, enabled: role !== 'disabled' };
+      }
+      if (role === 'primary' && p.priorityRole === 'primary') {
+        return { ...p, priorityRole: 'backup' as const };
+      }
+      return p;
+    });
+    onUpdateWorkspace((prev) => ({ ...prev, aiProviders: nextProviders }));
+    for (const p of nextProviders) {
+      const before = workspace.aiProviders.find((x) => x.providerId === p.providerId);
+      if (before && (before.priorityRole !== p.priorityRole || before.enabled !== p.enabled)) {
+        void saveAiProviderStateToFirestore(workspace.business.id, p).catch(() => {});
+      }
+    }
   };
 
   const totalToday = workspace.aiUsageRecords.length;
@@ -412,12 +476,13 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
                 </label>
                 <select
                   value={provider.selectedModel}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
                     updateProvider(provider.providerId, (p) => ({
                       ...p,
-                      selectedModel: e.target.value,
-                    }))
-                  }
+                      selectedModel: nextModel,
+                    }));
+                  }}
                   className="mt-1.5 w-full h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-xs font-mono-num"
                 >
                   {provider.availableModels.map((m) => (
@@ -609,6 +674,13 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
           </div>
         )}
       </Modal>
+
+      <MerchantAiInsightsPanel
+        businessId={workspace.business.id}
+        businessName={workspace.business.name}
+        language={language}
+        onToast={onToast}
+      />
     </div>
   );
 };

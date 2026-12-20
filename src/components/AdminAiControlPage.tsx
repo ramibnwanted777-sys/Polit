@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AdminAiUsageSummary,
   AdminPlatformProvider,
   AiProviderId,
   Language,
@@ -46,6 +47,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   const t = getTranslations(language);
   const [providers, setProviders] = useState<AdminPlatformProvider[]>([]);
   const [usageRows, setUsageRows] = useState<StoreUsageRow[]>([]);
+  const [usageSummary, setUsageSummary] = useState<AdminAiUsageSummary | null>(null);
   const [lastCheck, setLastCheck] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [accessError, setAccessError] = useState<string | null>(null);
@@ -86,6 +88,17 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       setProviders(data.providers || []);
       setUsageRows(data.businessUsageSummary || []);
       setLastCheck(data.lastHealthCheckAt);
+      if (data.usageSummary) {
+        setUsageSummary(data.usageSummary);
+      } else {
+        const usageRes = await authFetch('/api/admin/ai/usage').catch(() => null);
+        if (usageRes?.ok) {
+          const usageData = (await usageRes.json().catch(() => ({}))) as {
+            summary?: AdminAiUsageSummary;
+          };
+          if (usageData.summary) setUsageSummary(usageData.summary);
+        }
+      }
     } catch {
       setAccessError('Failed to contact platform admin API.');
     } finally {
@@ -121,6 +134,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
+      const existing = editingId ? providers.find((p) => p.id === editingId) : undefined;
       const res = await authFetch('/api/admin/ai/providers', {
         method: 'POST',
         body: JSON.stringify({
@@ -130,7 +144,8 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           selectedModel: formModel.trim(),
           apiKey: formApiKey.trim() || undefined,
           endpointUrl: formEndpoint.trim() || undefined,
-          enabled: true,
+          enabled: existing ? existing.enabled : true,
+          paused: existing ? existing.paused : false,
         }),
       });
       const data = await res.json();
@@ -169,7 +184,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         return;
       }
       await loadData();
-      onToast(language === 'ar' ? 'تم تحديث النموذج المجاني.' : 'Free model updated.', 'success');
+      onToast(language === 'ar' ? 'تم تحديث النموذج.' : 'Model updated.', 'success');
     } finally {
       setBusyId(null);
     }
@@ -259,19 +274,22 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         method: 'POST',
         body: JSON.stringify({ paused: !p.paused }),
       });
-      if (res.ok) {
-        await loadData();
-        onToast(
-          !p.paused
-            ? language === 'ar'
-              ? 'تم إيقاف المزود مؤقتاً.'
-              : 'Provider paused.'
-            : language === 'ar'
-            ? 'تم استئناف المزود.'
-            : 'Provider resumed.',
-          'info'
-        );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to update provider pause state.', 'error');
+        return;
       }
+      await loadData();
+      onToast(
+        !p.paused
+          ? language === 'ar'
+            ? 'تم إيقاف المزود مؤقتاً.'
+            : 'Provider paused.'
+          : language === 'ar'
+          ? 'تم استئناف المزود.'
+          : 'Provider resumed.',
+        'info'
+      );
     } finally {
       setBusyId(null);
     }
@@ -284,26 +302,37 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     const [moved] = reordered.splice(idx, 1);
     reordered.splice(target, 0, moved);
     const orderedIds = reordered.map((p) => p.id);
-    const res = await authFetch('/api/admin/ai/providers/priority', {
-      method: 'POST',
-      body: JSON.stringify({ orderedIds }),
-    });
-    if (res.ok) {
+    try {
+      const res = await authFetch('/api/admin/ai/providers/priority', {
+        method: 'POST',
+        body: JSON.stringify({ orderedIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to update provider priority.', 'error');
+        return;
+      }
       await loadData();
       onToast(language === 'ar' ? 'تم تحديث أولوية المزودين.' : 'Provider priorities updated.', 'success');
+    } catch {
+      onToast('Network error updating provider priority.', 'error');
     }
   };
 
   const handleDelete = async (id: string) => {
+    if (!window.confirm(language === 'ar' ? 'هل تريد حذف هذا المزود؟' : 'Delete this provider?')) return;
     setBusyId(id);
     try {
       const res = await authFetch(`/api/admin/ai/providers/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
-      if (res.ok) {
-        await loadData();
-        onToast(language === 'ar' ? 'تم حذف المزود.' : 'Provider removed.', 'info');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to delete provider.', 'error');
+        return;
       }
+      await loadData();
+      onToast(language === 'ar' ? 'تم حذف المزود.' : 'Provider removed.', 'info');
     } finally {
       setBusyId(null);
     }
@@ -321,9 +350,13 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     );
   }
 
-  const totalReq = providers.reduce((s, p) => s + p.totalRequests, 0);
-  const totalErr = providers.reduce((s, p) => s + p.totalErrors, 0);
+  const totalReq = usageSummary?.totalRequests ?? providers.reduce((s, p) => s + p.totalRequests, 0);
+  const totalErr = usageSummary?.failedRequests ?? providers.reduce((s, p) => s + p.totalErrors, 0);
   const activeCount = providers.filter((p) => p.enabled && !p.paused && p.hasCredentials).length;
+  const successRate =
+    usageSummary && usageSummary.totalRequests > 0
+      ? Math.round((usageSummary.successfulRequests / usageSummary.totalRequests) * 100)
+      : null;
 
   return (
     <div className="space-y-6">
@@ -356,10 +389,10 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       </div>
 
       {/* Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         <Card padding="sm">
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar' ? 'المزودون النشطون' : 'Active Free Providers'}
+            {language === 'ar' ? 'المزودون النشطون' : 'Active Providers'}
           </div>
           <div dir="ltr" className="font-mono-num text-xl font-bold mt-1">
             {activeCount} / {providers.length}
@@ -367,15 +400,36 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         </Card>
         <Card padding="sm">
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar' ? 'إجمالي الطلبات' : 'Total Platform Requests'}
+            {language === 'ar' ? 'طلبات 24 ساعة' : 'Requests (24h)'}
+          </div>
+          <div className="font-mono-num text-xl font-bold mt-1">
+            {usageSummary?.requests24h ?? 0}
+          </div>
+        </Card>
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'إجمالي الطلبات' : 'Total Requests'}
           </div>
           <div className="font-mono-num text-xl font-bold mt-1">{totalReq}</div>
         </Card>
         <Card padding="sm">
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar' ? 'إجمالي الأخطاء' : 'Recorded Errors'}
+            {language === 'ar' ? 'الرموز (24 ساعة)' : 'Tokens (24h)'}
           </div>
-          <div className="font-mono-num text-xl font-bold mt-1 text-[#E5484D]">{totalErr}</div>
+          <div className="font-mono-num text-xl font-bold mt-1">
+            {usageSummary?.tokens24h ?? 0}
+          </div>
+        </Card>
+        <Card padding="sm">
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar' ? 'الأخطاء / النجاح' : 'Errors / Success'}
+          </div>
+          <div className="font-mono-num text-xl font-bold mt-1 text-[#E5484D]">
+            {totalErr}
+            <span className="text-xs font-normal text-[#16A36A] ms-1.5">
+              {successRate === null ? '—' : `${successRate}%`}
+            </span>
+          </div>
         </Card>
         <Card padding="sm">
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -576,7 +630,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         </h2>
         {usageRows.length === 0 ? (
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar' ? 'لم تُسجل طلبات متاجر بعد في هذه الجلسة.' : 'No store AI usage recorded yet in this runtime session.'}
+            {language === 'ar' ? 'لا توجد حصص يومية مسجلة لهذا اليوم.' : 'No store daily quota usage recorded for today.'}
           </div>
         ) : (
           <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs">
@@ -592,6 +646,91 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         )}
       </Card>
 
+      {/* Detailed AI Usage Tracking */}
+      <Card padding="lg" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              {language === 'ar' ? 'تتبع استخدام الذكاء الاصطناعي التفصيلي' : 'Detailed AI Usage Tracking'}
+            </h2>
+            <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+              {language === 'ar'
+                ? 'أحداث حقيقية لكل طلب: المزود، النموذج، النوع، الرموز، زمن الاستجابة، والخطأ. محفوظة على الخادم.'
+                : 'Real per-request events: provider, model, request type, tokens, latency, and error. Stored on the server.'}
+            </p>
+          </div>
+          {usageSummary && usageSummary.totalRequests > 0 && (
+            <span className="text-xs font-mono-num text-[#667085]">
+              {language === 'ar' ? 'متوسط الاستجابة:' : 'Avg latency:'} {usageSummary.averageLatencyMs} ms
+            </span>
+          )}
+        </div>
+        {usageSummary && usageSummary.byBusiness.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <h3 className="text-xs font-bold text-[#667085]">
+                {language === 'ar' ? 'حسب المتجر' : 'By Store'}
+              </h3>
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs">
+                {usageSummary.byBusiness.slice(0, 8).map((row) => (
+                  <div key={row.businessId} className="py-2 flex items-center justify-between gap-2">
+                    <span className="font-mono-num font-semibold truncate">{row.businessId}</span>
+                    <span dir="ltr" className="font-mono-num text-[#667085]">
+                      {row.requests} req · {row.tokens} tok · {row.errors} err
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-xs font-bold text-[#667085]">
+                {language === 'ar' ? 'حسب المزود' : 'By Provider'}
+              </h3>
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs">
+                {usageSummary.byProvider.slice(0, 8).map((row) => (
+                  <div key={row.providerId} className="py-2 flex items-center justify-between gap-2">
+                    <span className="font-mono-num font-semibold">{row.providerId}</span>
+                    <span dir="ltr" className="font-mono-num text-[#667085]">
+                      {row.requests} req · {row.tokens} tok · {row.errors} err
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        {usageSummary && usageSummary.recent.length > 0 ? (
+          <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs max-h-72 overflow-y-auto">
+            {usageSummary.recent.slice(0, 20).map((r) => (
+              <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-mono-num font-semibold">{r.businessId}</span>
+                  <span className="text-[#667085]"> · {r.providerId} · {r.model} · {r.requestType}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {typeof r.latencyMs === 'number' && (
+                    <span className="font-mono-num text-[#667085]">{r.latencyMs} ms</span>
+                  )}
+                  {typeof r.totalTokens === 'number' && (
+                    <span className="font-mono-num text-[#667085]">{r.totalTokens} tok</span>
+                  )}
+                  <StatusLabel
+                    label={r.success ? 'OK' : r.rateLimited ? 'RATE LIMITED' : 'FAILED'}
+                    tone={r.success ? 'success' : r.rateLimited ? 'warning' : 'danger'}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar'
+              ? 'لم تُسجل أحداث استخدام تفصيلية بعد. ستظهر هنا عند أول طلب ذكاء من أي متجر.'
+              : 'No detailed usage events yet. They appear after the first AI request from any store.'}
+          </div>
+        )}
+      </Card>
+
       {/* Add / Edit Platform Provider Modal */}
       <Modal
         open={modalOpen}
@@ -602,6 +741,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           <SelectField
             label={language === 'ar' ? 'نوع المزود' : 'Provider'}
             value={formProviderId}
+            disabled={Boolean(editingId)}
             onChange={(e) => {
               const id = e.target.value as AiProviderId;
               setFormProviderId(id);

@@ -792,6 +792,44 @@ export async function saveBusinessKnowledgeAndAiSettingsToFirestore(
   }
 }
 
+export async function saveAiProviderStateToFirestore(
+  businessId: string,
+  provider: {
+    providerId: string;
+    enabled: boolean;
+    priorityRole: 'primary' | 'backup' | 'disabled';
+    selectedModel: string;
+    hasApiKey: boolean;
+    maskedKey?: string;
+    status: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser || !businessId) return;
+  try {
+    await setDoc(
+      doc(db, 'businesses', businessId, 'aiProviders', provider.providerId),
+      {
+        businessId,
+        providerId: provider.providerId,
+        enabled: provider.enabled,
+        priorityRole: provider.priorityRole,
+        selectedModel: provider.selectedModel,
+        hasApiKey: provider.hasApiKey,
+        ...(provider.maskedKey ? { maskedKey: provider.maskedKey.slice(0, 32) } : {}),
+        status: provider.status,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `businesses/${businessId}/aiProviders/${provider.providerId}`
+    );
+  }
+}
+
 // ── Default Subscription Plans & Mapper ─────────────────────────────────────
 export function getDefaultSubscriptionPlans(): SubscriptionPlan[] {
   const now = new Date().toISOString();

@@ -175,6 +175,14 @@ import {
   updateSupportTicketStatus,
 } from '../server/supportService';
 import { synthesizeSpeech, transcribeVoiceAudio } from '../server/voiceService';
+import {
+  createAiFeedback,
+  getAdminAiUsageSummary,
+  listBusinessAiFeedback,
+  listBusinessAiUsage,
+  recordAiUsageEvent,
+  updateAiFeedback,
+} from '../server/merchantAiInsights';
 
 export type WorkerVariables = {
   authUser?: AuthenticatedUserContext;
@@ -690,6 +698,7 @@ export function createWorkerApp() {
     if (!providerId || !model) {
       return c.json({ ok: false, error: 'businessId, providerId, and model are required.' }, 400);
     }
+    const startedAt = Date.now();
     const result = await invokeProviderChat({
       businessId: verified.businessId,
       providerId,
@@ -697,6 +706,18 @@ export function createWorkerApp() {
       systemInstruction: 'Reply with a single short confirmation word: OK.',
       userPrompt: 'Connection health check.',
       ollamaEndpoint,
+    });
+    await recordAiUsageEvent({
+      businessId: verified.businessId,
+      providerId,
+      model: result.model || model,
+      requestType: 'test_panel',
+      success: result.ok,
+      rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
+      totalTokens: result.totalTokens,
+      latencyMs: Date.now() - startedAt,
+      errorCode: result.errorClass,
+      source: 'merchant_provider_test',
     });
     return c.json(result, asStatus(result.ok ? 200 : 400));
   });
@@ -715,6 +736,78 @@ export function createWorkerApp() {
       groq,
       deepseek,
     });
+  });
+
+  // ── Merchant AI Usage & Correction Feedback ─────────────────────────────────
+  app.get('/api/ai/usage', requireAuth, async (c) => {
+    const verified = await assertOwnedBusiness(c, c.req.query('businessId'));
+    if (!verified.ok) return verified.response;
+    const limit = Number(c.req.query('limit')) || 100;
+    return c.json({ ok: true, summary: await listBusinessAiUsage(verified.businessId, limit) });
+  });
+
+  app.get('/api/ai/feedback', requireAuth, async (c) => {
+    const verified = await assertOwnedBusiness(c, c.req.query('businessId'));
+    if (!verified.ok) return verified.response;
+    return c.json({ ok: true, feedback: await listBusinessAiFeedback(verified.businessId) });
+  });
+
+  app.post('/api/ai/feedback', requireAuth, async (c) => {
+    const body = await readJsonBody<{
+      businessId?: string;
+      customerMessage?: string;
+      aiReply?: string;
+      correctedReply?: string;
+      category?: string;
+      conversationId?: string;
+      conversationMessageId?: string;
+      providerId?: string;
+      model?: string;
+      source?: string;
+      applyToKnowledge?: boolean;
+    }>(c);
+    const verified = await assertOwnedBusiness(c, body.businessId);
+    if (!verified.ok) return verified.response;
+    const created = await createAiFeedback({
+      businessId: verified.businessId,
+      customerMessage: body.customerMessage || '',
+      aiReply: body.aiReply || '',
+      correctedReply: body.correctedReply || '',
+      category: body.category,
+      conversationId: body.conversationId,
+      conversationMessageId: body.conversationMessageId,
+      providerId: body.providerId,
+      model: body.model,
+      source: body.source || 'merchant_panel',
+      applyToKnowledge: body.applyToKnowledge,
+      createdBy: verified.authUser.uid,
+    });
+    return c.json(created, asStatus(created.ok ? 201 : 400));
+  });
+
+  app.patch('/api/ai/feedback/:id', requireAuth, async (c) => {
+    const body = await readJsonBody<{
+      businessId?: string;
+      correctedReply?: string;
+      category?: string;
+      status?: 'open' | 'resolved' | 'dismissed';
+      applyToKnowledge?: boolean;
+    }>(c);
+    const verified = await assertOwnedBusiness(c, body.businessId);
+    if (!verified.ok) return verified.response;
+    const updated = await updateAiFeedback({
+      businessId: verified.businessId,
+      id: reqParam(c, 'id'),
+      correctedReply: body.correctedReply,
+      category: body.category,
+      status: body.status,
+      applyToKnowledge: body.applyToKnowledge,
+      resolvedBy: verified.authUser.uid,
+    });
+    return c.json(
+      updated,
+      asStatus(updated.ok ? 200 : updated.error?.includes('not found') ? 404 : 400)
+    );
   });
 
   // ── Admin & Super Admin Session / Bootstrap ─────────────────────────────────
@@ -749,6 +842,10 @@ export function createWorkerApp() {
 
   app.get('/api/admin/ai/providers', requireAdmin, async (c) => {
     return c.json({ ok: true, ...(await listAdminPlatformProviders()) });
+  });
+
+  app.get('/api/admin/ai/usage', requireAdmin, async (c) => {
+    return c.json({ ok: true, summary: await getAdminAiUsageSummary() });
   });
 
   app.post('/api/admin/ai/providers', requireAdmin, async (c) => {
@@ -1687,6 +1784,7 @@ export function createWorkerApp() {
       providers?: AiProviderState[];
       deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
       useCustomStoreProvider?: boolean;
+      requestType?: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction' | 'activation_test';
       imageBase64?: string;
       imageMimeType?: string;
     }>(c);
@@ -1765,6 +1863,7 @@ export function createWorkerApp() {
           const providerConfig = hydratedProviders.find(
             (p) => p.providerId === candidate.providerId
           );
+          const startedAt = Date.now();
           const result = await invokeProviderChat({
             businessId: verified.businessId,
             providerId: candidate.providerId,
@@ -1773,6 +1872,19 @@ export function createWorkerApp() {
             userPrompt: sanitizedMsg,
             conversationHistory: body.conversationHistory,
             ollamaEndpoint: providerConfig?.endpointUrl,
+          });
+          const latencyMs = Date.now() - startedAt;
+          await recordAiUsageEvent({
+            businessId: verified.businessId,
+            providerId: candidate.providerId,
+            model: result.model || candidate.model,
+            requestType: body.requestType || 'auto_reply',
+            success: Boolean(result.ok && result.text),
+            rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
+            totalTokens: result.totalTokens,
+            latencyMs,
+            errorCode: result.errorClass,
+            source: 'custom_provider_route',
           });
           if (result.ok && result.text) {
             return c.json({
@@ -1794,6 +1906,8 @@ export function createWorkerApp() {
       systemInstruction,
       userPrompt: sanitizedMsg,
       conversationHistory: body.conversationHistory,
+      requestType: body.requestType || 'auto_reply',
+      source: 'platform_ai_route',
     });
 
     if (platformReply.ok && platformReply.text) {
@@ -1841,6 +1955,7 @@ export function createWorkerApp() {
       knowledge?: BusinessKnowledge;
       aiSettings?: AiSettings;
       deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+      requestType?: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction' | 'activation_test';
       imageBase64?: string;
       imageMimeType?: string;
     }>(c);
@@ -1901,6 +2016,8 @@ export function createWorkerApp() {
         systemInstruction,
         userPrompt: sanitizedMsg,
         conversationHistory: body.conversationHistory,
+        requestType: body.requestType || 'auto_reply',
+        source: 'platform_ai_stream_route',
       })
     );
   });

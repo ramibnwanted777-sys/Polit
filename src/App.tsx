@@ -2355,6 +2355,7 @@ export function AppContent() {
                   language={language}
                   getIdToken={getIdToken}
                   onExitSuperAdmin={() => setActiveSection('overview')}
+                  onStartTour={setActiveTour}
                   onToast={showToast}
                 />
               )}

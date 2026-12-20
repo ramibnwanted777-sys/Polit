@@ -183,6 +183,14 @@ import {
 } from './src/server/supportService';
 import { synthesizeSpeech, transcribeVoiceAudio } from './src/server/voiceService';
 import { getLogmothTracer, traceModelCall } from './src/server/logmothTrace';
+import {
+  createAiFeedback,
+  getAdminAiUsageSummary,
+  listBusinessAiFeedback,
+  listBusinessAiUsage,
+  recordAiUsageEvent,
+  updateAiFeedback,
+} from './src/server/merchantAiInsights';
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -443,6 +451,7 @@ app.post('/api/ai/providers/test', requireAuthenticatedUser, async (req, res) =>
   if (!providerId || !model) {
     return res.status(400).json({ error: 'businessId, providerId, and model are required.' });
   }
+  const startedAt = Date.now();
   const result = await invokeProviderChat({
     businessId: verified.businessId,
     providerId,
@@ -450,6 +459,18 @@ app.post('/api/ai/providers/test', requireAuthenticatedUser, async (req, res) =>
     systemInstruction: 'Reply with a single short confirmation word: OK.',
     userPrompt: 'Connection health check.',
     ollamaEndpoint,
+  });
+  await recordAiUsageEvent({
+    businessId: verified.businessId,
+    providerId,
+    model: result.model || model,
+    requestType: 'test_panel',
+    success: result.ok,
+    rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
+    totalTokens: result.totalTokens,
+    latencyMs: Date.now() - startedAt,
+    errorCode: result.errorClass,
+    source: 'merchant_provider_test',
   });
   return res.status(result.ok ? 200 : 400).json(result);
 });
@@ -468,6 +489,86 @@ app.get('/api/ai/providers/status/:businessId', requireAuthenticatedUser, async 
     groq,
     deepseek,
   });
+});
+
+// ── Merchant AI Usage & Correction Feedback ─────────────────────────────────
+app.get('/api/ai/usage', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(
+    req,
+    res,
+    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+  );
+  if (!verified) return;
+  const limit = Number(req.query['limit']) || 100;
+  return res.json({ ok: true, summary: await listBusinessAiUsage(verified.businessId, limit) });
+});
+
+app.get('/api/ai/feedback', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(
+    req,
+    res,
+    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+  );
+  if (!verified) return;
+  return res.json({
+    ok: true,
+    feedback: await listBusinessAiFeedback(verified.businessId),
+  });
+});
+
+app.post('/api/ai/feedback', requireAuthenticatedUser, async (req, res) => {
+  const body = req.body as {
+    businessId?: string;
+    customerMessage?: string;
+    aiReply?: string;
+    correctedReply?: string;
+    category?: string;
+    conversationId?: string;
+    conversationMessageId?: string;
+    providerId?: string;
+    model?: string;
+    source?: string;
+    applyToKnowledge?: boolean;
+  };
+  const verified = await assertOwnedBusinessFromRequest(req, res, body.businessId);
+  if (!verified) return;
+  const created = await createAiFeedback({
+    businessId: verified.businessId,
+    customerMessage: body.customerMessage || '',
+    aiReply: body.aiReply || '',
+    correctedReply: body.correctedReply || '',
+    category: body.category,
+    conversationId: body.conversationId,
+    conversationMessageId: body.conversationMessageId,
+    providerId: body.providerId,
+    model: body.model,
+    source: body.source || 'merchant_panel',
+    applyToKnowledge: body.applyToKnowledge,
+    createdBy: verified.authUser.uid,
+  });
+  return res.status(created.ok ? 201 : 400).json(created);
+});
+
+app.patch('/api/ai/feedback/:id', requireAuthenticatedUser, async (req, res) => {
+  const body = req.body as {
+    businessId?: string;
+    correctedReply?: string;
+    category?: string;
+    status?: 'open' | 'resolved' | 'dismissed';
+    applyToKnowledge?: boolean;
+  };
+  const verified = await assertOwnedBusinessFromRequest(req, res, body.businessId);
+  if (!verified) return;
+  const updated = await updateAiFeedback({
+    businessId: verified.businessId,
+    id: req.params.id,
+    correctedReply: body.correctedReply,
+    category: body.category,
+    status: body.status,
+    applyToKnowledge: body.applyToKnowledge,
+    resolvedBy: verified.authUser.uid,
+  });
+  return res.status(updated.ok ? 200 : updated.error?.includes('not found') ? 404 : 400).json(updated);
 });
 
 // ── Admin & Super Admin Session / Bootstrap ─────────────────────────────────
@@ -501,6 +602,10 @@ app.post('/api/admin/bootstrap', async (req, res) => {
 
 app.get('/api/admin/ai/providers', requirePlatformAdmin, async (_req, res) => {
   return res.json({ ok: true, ...(await listAdminPlatformProviders()) });
+});
+
+app.get('/api/admin/ai/usage', requirePlatformAdmin, async (_req, res) => {
+  return res.json({ ok: true, summary: await getAdminAiUsageSummary() });
 });
 
 app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
@@ -1466,6 +1571,7 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     providers,
     deliveryAreas,
     useCustomStoreProvider,
+    requestType,
     imageBase64,
     imageMimeType,
   } = req.body as {
@@ -1479,6 +1585,7 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     providers?: AiProviderState[];
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
     useCustomStoreProvider?: boolean;
+    requestType?: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction' | 'activation_test';
     imageBase64?: string;
     imageMimeType?: string;
   };
@@ -1552,6 +1659,7 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
     if (customDecision.eligible.length > 0) {
       for (const candidate of customDecision.eligible) {
         const providerConfig = hydratedProviders.find((p) => p.providerId === candidate.providerId);
+        const startedAt = Date.now();
         const result = await invokeProviderChat({
           businessId: verified.businessId,
           providerId: candidate.providerId,
@@ -1560,6 +1668,19 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
           userPrompt: sanitizedMsg,
           conversationHistory,
           ollamaEndpoint: providerConfig?.endpointUrl,
+        });
+        const latencyMs = Date.now() - startedAt;
+        await recordAiUsageEvent({
+          businessId: verified.businessId,
+          providerId: candidate.providerId,
+          model: result.model || candidate.model,
+          requestType: requestType || 'auto_reply',
+          success: Boolean(result.ok && result.text),
+          rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
+          totalTokens: result.totalTokens,
+          latencyMs,
+          errorCode: result.errorClass,
+          source: 'custom_provider_route',
         });
         if (result.ok && result.text) {
           return res.json({
@@ -1590,6 +1711,8 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
         systemInstruction,
         userPrompt: sanitizedMsg,
         conversationHistory,
+        requestType: requestType || 'auto_reply',
+        source: 'platform_ai_route',
       })
   );
 
@@ -1634,6 +1757,7 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
     knowledge,
     aiSettings,
     deliveryAreas,
+    requestType,
     imageBase64,
     imageMimeType,
   } = req.body as {
@@ -1645,6 +1769,7 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
     knowledge?: BusinessKnowledge;
     aiSettings?: AiSettings;
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+    requestType?: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction' | 'activation_test';
     imageBase64?: string;
     imageMimeType?: string;
   };
@@ -1697,12 +1822,14 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
   });
 
   await sendExpressSse(res, () =>
-    runPlatformAiChatStream({
-      businessId: verified.businessId,
-      systemInstruction,
-      userPrompt: sanitizedMsg,
-      conversationHistory,
-    })
+          runPlatformAiChatStream({
+        businessId: verified.businessId,
+        systemInstruction,
+        userPrompt: sanitizedMsg,
+        conversationHistory,
+        requestType: requestType || 'auto_reply',
+        source: 'platform_ai_stream_route',
+      })
   );
 });
 

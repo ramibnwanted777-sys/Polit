@@ -88,6 +88,7 @@ interface SuperAdminPageProps {
   language: Language;
   getIdToken: () => Promise<string | null>;
   onExitSuperAdmin: () => void;
+  onStartTour?: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -95,6 +96,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   language,
   getIdToken,
   onExitSuperAdmin,
+  onStartTour,
   onToast,
 }) => {
   const t = getTranslations(language);
@@ -2762,7 +2764,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <AdminAiControlPage
             language={language}
             getIdToken={getIdToken}
-            onStartTour={() => {}}
+            onStartTour={onStartTour || (() => {})}
             onToast={onToast}
           />
         </div>

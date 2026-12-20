@@ -416,6 +416,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+          requestType: 'test_panel',
         },
         onMeta: (meta) => {
           const nextStatus = meta.serviceStatus;
@@ -528,6 +529,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               providers: workspace.aiProviders,
               deliveryAreas: workspace.business.deliveryAreas,
               useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+              requestType: 'test_panel',
             }),
           });
           const data = await res.json();

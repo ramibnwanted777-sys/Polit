@@ -24,6 +24,7 @@ import {
   setServerDoc,
 } from './firestoreRest';
 import { getBusinessAiUsageCounters, getStorePlatformAiStatus } from './platformAiManager';
+import { getAdminAiUsageSummary } from './merchantAiInsights';
 import { getEnvVar } from './runtimeEnv';
 import { getSupabaseAdmin } from './supabaseAdmin';
 
@@ -1752,13 +1753,14 @@ export async function getAdminAuditLogs(limit = 100): Promise<AdminAuditLog[]> {
 
 // ── Dashboard Real Statistics Aggregation ───────────────────────────────────
 export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
-  const [usersRows, businessesRows, subscriptions, paymentRequests, platformAiStatus] =
+  const [usersRows, businessesRows, subscriptions, paymentRequests, platformAiStatus, aiUsage] =
     await Promise.all([
       listServerCollection<UserAccountSummary>(USERS_COLLECTION),
       listServerCollection<RegisteredBusinessRecord>(BUSINESSES_COLLECTION),
       getAllSubscriptions(),
       getAllPaymentRequests(),
       getStorePlatformAiStatus('admin_stats'),
+      getAdminAiUsageSummary().catch(() => null),
     ]);
 
   const users = usersRows.map((r) => r.data);
@@ -1809,8 +1811,8 @@ export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
     totalRevenue,
     currency: 'DZD',
     platformAiAvailable: platformAiStatus.aiAvailable,
-    totalAiRequests24h: platformAiStatus.businessDailyUsed || 0,
-    totalAiTokens24h: (platformAiStatus.businessDailyUsed || 0) * 180,
+    totalAiRequests24h: aiUsage?.requests24h ?? 0,
+    totalAiTokens24h: aiUsage?.tokens24h ?? 0,
   };
 }
 

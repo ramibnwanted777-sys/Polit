@@ -327,17 +327,77 @@ export interface AiProviderState {
   updatedAt: string;
 }
 
+export type AiUsageRequestType =
+  | 'auto_reply'
+  | 'suggested_reply'
+  | 'test_panel'
+  | 'order_extraction'
+  | 'activation_test';
+
 export interface AiUsageRecord {
   id: string;
   businessId: string;
   providerId: AiProviderId | 'platform_ai';
   model: string;
-  requestType: 'auto_reply' | 'suggested_reply' | 'test_panel' | 'order_extraction';
+  requestType: AiUsageRequestType;
   success: boolean;
   rateLimited: boolean;
   totalTokens?: number;
+  latencyMs?: number;
   errorCode?: string;
+  source?: string;
   createdAt: string;
+}
+
+export interface AiUsageSummary {
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitedRequests: number;
+  totalTokens: number;
+  averageLatencyMs: number;
+  byProvider: { providerId: string; requests: number; errors: number; tokens: number }[];
+  byRequestType: { requestType: string; requests: number }[];
+  recent: AiUsageRecord[];
+}
+
+export interface AdminAiUsageSummary extends AiUsageSummary {
+  requests24h: number;
+  errors24h: number;
+  tokens24h: number;
+  byBusiness: { businessId: string; requests: number; errors: number; tokens: number }[];
+}
+
+export type AiFeedbackCategory =
+  | 'wrong_answer'
+  | 'wrong_price'
+  | 'wrong_stock'
+  | 'wrong_policy'
+  | 'wrong_delivery'
+  | 'tone'
+  | 'other';
+
+export type AiFeedbackStatus = 'open' | 'resolved' | 'dismissed';
+
+export interface AiFeedbackRecord {
+  id: string;
+  businessId: string;
+  customerMessage: string;
+  aiReply: string;
+  correctedReply: string;
+  category: AiFeedbackCategory;
+  status: AiFeedbackStatus;
+  appliedToKnowledge: boolean;
+  source: string;
+  conversationId?: string;
+  conversationMessageId?: string;
+  providerId?: string;
+  model?: string;
+  createdBy?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PlatformAiStatusSummary {

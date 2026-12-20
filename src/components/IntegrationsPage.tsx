@@ -577,7 +577,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {workspace.integrations.map((intg) => {
           const isMessenger = intg.channel === 'messenger';
-          const isConnected = intg.status === 'connected';
+          const isConnected = isMessenger && intg.status === 'connected';
           const tokenExpired = intg.tokenStatus === 'expired';
 
           return (
@@ -807,12 +807,21 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         ? 'Bientôt disponible'
                         : 'Coming Soon'}
                     </Button>
-                    <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
-                      {language === 'ar'
-                        ? 'الربط المباشر المتاح حالياً هو Facebook Messenger فقط.'
-                        : language === 'fr'
-                        ? 'Seul Facebook Messenger est actif actuellement.'
-                        : 'Facebook Messenger is the active live channel right now.'}
+                    <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] space-y-1">
+                      <span className="block">
+                        {language === 'ar'
+                          ? 'المُنفَّذ والمتاح حالياً: Facebook Messenger فقط (OAuth + صندوق وارد + ردود AI + Webhook).'
+                          : language === 'fr'
+                          ? 'Implémenté et actif : Facebook Messenger uniquement (OAuth + boîte de réception + IA + webhook).'
+                          : 'Implemented and live: Facebook Messenger only (OAuth + inbox + AI replies + webhook).'}
+                      </span>
+                      <span className="block">
+                        {language === 'ar'
+                          ? 'Instagram وWhatsApp: غير مُنفَّذين بعد، ويتطلبان موافقة/إعداد Meta الخارجي قبل التفعيل. لا يتم إظهار أي اتصال وهمي.'
+                          : language === 'fr'
+                          ? 'Instagram et WhatsApp : pas encore implémentés ; ils exigent une approbation/configuration Meta externe. Aucune fausse connexion n’est affichée.'
+                          : 'Instagram and WhatsApp: not implemented yet; they need external Meta approval/configuration first. No fake connection is shown.'}
+                      </span>
                     </p>
                   </div>
                 )}

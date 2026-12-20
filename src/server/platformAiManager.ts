@@ -19,6 +19,7 @@ import type {
   AiProviderId,
   AiProviderModel,
   AiSettings,
+  AiUsageRequestType,
   BusinessKnowledge,
   Language,
   PlatformAiServiceStatus,
@@ -27,6 +28,7 @@ import type {
   ProviderStatus,
 } from '../shared/types';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
+import { getAdminAiUsageSummary, recordAiUsageEvent } from './merchantAiInsights';
 import {
   deleteServerDoc,
   getServerDoc,
@@ -622,6 +624,7 @@ export async function listAdminPlatformProviders(): Promise<{
   providers: AdminPlatformProvider[];
   businessUsageSummary: { businessId: string; dailyUsed: number; dailyLimit: number }[];
   lastHealthCheckAt?: string;
+  usageSummary: Awaited<ReturnType<typeof getAdminAiUsageSummary>> | null;
 }> {
   const today = new Date().toISOString().slice(0, 10);
   const dailyLimit = getDailyLimit();
@@ -641,12 +644,16 @@ export async function listAdminPlatformProviders(): Promise<{
     }));
 
   const sorted = [...providers].sort((a, b) => a.priority - b.priority);
-  const views = await Promise.all(sorted.map(toAdminView));
+  const [views, usageSummary] = await Promise.all([
+    Promise.all(sorted.map(toAdminView)),
+    getAdminAiUsageSummary().catch(() => null),
+  ]);
 
   return {
     providers: views,
     businessUsageSummary,
     lastHealthCheckAt,
+    usageSummary,
   };
 }
 
@@ -676,7 +683,7 @@ export async function upsertAdminPlatformProvider(input: {
   if (!isModelAllowedFree(input.providerId, chosenModel)) {
     return {
       ok: false,
-      error: `Model "${chosenModel}" is not an eligible free model for ${input.providerId}. Paid models are prohibited.`,
+      error: `Model "${chosenModel}" is not allowed for ${input.providerId}. Use an eligible free model or an explicitly allowed DeepSeek model.`,
     };
   }
 
@@ -685,14 +692,20 @@ export async function upsertAdminPlatformProvider(input: {
   const existing = input.id ? providers.find((p) => p.id === input.id) : undefined;
 
   if (existing) {
+    if (existing.providerId !== input.providerId) {
+      return { ok: false, error: 'Provider type cannot be changed on an existing provider. Add a new provider instead.' };
+    }
     existing.name = input.name.trim() || existing.name;
-    existing.providerId = input.providerId;
     if (typeof input.priority === 'number' && input.priority >= 1) {
       existing.priority = input.priority;
     }
     existing.selectedModel = chosenModel;
     if (!existing.availableModels.some((m) => m.id === chosenModel)) {
-      existing.availableModels.unshift({ id: chosenModel, name: chosenModel, isFree: true });
+      existing.availableModels.unshift({
+        id: chosenModel,
+        name: chosenModel,
+        isFree: input.providerId !== 'deepseek',
+      });
     }
     if (typeof input.enabled === 'boolean') existing.enabled = input.enabled;
     if (typeof input.paused === 'boolean') existing.paused = input.paused;
@@ -722,7 +735,9 @@ export async function upsertAdminPlatformProvider(input: {
     paused: input.paused ?? false,
     priority: nextPriority,
     selectedModel: chosenModel,
-    availableModels: [{ id: chosenModel, name: chosenModel, isFree: true }],
+    availableModels: [
+      { id: chosenModel, name: chosenModel, isFree: input.providerId !== 'deepseek' },
+    ],
     encryptedKey:
       input.apiKey && input.apiKey.trim().length >= 8
         ? await encryptSecret(input.apiKey.trim())
@@ -1037,6 +1052,8 @@ export async function runPlatformAiChat(params: {
   systemInstruction: string;
   userPrompt: string;
   conversationHistory?: { role: 'user' | 'model'; text: string }[];
+  requestType?: AiUsageRequestType;
+  source?: string;
 }): Promise<{
   ok: boolean;
   text?: string;
@@ -1047,8 +1064,20 @@ export async function runPlatformAiChat(params: {
   error?: string;
   reasonCode?: string;
 }> {
+  const requestType = params.requestType ?? 'auto_reply';
+  const source = params.source ?? 'platform_ai';
   const quota = await checkBusinessQuota(params.businessId);
   if (!quota.allowed) {
+    await recordAiUsageEvent({
+      businessId: params.businessId,
+      providerId: 'platform_ai',
+      model: 'quota-check',
+      requestType,
+      success: false,
+      rateLimited: true,
+      errorCode: 'BUSINESS_QUOTA_EXCEEDED',
+      source,
+    });
     return {
       ok: false,
       error: quota.reason,
@@ -1061,6 +1090,16 @@ export async function runPlatformAiChat(params: {
   const candidates = await Promise.all(providers.map(toCandidate));
   const route = selectPlatformProviderRoute(candidates);
   if (route.eligible.length === 0) {
+    await recordAiUsageEvent({
+      businessId: params.businessId,
+      providerId: 'platform_ai',
+      model: 'routing',
+      requestType,
+      success: false,
+      rateLimited: route.reasonCode === 'FREE_QUOTA_EXHAUSTED',
+      errorCode: route.reasonCode,
+      source,
+    });
     return {
       ok: false,
       reasonCode: route.reasonCode,
@@ -1118,6 +1157,16 @@ export async function runPlatformAiChat(params: {
           success: true,
           businessId: params.businessId,
         }),
+        recordAiUsageEvent({
+          businessId: params.businessId,
+          providerId: stored.providerId,
+          model: result.model,
+          requestType,
+          success: true,
+          totalTokens: result.totalTokens,
+          latencyMs,
+          source,
+        }),
       ]);
 
       return {
@@ -1148,6 +1197,17 @@ export async function runPlatformAiChat(params: {
         success: false,
         businessId: params.businessId,
       }),
+      recordAiUsageEvent({
+        businessId: params.businessId,
+        providerId: stored.providerId,
+        model: result.model || stored.selectedModel,
+        requestType,
+        success: false,
+        rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
+        latencyMs,
+        errorCode: result.errorClass || 'PROVIDER_ERROR',
+        source,
+      }),
     ]);
   }
 
@@ -1177,9 +1237,23 @@ export async function* runPlatformAiChatStream(params: {
   systemInstruction: string;
   userPrompt: string;
   conversationHistory?: { role: 'user' | 'model'; text: string }[];
+  requestType?: AiUsageRequestType;
+  source?: string;
 }): AsyncGenerator<PlatformAiStreamEvent> {
+  const requestType = params.requestType ?? 'auto_reply';
+  const source = params.source ?? 'platform_ai_stream';
   const quota = await checkBusinessQuota(params.businessId);
   if (!quota.allowed) {
+    await recordAiUsageEvent({
+      businessId: params.businessId,
+      providerId: 'platform_ai',
+      model: 'quota-check',
+      requestType,
+      success: false,
+      rateLimited: true,
+      errorCode: 'BUSINESS_QUOTA_EXCEEDED',
+      source,
+    });
     yield {
       type: 'error',
       reasonCode: 'BUSINESS_QUOTA_EXCEEDED',
@@ -1192,6 +1266,16 @@ export async function* runPlatformAiChatStream(params: {
   const candidates = await Promise.all(providers.map(toCandidate));
   const route = selectPlatformProviderRoute(candidates);
   if (route.eligible.length === 0) {
+    await recordAiUsageEvent({
+      businessId: params.businessId,
+      providerId: 'platform_ai',
+      model: 'routing',
+      requestType,
+      success: false,
+      rateLimited: route.reasonCode === 'FREE_QUOTA_EXHAUSTED',
+      errorCode: route.reasonCode,
+      source,
+    });
     yield {
       type: 'error',
       reasonCode: route.reasonCode,
@@ -1256,6 +1340,16 @@ export async function* runPlatformAiChatStream(params: {
             success: true,
             businessId: params.businessId,
           }),
+          recordAiUsageEvent({
+            businessId: params.businessId,
+            providerId: stored.providerId,
+            model: evt.model,
+            requestType,
+            success: true,
+            totalTokens: evt.totalTokens,
+            latencyMs,
+            source,
+          }),
         ]);
         succeeded = true;
         yield {
@@ -1285,6 +1379,17 @@ export async function* runPlatformAiChatStream(params: {
             latencyMs,
             success: false,
             businessId: params.businessId,
+          }),
+          recordAiUsageEvent({
+            businessId: params.businessId,
+            providerId: stored.providerId,
+            model: stored.selectedModel,
+            requestType,
+            success: false,
+            rateLimited: evt.errorClass === 'RATE_LIMIT_OR_QUOTA',
+            latencyMs,
+            errorCode: evt.errorClass || 'STREAM_ERROR',
+            source,
           }),
         ]);
 
@@ -1574,6 +1679,8 @@ export async function runPlatformActivationFlow(params: {
       businessId,
       systemInstruction,
       userPrompt: tc.prompt,
+      requestType: 'activation_test',
+      source: 'activation_flow',
     });
     testTranscripts.push({
       id: tc.id,

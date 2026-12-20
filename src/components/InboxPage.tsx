@@ -78,6 +78,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [generatingAi, setGeneratingAi] = useState(false);
   const [showExplanation, setShowExplanation] = useState(false);
   const [sending, setSending] = useState(false);
+  const [savingCorrection, setSavingCorrection] = useState(false);
   const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'info'>('list');
   const [lastExtraction, setLastExtraction] = useState<ExtractedOrderDraft | null>(null);
   const [refreshingInbox, setRefreshingInbox] = useState(false);
@@ -249,6 +250,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           providers: workspace.aiProviders,
           deliveryAreas: workspace.business.deliveryAreas,
           useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+          requestType: 'suggested_reply',
         },
         onMeta: (meta) => {
           if (meta.explanation) metaExplanation = meta.explanation;
@@ -399,6 +401,57 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     } catch (err: unknown) {
       setPlayingMessageId(null);
       onToast(err instanceof Error ? err.message : 'Speech playback unavailable.', 'error');
+    }
+  };
+
+  const handleSaveAiCorrection = async () => {
+    if (!activeConv || !suggestedReply || !composerText.trim()) return;
+    if (composerText.trim() === suggestedReply.text.trim()) return;
+    const lastCustomerMessage =
+      [...activeConv.messages].reverse().find((m) => m.senderType === 'customer')?.text ||
+      activeConv.lastMessage;
+    if (!lastCustomerMessage.trim()) {
+      onToast(
+        language === 'ar'
+          ? 'لا يوجد سؤال عميل مرتبط بهذا الرد.'
+          : 'No customer question is linked to this reply.',
+        'error'
+      );
+      return;
+    }
+    setSavingCorrection(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/ai/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          customerMessage: lastCustomerMessage,
+          aiReply: suggestedReply.text,
+          correctedReply: composerText.trim(),
+          category: 'wrong_answer',
+          conversationId: activeConv.id,
+          providerId: suggestedReply.providerId,
+          source: 'inbox',
+          applyToKnowledge: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        onToast(data.error || (language === 'ar' ? 'تعذر حفظ التصحيح.' : 'Could not save correction.'), 'error');
+        return;
+      }
+      onToast(
+        language === 'ar'
+          ? 'تم حفظ التصحيح وتطبيقه على ردود الذكاء لهذا المتجر.'
+          : 'Correction saved and applied to this store AI answers.',
+        'success'
+      );
+    } catch {
+      onToast(language === 'ar' ? 'تعذر الاتصال بالخادم.' : 'Could not reach the server.', 'error');
+    } finally {
+      setSavingCorrection(false);
     }
   };
 
@@ -1055,6 +1108,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <RefreshCw className="w-3.5 h-3.5" />
                         {language === 'ar' ? 'إعادة التوليد' : 'Regenerate'}
                       </button>
+                      {composerText.trim() && composerText.trim() !== suggestedReply.text.trim() && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={savingCorrection}
+                          onClick={() => void handleSaveAiCorrection()}
+                        >
+                          {language === 'ar' ? 'حفظ كتصحيح للذكاء' : 'Save as AI Correction'}
+                        </Button>
+                      )}
                     </div>
                   </div>
                   {showExplanation && suggestedReply.explanation && (

@@ -11,6 +11,7 @@ import {
   type ExtractedImageProductAttributes,
 } from '../shared/visualSearch';
 import { getBusinessProviderKey } from './cryptoVault';
+import { getMerchantCorrectionsPrompt } from './merchantAiInsights';
 import { getEnvVar } from './runtimeEnv';
 
 export interface ProviderChatResult {
@@ -757,12 +758,16 @@ export async function invokeProviderChat(params: {
   maxRetries?: number;
 }): Promise<ProviderChatResult> {
   const maxRetries = typeof params.maxRetries === 'number' ? Math.max(0, Math.min(params.maxRetries, 2)) : 2;
-  let lastResult = await invokeProviderChatOnce(params);
+  const corrections = await getMerchantCorrectionsPrompt(params.businessId);
+  const effectiveParams = corrections
+    ? { ...params, systemInstruction: `${params.systemInstruction}\n\n${corrections}` }
+    : params;
+  let lastResult = await invokeProviderChatOnce(effectiveParams);
   let attempt = 0;
   while (!lastResult.ok && attempt < maxRetries && shouldRetryProviderError(lastResult.errorClass)) {
     attempt += 1;
     await delayMs(attempt === 1 ? 300 : 800);
-    lastResult = await invokeProviderChatOnce(params);
+    lastResult = await invokeProviderChatOnce(effectiveParams);
   }
   return lastResult;
 }
@@ -799,6 +804,11 @@ export async function* invokeProviderChatStream(params: {
     return;
   }
 
+  const corrections = await getMerchantCorrectionsPrompt(businessId);
+  const effectiveSystemInstruction = corrections
+    ? `${systemInstruction}\n\n${corrections}`
+    : systemInstruction;
+
   if (providerId === 'gemini') {
     const ai = createGeminiClient(overrideApiKey);
     if (!ai) {
@@ -820,7 +830,7 @@ export async function* invokeProviderChatStream(params: {
       const stream = await ai.models.generateContentStream({
         model,
         contents,
-        config: { systemInstruction },
+        config: { systemInstruction: effectiveSystemInstruction },
       });
 
       let fullText = '';
@@ -901,7 +911,7 @@ export async function* invokeProviderChatStream(params: {
           body: JSON.stringify({
             model,
             stream: true,
-            messages: buildOpenAiMessages(systemInstruction, userPrompt, conversationHistory),
+            messages: buildOpenAiMessages(effectiveSystemInstruction, userPrompt, conversationHistory),
           }),
         },
         25000

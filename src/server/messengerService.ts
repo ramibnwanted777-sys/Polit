@@ -574,6 +574,8 @@ export async function processMetaMessengerWebhookPayload(
         systemInstruction,
         userPrompt: rawText,
         conversationHistory: recentHistory,
+        requestType: 'auto_reply',
+        source: 'messenger_webhook',
       });
 
       if (!aiResult.ok || !aiResult.text) {
