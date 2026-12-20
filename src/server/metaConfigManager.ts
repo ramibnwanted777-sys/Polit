@@ -344,8 +344,12 @@ export async function verifyMetaAppCredentials(params: {
     };
 
     if (!resp.ok || !body.access_token) {
-      const rawErr = body.error?.message
-        ? `Meta Graph API rejected credentials (${body.error.code || resp.status}): ${body.error.message}`
+      const metaMsg = body.error?.message || '';
+      const isSecretMismatch = /client secret/i.test(metaMsg) || /client_secret/i.test(metaMsg);
+      const rawErr = metaMsg
+        ? isSecretMismatch
+          ? `Meta rejected the saved Meta App Secret for App ID ${appId}. Copy the App Secret again from Meta Developers > App Settings > Basic (click Show), paste it in Meta & Facebook API Settings, save, then test again. (Meta said: ${metaMsg})`
+          : `Meta Graph API rejected credentials (${body.error?.code || resp.status}): ${metaMsg}`
         : `Meta Graph API returned HTTP ${resp.status}. Verify Meta App ID and App Secret.`;
       return { ok: false, error: scrubSecretFromError(rawErr, appSecret) };
     }

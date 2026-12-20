@@ -115,6 +115,14 @@ export function classifyMetaApiError(
     };
   }
 
+  if (/client[_ ]secret/i.test(metaMsg)) {
+    return {
+      tokenStatus: 'error',
+      message:
+        'Meta rejected the saved Meta App Secret. The Super Admin must copy the App Secret again from Meta Developers > App Settings > Basic (click Show), save it in Meta & Facebook API Settings, then run Test Meta API Connection again.',
+    };
+  }
+
   return {
     tokenStatus: 'error',
     message: metaMsg
