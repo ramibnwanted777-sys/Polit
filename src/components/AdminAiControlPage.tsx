@@ -217,6 +217,41 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     }
   };
 
+  const handleToggleEnabled = async (p: AdminPlatformProvider) => {
+    setBusyId(p.id);
+    try {
+      const res = await authFetch('/api/admin/ai/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: p.id,
+          providerId: p.providerId,
+          name: p.name,
+          selectedModel: p.selectedModel,
+          enabled: !p.enabled,
+          paused: p.paused,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to update provider state.', 'error');
+        return;
+      }
+      await loadData();
+      onToast(
+        !p.enabled
+          ? language === 'ar'
+            ? 'تم تفعيل المزود.'
+            : 'Provider enabled.'
+          : language === 'ar'
+          ? 'تم تعطيل المزود.'
+          : 'Provider disabled.',
+        'info'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleTogglePause = async (p: AdminPlatformProvider) => {
     setBusyId(p.id);
     try {
@@ -374,18 +409,42 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
                     {p.providerId} · {p.maskedKey || (p.hasCredentials ? 'Configured' : 'No Key')}
                   </div>
                 </div>
-                <StatusLabel
-                  label={t.statuses[p.status] || p.status}
-                  tone={
-                    p.status === 'connected'
-                      ? 'success'
-                      : p.status === 'paused' || p.status === 'rate_limited'
-                      ? 'warning'
-                      : p.status === 'error'
-                      ? 'danger'
-                      : 'neutral'
-                  }
-                />
+                <div className="flex flex-col items-end gap-1">
+                  <StatusLabel
+                    label={t.statuses[p.status] || p.status}
+                    tone={
+                      p.status === 'connected'
+                        ? 'success'
+                        : p.status === 'paused' || p.status === 'rate_limited'
+                        ? 'warning'
+                        : p.status === 'error'
+                        ? 'danger'
+                        : 'neutral'
+                    }
+                  />
+                  <StatusLabel
+                    label={
+                      p.connectionVerified
+                        ? language === 'ar'
+                          ? 'اتصال مُتحقق'
+                          : 'VERIFIED'
+                        : p.hasCredentials
+                        ? language === 'ar'
+                          ? 'مهيأ · غير مُختبر'
+                          : 'CONFIGURED · NOT TESTED'
+                        : language === 'ar'
+                        ? 'غير مهيأ'
+                        : 'NOT CONFIGURED'
+                    }
+                    tone={p.connectionVerified ? 'success' : p.hasCredentials ? 'warning' : 'neutral'}
+                  />
+                  {!p.enabled && (
+                    <StatusLabel
+                      label={language === 'ar' ? 'معطّل' : 'DISABLED'}
+                      tone="neutral"
+                    />
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 text-xs bg-[#F8FAFC] dark:bg-[#0B1220] p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247]">
@@ -411,7 +470,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
 
               <div>
                 <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
-                  {language === 'ar' ? 'النموذج المجاني المختار' : 'Selected Free Model'}
+                  {language === 'ar' ? 'النموذج المختار' : 'Selected Model'}
                 </label>
                 <select
                   value={p.selectedModel}
@@ -463,10 +522,18 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={busyId === p.id}
+                  onClick={() => void handleToggleEnabled(p)}
+                >
+                  {p.enabled ? (language === 'ar' ? 'تعطيل' : 'Disable') : language === 'ar' ? 'تفعيل' : 'Enable'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
                   icon={p.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                   onClick={() => handleTogglePause(p)}
                 >
-                  {p.paused ? (language === 'ar' ? 'استئناف' : 'Resume') : language === 'ar' ? 'إيقاف' : 'Pause'}
+                  {p.paused ? (language === 'ar' ? 'استئناف' : 'Resume') : language === 'ar' ? 'إيقاف مؤقت' : 'Pause'}
                 </Button>
                 <Button
                   size="sm"
@@ -541,12 +608,14 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               if (id === 'openrouter') setFormModel('openrouter/free');
               else if (id === 'gemini') setFormModel('gemini-4-hydrogen');
               else if (id === 'groq') setFormModel('llama-3.3-70b-versatile');
+              else if (id === 'deepseek') setFormModel('deepseek-chat');
               else setFormModel('llama3.2');
             }}
           >
             <option value="gemini">Google Gemini Free Tier</option>
             <option value="openrouter">OpenRouter (:free only)</option>
             <option value="groq">Groq Free Tier</option>
+            <option value="deepseek">DeepSeek (operator key, disabled by default)</option>
             <option value="ollama">Self-Hosted Ollama</option>
           </SelectField>
           <InputField
@@ -556,7 +625,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             required
           />
           <InputField
-            label={language === 'ar' ? 'معرّف النموذج المجاني' : 'Eligible Free Model ID'}
+            label={language === 'ar' ? 'معرّف النموذج المسموح' : 'Allowed Model ID (free-tier list; DeepSeek models are opt-in)'}
             value={formModel}
             onChange={(e) => setFormModel(e.target.value)}
             required

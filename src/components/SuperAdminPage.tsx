@@ -3502,6 +3502,111 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             )}
           </Card>
 
+          {/* Configuration Validator Checklist */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar'
+                    ? 'قائمة التحقق من الإعدادات (مُهيأ ≠ مُختبر)'
+                    : 'Configuration Checklist (Configured ≠ Tested)'}
+                </h2>
+                <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar'
+                    ? 'يفصل هذا الفحص بين وجود القيمة، والقيمة غير الصالحة، وفشل الاتصال، والاتصال المُتحقق منه فعلياً.'
+                    : 'Separates a stored value from an invalid value, a failed connection, and a real verified connection.'}
+                </p>
+              </div>
+              {systemHealth?.configurationChecklist && (
+                <StatusLabel
+                  tone={
+                    systemHealth.configurationChecklist.overallStatus === 'ready'
+                      ? 'success'
+                      : systemHealth.configurationChecklist.overallStatus === 'blocked'
+                      ? 'danger'
+                      : 'warning'
+                  }
+                  label={systemHealth.configurationChecklist.overallStatus.toUpperCase()}
+                />
+              )}
+            </div>
+            {!systemHealth?.configurationChecklist ? (
+              <div className="text-xs text-[#667085]">
+                {language === 'ar'
+                  ? 'اضغط "تحديث الفحص" لتحميل قائمة التحقق.'
+                  : 'Click "Refresh Health" to load the configuration checklist.'}
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2 text-[11px] font-mono-num">
+                  {(
+                    [
+                      ['verified', 'VERIFIED', 'success'],
+                      ['configured', 'CONFIGURED (NOT TESTED)', 'warning'],
+                      ['missing', 'MISSING', 'danger'],
+                      ['invalid', 'INVALID', 'danger'],
+                      ['connection_failed', 'CONNECTION FAILED', 'danger'],
+                      ['not_required', 'NOT REQUIRED', 'neutral'],
+                    ] as Array<[keyof typeof systemHealth.configurationChecklist.counts, string, 'success' | 'warning' | 'danger' | 'neutral']>
+                  ).map(([key, label, tone]) => (
+                    <StatusLabel
+                      key={key}
+                      tone={tone}
+                      label={`${label}: ${systemHealth.configurationChecklist.counts[key] || 0}`}
+                    />
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                  {systemHealth.configurationChecklist.items.map((check) => (
+                    <div
+                      key={check.id}
+                      className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#162032] space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">{check.label}</div>
+                          <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
+                            {check.category.replace(/_/g, ' ')}
+                            {check.envVars.length > 0 ? ` · ${check.envVars.join(', ')}` : ''}
+                          </div>
+                        </div>
+                        <StatusLabel
+                          tone={
+                            check.status === 'verified'
+                              ? 'success'
+                              : check.status === 'configured'
+                              ? 'warning'
+                              : check.status === 'missing' ||
+                                check.status === 'invalid' ||
+                                check.status === 'connection_failed'
+                              ? 'danger'
+                              : 'neutral'
+                          }
+                          label={
+                            check.status === 'configured'
+                              ? 'CONFIGURED · NOT TESTED'
+                              : check.status === 'connection_failed'
+                              ? 'CONNECTION FAILED'
+                              : check.status.replace(/_/g, ' ').toUpperCase()
+                          }
+                        />
+                      </div>
+                      <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] leading-relaxed break-words">
+                        {check.detail}
+                      </p>
+                      {check.fix && (
+                        <p className="text-[11px] text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                          {language === 'ar' ? 'الإصلاح: ' : 'Fix: '}
+                          {check.fix}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </Card>
+
           {/* AI Provider Latency & Error Summary */}
           <Card padding="lg" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

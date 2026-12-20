@@ -576,13 +576,14 @@ export function createWorkerApp() {
     if (!verified.ok) return verified.response;
 
     const summary = await getStorePlatformAiStatus(verified.businessId);
-    const [orKey, groqKey] = await Promise.all([
+    const [orKey, groqKey, deepseekKey] = await Promise.all([
       hasBusinessProviderKey(verified.businessId, 'openrouter'),
       hasBusinessProviderKey(verified.businessId, 'groq'),
+      hasBusinessProviderKey(verified.businessId, 'deepseek'),
     ]);
     return c.json({
       ...summary,
-      hasCustomStoreKeys: orKey.hasKey || groqKey.hasKey,
+      hasCustomStoreKeys: orKey.hasKey || groqKey.hasKey || deepseekKey.hasKey,
     });
   });
 
@@ -703,14 +704,16 @@ export function createWorkerApp() {
   app.get('/api/ai/providers/status/:businessId', requireAuth, async (c) => {
     const verified = await assertOwnedBusiness(c, reqParam(c, 'businessId'));
     if (!verified.ok) return verified.response;
-    const [openrouter, groq] = await Promise.all([
+    const [openrouter, groq, deepseek] = await Promise.all([
       hasBusinessProviderKey(verified.businessId, 'openrouter'),
       hasBusinessProviderKey(verified.businessId, 'groq'),
+      hasBusinessProviderKey(verified.businessId, 'deepseek'),
     ]);
     return c.json({
       gemini: { hasKey: isGeminiConfiguredOnServer(), managedByServer: true },
       openrouter,
       groq,
+      deepseek,
     });
   });
 
@@ -1744,7 +1747,11 @@ export function createWorkerApp() {
           if (p.providerId === 'gemini') {
             return { ...p, hasApiKey: isGeminiConfiguredOnServer() };
           }
-          if (p.providerId === 'openrouter' || p.providerId === 'groq') {
+          if (
+            p.providerId === 'openrouter' ||
+            p.providerId === 'groq' ||
+            p.providerId === 'deepseek'
+          ) {
             const stored = await getBusinessProviderKey(verified.businessId, p.providerId);
             return { ...p, hasApiKey: Boolean(stored) };
           }

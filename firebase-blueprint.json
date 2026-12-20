@@ -256,7 +256,7 @@
       "type": "object",
       "properties": {
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "providerId": { "type": "string", "enum": ["openrouter", "gemini", "groq", "ollama"] },
+        "providerId": { "type": "string", "enum": ["openrouter", "gemini", "groq", "deepseek", "ollama"] },
         "enabled": { "type": "boolean" },
         "priorityRole": { "type": "string", "enum": ["primary", "backup", "disabled"] },
         "selectedModel": { "type": "string", "maxLength": 160 },

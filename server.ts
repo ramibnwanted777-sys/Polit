@@ -333,11 +333,12 @@ app.get('/api/ai/service-status/:businessId', requireAuthenticatedUser, async (r
   const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
   if (!verified) return;
   const summary = await getStorePlatformAiStatus(verified.businessId);
-  const [orKey, groqKey] = await Promise.all([
+  const [orKey, groqKey, deepseekKey] = await Promise.all([
     hasBusinessProviderKey(verified.businessId, 'openrouter'),
     hasBusinessProviderKey(verified.businessId, 'groq'),
+    hasBusinessProviderKey(verified.businessId, 'deepseek'),
   ]);
-  const hasCustomStoreKeys = orKey.hasKey || groqKey.hasKey;
+  const hasCustomStoreKeys = orKey.hasKey || groqKey.hasKey || deepseekKey.hasKey;
   return res.json({
     ...summary,
     hasCustomStoreKeys,
@@ -456,14 +457,16 @@ app.post('/api/ai/providers/test', requireAuthenticatedUser, async (req, res) =>
 app.get('/api/ai/providers/status/:businessId', requireAuthenticatedUser, async (req, res) => {
   const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
   if (!verified) return;
-  const [openrouter, groq] = await Promise.all([
+  const [openrouter, groq, deepseek] = await Promise.all([
     hasBusinessProviderKey(verified.businessId, 'openrouter'),
     hasBusinessProviderKey(verified.businessId, 'groq'),
+    hasBusinessProviderKey(verified.businessId, 'deepseek'),
   ]);
   return res.json({
     gemini: { hasKey: isGeminiConfiguredOnServer(), managedByServer: true },
     openrouter,
     groq,
+    deepseek,
   });
 });
 
@@ -1533,7 +1536,11 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
         if (p.providerId === 'gemini') {
           return { ...p, hasApiKey: isGeminiConfiguredOnServer() };
         }
-        if (p.providerId === 'openrouter' || p.providerId === 'groq') {
+        if (
+          p.providerId === 'openrouter' ||
+          p.providerId === 'groq' ||
+          p.providerId === 'deepseek'
+        ) {
           const stored = await getBusinessProviderKey(verified.businessId, p.providerId);
           return { ...p, hasApiKey: Boolean(stored) };
         }

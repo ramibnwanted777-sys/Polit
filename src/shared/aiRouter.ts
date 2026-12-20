@@ -38,6 +38,11 @@ export function isModelAllowedFree(providerId: AiProviderId, modelId: string): b
     return !normalized.includes(':paid') && !normalized.includes('whisper');
   }
 
+  if (providerId === 'deepseek') {
+    // DeepSeek is operator-configured only (disabled by default) and uses explicit model IDs.
+    return normalized === 'deepseek-chat' || normalized === 'deepseek-reasoner';
+  }
+
   if (providerId === 'ollama') {
     // Local inference runs on owner's hardware with zero API billing
     return true;

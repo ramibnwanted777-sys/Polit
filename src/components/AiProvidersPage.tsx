@@ -331,7 +331,11 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-xs font-semibold text-[#16A36A]">
-                    {provider.classification === 'local_free'
+                    {provider.providerId === 'deepseek'
+                      ? language === 'ar'
+                        ? 'مزود مدفوع بمفتاحك الخاص (معطّل افتراضياً)'
+                        : 'Bring Your Own Key (paid provider, disabled by default)'
+                      : provider.classification === 'local_free'
                       ? language === 'ar'
                         ? 'مجاني محلياً (Local)'
                         : 'Free Local Self-Hosted'
@@ -398,7 +402,13 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
 
               <div>
                 <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
-                  {language === 'ar' ? 'النموذج المجاني المختار' : 'Selected Free Model'}
+                  {provider.providerId === 'deepseek'
+                    ? language === 'ar'
+                      ? 'نموذج DeepSeek المختار'
+                      : 'Selected DeepSeek Model'
+                    : language === 'ar'
+                    ? 'النموذج المجاني المختار'
+                    : 'Selected Free Model'}
                 </label>
                 <select
                   value={provider.selectedModel}
@@ -588,6 +598,8 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
                 'Google Gemini Free Tier runs server-side with gemini-4-hydrogen and gemini-3.5-flash-lite respecting free-tier quotas.'}
               {docsProvider.providerId === 'groq' &&
                 'Groq checks account model availability dynamically and enforces provider rate-limit headers.'}
+              {docsProvider.providerId === 'deepseek' &&
+                'DeepSeek uses your own API key with deepseek-chat or deepseek-reasoner. It is a paid provider and stays disabled unless you enable it and pass a connection test.'}
               {docsProvider.providerId === 'ollama' &&
                 'Ollama provides 100% local inference on your own hardware via http://127.0.0.1:11434.'}
             </p>

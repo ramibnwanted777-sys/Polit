@@ -21,6 +21,8 @@ import {
   getPaymentInstructions,
   getPlatformSubscriptionSettings,
 } from './superAdminSystem';
+import { buildConfigurationChecklist } from './configChecklist';
+import type { ConfigurationChecklist } from '../shared/types';
 
 export type EnvVariableClassification =
   | 'core_required'
@@ -132,6 +134,7 @@ export interface AdminSystemHealthReport {
     missingCriticalSecrets: string[];
     wranglerCommands: string[];
   };
+  configurationChecklist: ConfigurationChecklist;
 }
 
 const globalProbeHolder = globalThis as typeof globalThis & {
@@ -222,7 +225,31 @@ function buildEnvPresenceList(): {
       classification: 'feature_dependent',
       required: false,
       configured: isGeminiConfiguredOnServer(),
-      note: 'Needed only when Gemini is the selected active AI provider (Platform AI & voice services)',
+      note: 'Needed only when Gemini is the selected active AI provider (Platform AI, vision & voice services)',
+    },
+    {
+      name: 'OPENROUTER_API_KEY',
+      category: 'ai',
+      classification: 'feature_dependent',
+      required: false,
+      configured: isEnvPresent('OPENROUTER_API_KEY'),
+      note: 'Optional environment fallback for the OpenRouter platform provider; Super Admin vault keys take priority',
+    },
+    {
+      name: 'GROQ_API_KEY',
+      category: 'ai',
+      classification: 'feature_dependent',
+      required: false,
+      configured: isEnvPresent('GROQ_API_KEY'),
+      note: 'Optional environment fallback for the Groq platform provider; Super Admin vault keys take priority',
+    },
+    {
+      name: 'DEEPSEEK_API_KEY',
+      category: 'ai',
+      classification: 'feature_dependent',
+      required: false,
+      configured: isEnvPresent('DEEPSEEK_API_KEY'),
+      note: 'Optional environment fallback for the DeepSeek platform provider (disabled by default); Super Admin vault keys take priority',
     },
     {
       name: 'SUPER_ADMIN_EMAIL',
@@ -557,8 +584,38 @@ export async function getAdminSystemHealth(params: {
     })(),
   ]);
 
-  const workerEnvDetails = buildEnvPresenceList();
+  const metaForChecklist: Awaited<ReturnType<typeof getSanitizedMetaConfig>> = await getSanitizedMetaConfig().catch(() => ({
+    appId: metaSection.hasAppId ? 'configured' : '',
+    appIdSource: 'none',
+    hasAppSecret: metaSection.hasAppSecret,
+    appSecretSource: 'none',
+    hasWebhookVerifyToken: metaSection.hasWebhookVerifyToken,
+    webhookVerifyTokenSource: 'none',
+    graphApiVersion: metaSection.graphApiVersion,
+    graphApiVersionSource: 'default',
+    oauthRedirectUri: metaSection.oauthRedirectUri,
+    webhookCallbackUrl: metaSection.webhookCallbackUrl,
+    configStatus: metaSection.configStatus,
+    lastTestAt: metaSection.lastTestAt,
+    lastTestOk: metaSection.lastTestOk,
+    lastTestMessage: metaSection.lastTestMessage,
+  }));
   const lastProbe = globalProbeHolder.__opLastFirestoreProbe;
+  const configurationChecklist = await buildConfigurationChecklist({
+    runtime: params.runtime,
+    fbDiag,
+    fsDiag,
+    lastProbe,
+    certsHealth,
+    encryptionSecret: getEnvVar('API_KEY_ENCRYPTION_SECRET') || '',
+    meta: metaForChecklist,
+    webhooks: {
+      verifyTokenConfigured: webhookSection.verifyTokenConfigured,
+      appSecretConfigured: webhookSection.appSecretConfigured,
+    },
+  });
+
+  const workerEnvDetails = buildEnvPresenceList();
   const lastSuccessfulProbeAt = globalProbeHolder.__opLastFirestoreProbeSuccessAt || undefined;
   const authenticationVerified = lastProbe?.authOk === true;
   const persistenceVerified = lastProbe?.ok === true;
@@ -664,5 +721,6 @@ export async function getAdminSystemHealth(params: {
       missingCriticalSecrets: workerEnvDetails.missingCriticalSecrets,
       wranglerCommands: workerEnvDetails.wranglerCommands,
     },
+    configurationChecklist,
   };
 }

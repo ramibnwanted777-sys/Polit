@@ -36,9 +36,12 @@ import {
 } from './firestoreRest';
 import {
   discoverFreeModels,
+  getProviderEnvKey,
+  getProviderEnvVarName,
   invokeProviderChat,
   invokeProviderChatStream,
   isGeminiConfiguredOnServer,
+  isProviderEnvConfigured,
 } from './providers';
 import { getEnvVar } from './runtimeEnv';
 
@@ -151,7 +154,8 @@ function defaultProviders(): StoredPlatformProvider[] {
           isFree: true,
         },
       ],
-      status: 'not_configured',
+      managedViaEnv: true,
+      status: isProviderEnvConfigured('openrouter') ? 'connected' : 'not_configured',
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
       resetTimeInfo: 'Reset time unknown',
@@ -170,7 +174,29 @@ function defaultProviders(): StoredPlatformProvider[] {
       availableModels: [
         { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', isFree: true },
       ],
-      status: 'not_configured',
+      managedViaEnv: true,
+      status: isProviderEnvConfigured('groq') ? 'connected' : 'not_configured',
+      remainingQuota: 'Not provided by provider',
+      rateLimitInfo: 'Not provided by provider',
+      resetTimeInfo: 'Reset time unknown',
+      totalRequests: 0,
+      totalErrors: 0,
+      updatedAt: now,
+    },
+    {
+      id: 'plat_deepseek',
+      providerId: 'deepseek',
+      name: 'Platform DeepSeek (Operator Configured)',
+      enabled: false,
+      paused: false,
+      priority: 4,
+      selectedModel: 'deepseek-chat',
+      availableModels: [
+        { id: 'deepseek-chat', name: 'DeepSeek Chat', isFree: false },
+        { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', isFree: false },
+      ],
+      managedViaEnv: true,
+      status: isProviderEnvConfigured('deepseek') ? 'connected' : 'not_configured',
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
       resetTimeInfo: 'Reset time unknown',
@@ -228,8 +254,8 @@ async function hasValidCredentials(p: StoredPlatformProvider): Promise<boolean> 
       return false;
     }
   }
-  if (p.providerId === 'gemini' && p.managedViaEnv !== false) {
-    return isGeminiConfiguredOnServer();
+  if (p.providerId !== 'ollama' && p.managedViaEnv !== false) {
+    return isProviderEnvConfigured(p.providerId);
   }
   if (p.providerId === 'ollama') {
     return Boolean(p.endpointUrl?.trim());
@@ -237,13 +263,30 @@ async function hasValidCredentials(p: StoredPlatformProvider): Promise<boolean> 
   return false;
 }
 
+async function getCredentialSource(p: StoredPlatformProvider): Promise<'vault' | 'env' | 'none'> {
+  if (p.encryptedKey) {
+    try {
+      if ((await decryptSecret(p.encryptedKey)).trim().length >= 8) return 'vault';
+    } catch {
+      // Fall through to environment fallback if available.
+    }
+  }
+  if (p.providerId !== 'ollama' && p.managedViaEnv !== false && isProviderEnvConfigured(p.providerId)) {
+    return 'env';
+  }
+  return 'none';
+}
+
 async function getDecryptedPlatformKey(p: StoredPlatformProvider): Promise<string | undefined> {
   if (p.encryptedKey) {
     try {
       return await decryptSecret(p.encryptedKey);
     } catch {
-      return undefined;
+      // Fall through to environment fallback if available.
     }
+  }
+  if (p.providerId !== 'ollama' && p.managedViaEnv !== false) {
+    return getProviderEnvKey(p.providerId) || undefined;
   }
   return undefined;
 }
@@ -265,6 +308,11 @@ async function toCandidate(p: StoredPlatformProvider): Promise<PlatformProviderC
 
 async function toAdminView(p: StoredPlatformProvider): Promise<AdminPlatformProvider> {
   const hasCreds = await hasValidCredentials(p);
+  const credentialSource = await getCredentialSource(p);
+  const envVarName = getProviderEnvVarName(p.providerId);
+  const connectionVerified = Boolean(
+    hasCreds && p.lastHealthCheckAt && p.lastSuccessAt && !p.lastError && p.status === 'connected'
+  );
   return {
     id: p.id,
     providerId: p.providerId,
@@ -275,9 +323,11 @@ async function toAdminView(p: StoredPlatformProvider): Promise<AdminPlatformProv
     selectedModel: p.selectedModel,
     availableModels: p.availableModels,
     hasCredentials: hasCreds,
+    connectionVerified,
+    credentialSource,
     maskedKey:
       p.encryptedKey?.masked ||
-      (p.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'ENV:GEMINI_API_KEY' : undefined),
+      (credentialSource === 'env' && envVarName ? `ENV:${envVarName}` : undefined),
     managedViaEnv: Boolean(p.managedViaEnv),
     endpointUrl: p.endpointUrl,
     status: p.paused
@@ -619,6 +669,8 @@ export async function upsertAdminPlatformProvider(input: {
       ? 'gemini-4-hydrogen'
       : input.providerId === 'groq'
       ? 'llama-3.3-70b-versatile'
+      : input.providerId === 'deepseek'
+      ? 'deepseek-chat'
       : 'llama3.2');
 
   if (!isModelAllowedFree(input.providerId, chosenModel)) {
@@ -675,10 +727,10 @@ export async function upsertAdminPlatformProvider(input: {
       input.apiKey && input.apiKey.trim().length >= 8
         ? await encryptSecret(input.apiKey.trim())
         : undefined,
-    managedViaEnv: input.providerId === 'gemini' && !(input.apiKey && input.apiKey.trim()),
+    managedViaEnv: !(input.apiKey && input.apiKey.trim()) && isProviderEnvConfigured(input.providerId),
     endpointUrl: input.endpointUrl?.trim(),
     status:
-      input.apiKey?.trim() || (input.providerId === 'gemini' && isGeminiConfiguredOnServer())
+      input.apiKey?.trim() || isProviderEnvConfigured(input.providerId)
         ? 'connected'
         : 'not_configured',
     remainingQuota: 'Not provided by provider',
@@ -705,9 +757,10 @@ export async function clearAdminProviderCredentials(id: string): Promise<boolean
   const target = await getServerDoc<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION, id);
   if (!target) return false;
   target.encryptedKey = undefined;
-  target.managedViaEnv = target.providerId === 'gemini';
-  target.status =
-    target.providerId === 'gemini' && isGeminiConfiguredOnServer() ? 'connected' : 'not_configured';
+  target.managedViaEnv = Boolean(getProviderEnvVarName(target.providerId));
+  target.status = isProviderEnvConfigured(target.providerId) ? 'connected' : 'not_configured';
+  target.lastError = undefined;
+  target.cooldownUntil = undefined;
   target.updatedAt = new Date().toISOString();
   await savePlatformProvider(target);
   return true;

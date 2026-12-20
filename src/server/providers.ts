@@ -54,6 +54,31 @@ export function isGeminiConfiguredOnServer(): boolean {
   return getGeminiClient() !== null;
 }
 
+const PROVIDER_ENV_VAR_BY_ID: Record<AiProviderId, string> = {
+  gemini: 'GEMINI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  groq: 'GROQ_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
+  ollama: '',
+};
+
+export function getProviderEnvVarName(providerId: AiProviderId): string {
+  return PROVIDER_ENV_VAR_BY_ID[providerId] || '';
+}
+
+/** Reads a platform AI provider key from the server environment (never the browser). */
+export function getProviderEnvKey(providerId: AiProviderId): string | null {
+  const envName = getProviderEnvVarName(providerId);
+  if (!envName) return null;
+  const raw = (getEnvVar(envName) || '').trim();
+  if (!raw || raw === 'MY_GEMINI_API_KEY' || raw.length < 10) return null;
+  return raw;
+}
+
+export function isProviderEnvConfigured(providerId: AiProviderId): boolean {
+  return getProviderEnvKey(providerId) !== null;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -174,6 +199,59 @@ export async function discoverFreeModels(
           contextLength: m.context_window,
         }));
       return { ok: true, models, ...rl };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  }
+
+  if (providerId === 'deepseek') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'deepseek'));
+    if (!key) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: 'DeepSeek API key is required. Add it in Super Admin AI Providers or DEEPSEEK_API_KEY.',
+      };
+    }
+    try {
+      const res = await fetchWithTimeout('https://api.deepseek.com/models', {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: `DeepSeek returned HTTP ${res.status}`,
+        };
+      }
+      const data = (await res.json()) as { data?: { id: string }[] };
+      const models: AiProviderModel[] = (data.data ?? [])
+        .filter((m) => isModelAllowedFree('deepseek', m.id))
+        .map((m) => ({
+          id: m.id,
+          name: m.id,
+          isFree: false,
+        }));
+      return {
+        ok: true,
+        models,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
     } catch (err) {
       return {
         ok: false,
@@ -494,7 +572,7 @@ async function invokeProviderChatOnce(params: {
     }
   }
 
-  if (providerId === 'openrouter' || providerId === 'groq') {
+  if (providerId === 'openrouter' || providerId === 'groq' || providerId === 'deepseek') {
     const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
     if (!key) {
       return {
@@ -511,7 +589,9 @@ async function invokeProviderChatOnce(params: {
     const url =
       providerId === 'openrouter'
         ? 'https://openrouter.ai/api/v1/chat/completions'
-        : 'https://api.groq.com/openai/v1/chat/completions';
+        : providerId === 'groq'
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://api.deepseek.com/chat/completions';
 
     try {
       const res = await fetchWithTimeout(url, {
@@ -789,7 +869,7 @@ export async function* invokeProviderChatStream(params: {
     }
   }
 
-  if (providerId === 'openrouter' || providerId === 'groq') {
+  if (providerId === 'openrouter' || providerId === 'groq' || providerId === 'deepseek') {
     const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
     if (!key) {
       yield {
@@ -805,7 +885,9 @@ export async function* invokeProviderChatStream(params: {
     const url =
       providerId === 'openrouter'
         ? 'https://openrouter.ai/api/v1/chat/completions'
-        : 'https://api.groq.com/openai/v1/chat/completions';
+        : providerId === 'groq'
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://api.deepseek.com/chat/completions';
 
     try {
       const res = await fetchWithTimeout(

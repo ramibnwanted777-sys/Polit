@@ -38,6 +38,12 @@ test('isModelAllowedFree blocks paid OpenRouter and paid Gemini models', () => {
   assert.equal(isModelAllowedFree('gemini', 'gemini-4-carbon'), false);
 });
 
+test('isModelAllowedFree accepts only explicit DeepSeek operator models', () => {
+  assert.equal(isModelAllowedFree('deepseek', 'deepseek-chat'), true);
+  assert.equal(isModelAllowedFree('deepseek', 'deepseek-reasoner'), true);
+  assert.equal(isModelAllowedFree('deepseek', 'deepseek-unknown-paid-model'), false);
+});
+
 test('selectFreeProviderRoute falls back from rate-limited primary to backup free provider', () => {
   const providers = [
     makeProvider({

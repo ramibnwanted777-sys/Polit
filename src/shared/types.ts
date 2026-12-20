@@ -30,7 +30,7 @@ export type AiTone =
   | 'formal'
   | 'sales_oriented';
 
-export type AiProviderId = 'openrouter' | 'gemini' | 'groq' | 'ollama';
+export type AiProviderId = 'openrouter' | 'gemini' | 'groq' | 'deepseek' | 'ollama';
 export type GeminiChatModelId = string;
 export type ProviderRole = 'primary' | 'backup' | 'disabled';
 export type ProviderStatus =
@@ -366,6 +366,8 @@ export interface AdminPlatformProvider {
   selectedModel: string;
   availableModels: AiProviderModel[];
   hasCredentials: boolean;
+  connectionVerified: boolean;
+  credentialSource: 'vault' | 'env' | 'none';
   maskedKey?: string;
   managedViaEnv?: boolean;
   endpointUrl?: string;
@@ -981,4 +983,46 @@ export interface AdminSystemHealthReport {
     missingCriticalSecrets: string[];
     wranglerCommands: string[];
   };
+  configurationChecklist: ConfigurationChecklist;
+}
+
+export type ConfigurationCheckStatus =
+  | 'configured'
+  | 'verified'
+  | 'missing'
+  | 'invalid'
+  | 'connection_failed'
+  | 'not_required';
+
+export type ConfigurationCheckCategory =
+  | 'public_frontend'
+  | 'private_backend'
+  | 'firebase_auth'
+  | 'firestore'
+  | 'cloudflare_wif'
+  | 'platform_ai'
+  | 'merchant_social'
+  | 'meta'
+  | 'admin'
+  | 'development'
+  | 'production';
+
+export interface ConfigurationCheckItem {
+  id: string;
+  category: ConfigurationCheckCategory;
+  label: string;
+  status: ConfigurationCheckStatus;
+  configured: boolean;
+  connectionTested: boolean;
+  required: boolean;
+  detail: string;
+  envVars: string[];
+  fix?: string;
+}
+
+export interface ConfigurationChecklist {
+  checkedAt: string;
+  overallStatus: 'ready' | 'degraded' | 'blocked';
+  counts: Record<ConfigurationCheckStatus, number>;
+  items: ConfigurationCheckItem[];
 }

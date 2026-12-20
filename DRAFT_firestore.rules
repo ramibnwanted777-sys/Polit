@@ -267,7 +267,7 @@ service cloud.firestore {
 
     function isValidAiProvider(data, businessId) {
       return data.businessId == businessId &&
-        data.providerId in ['openrouter', 'gemini', 'groq', 'ollama'] &&
+        data.providerId in ['openrouter', 'gemini', 'groq', 'deepseek', 'ollama'] &&
         data.enabled is bool &&
         data.priorityRole in ['primary', 'backup', 'disabled'] &&
         (!('selectedModel' in data) || (data.selectedModel is string && data.selectedModel.size() <= 160)) &&
