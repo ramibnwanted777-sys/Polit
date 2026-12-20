@@ -6,7 +6,7 @@
   "vars": {
     "FIREBASE_PROJECT_ID": "order-pilot-ai-972df",
     "FIREBASE_DATABASE_ID": "(default)",
-    "APP_URL": "https://polit.ramimbnwanted777.workers.dev",
+    "APP_URL": "https://polit.ramibnwanted777.workers.dev",
     "META_GRAPH_API_VERSION": "v21.0",
     "PLATFORM_AI_DAILY_LIMIT_PER_BUSINESS": "100"
   },

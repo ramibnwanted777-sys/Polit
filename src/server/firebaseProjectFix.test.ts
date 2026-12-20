@@ -391,7 +391,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       baseConfig: parsed,
       localOverride: null,
     });
-    const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+    const diag = evaluateFirebaseConfig(resolved, 'polit.ramibnwanted777.workers.dev');
     assert.equal(diag.activeProjectId, EXPECTED_FIREBASE_PROJECT_ID);
     assert.equal(diag.isProjectMatch, true);
     assert.equal(diag.isAuthDomainMatch, true);
@@ -440,7 +440,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
     assert.equal(backendCfg.databaseId, '(default)');
 
     if (!parsed.apiKey) {
-      const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+      const diag = evaluateFirebaseConfig(resolved, 'polit.ramibnwanted777.workers.dev');
       assert.equal(diag.status, 'missing_config');
       assert.equal(diag.isProjectMatch, true);
       assert.equal(diag.isAuthDomainMatch, true);
@@ -448,7 +448,7 @@ test('Firebase Project Binding, Config Evaluation & Backend Token Verification S
       assert.throws(() => assertFirebaseDiagnosticsReady(diag), /FIREBASE_CONFIG_MISSING/);
     } else {
       assert.match(parsed.apiKey, /^AIza[0-9A-Za-z_-]{20,}$/);
-      const diag = evaluateFirebaseConfig(resolved, 'polit.ramimbnwanted777.workers.dev');
+      const diag = evaluateFirebaseConfig(resolved, 'polit.ramibnwanted777.workers.dev');
       assert.equal(diag.status, 'connected');
       assert.equal(diag.isConfigured, true);
     }

@@ -27,7 +27,6 @@ import {
   HelpCircle,
   KeyRound,
   Layers,
-  Link2,
   Lock,
   MessageSquare,
   Pause,
@@ -3072,10 +3071,12 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
                     />
                     <datalist id="meta-graph-versions">
+                      <option value="v27.0" />
+                      <option value="v26.0" />
+                      <option value="v25.0" />
                       <option value="v22.0" />
                       <option value="v21.0" />
                       <option value="v20.0" />
-                      <option value="v19.0" />
                     </datalist>
                   </div>
 
@@ -3094,87 +3095,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   </div>
                 </div>
 
-                {/* Generated Endpoint URLs */}
-                <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                    <Link2 className="w-4 h-4 text-[#3485E4]" />
-                    <span>
-                      {language === 'ar'
-                        ? 'روابط Callback الفعلية المطلوبة في Meta Developers'
-                        : 'Generated Callback URLs for Meta Developers Portal'}
-                    </span>
-                  </div>
-
-                  {(() => {
-                    const browserOrigin =
-                      typeof window !== 'undefined' ? window.location.origin : '';
-                    const oauthUrl = browserOrigin
-                      ? `${browserOrigin}/auth/callback`
-                      : metaConfig?.oauthRedirectUri || '/auth/callback';
-                    const webhookUrl = browserOrigin
-                      ? `${browserOrigin}/api/webhooks/messenger`
-                      : metaConfig?.webhookCallbackUrl || '/api/webhooks/messenger';
-                    const serverOauthUrl = metaConfig?.oauthRedirectUri;
-                    const serverWebhookUrl = metaConfig?.webhookCallbackUrl;
-
-                    return (
-                      <div className="space-y-3 text-xs">
-                        <div>
-                          <div className="font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
-                            OAuth Redirect URI
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <code
-                              dir="ltr"
-                              className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] font-mono-num text-[11px] break-all"
-                            >
-                              {oauthUrl}
-                            </code>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              icon={<Copy className="w-3.5 h-3.5" />}
-                              onClick={() => void handleCopyMetaUrl(oauthUrl)}
-                            >
-                              {language === 'ar' ? 'نسخ' : 'Copy'}
-                            </Button>
-                          </div>
-                          {serverOauthUrl && serverOauthUrl !== oauthUrl && (
-                            <div className="mt-1 text-[11px] text-[#667085] break-all">
-                              APP_URL OAuth URI: <code className="font-mono-num">{serverOauthUrl}</code>
-                            </div>
-                          )}
-                        </div>
-
-                        <div>
-                          <div className="font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
-                            Webhook Callback URL
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <code
-                              dir="ltr"
-                              className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] font-mono-num text-[11px] break-all"
-                            >
-                              {webhookUrl}
-                            </code>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              icon={<Copy className="w-3.5 h-3.5" />}
-                              onClick={() => void handleCopyMetaUrl(webhookUrl)}
-                            >
-                              {language === 'ar' ? 'نسخ' : 'Copy'}
-                            </Button>
-                          </div>
-                          {serverWebhookUrl && serverWebhookUrl !== webhookUrl && (
-                            <div className="mt-1 text-[11px] text-[#667085] break-all">
-                              APP_URL Webhook URL: <code className="font-mono-num">{serverWebhookUrl}</code>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })()}
+                {/* Callback URLs moved to the merchant page */}
+                <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+                  {language === 'ar'
+                    ? 'روابط Callback (OAuth Redirect URI و Webhook) تظهر الآن في صفحة كل مستخدم: الإعدادات ← التكاملات، مع حالة اتصال حساباته الخاصة.'
+                    : 'Callback URLs (OAuth Redirect URI and Webhooks) are now shown on each user page: Settings → Integrations, together with their own account connection status.'}
                 </div>
 
                 {/* Action Buttons */}
