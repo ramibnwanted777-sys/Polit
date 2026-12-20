@@ -131,6 +131,14 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
       body: igPayload,
     });
     assert.equal(igHookSigned.status, 200);
+    const igSignedJson = (await igHookSigned.json()) as {
+      processed?: boolean;
+      status?: string;
+      processedMessages?: number;
+    };
+    assert.equal(igSignedJson.processed, false);
+    assert.equal(igSignedJson.status, 'unsupported');
+    assert.equal(igSignedJson.processedMessages, 0);
 
     const payload = JSON.stringify({ object: 'page', entry: [] });
 

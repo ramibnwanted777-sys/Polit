@@ -31,7 +31,6 @@ import {
   findConnectionByPageId,
   getSanitizedChannelStatus,
   listSanitizedChannelStatuses,
-  registerWebhookEventId,
   saveChannelCredentials,
   sendOfficialChannelMessage,
   setChannelAiAutoReply,
@@ -93,6 +92,7 @@ import {
 import {
   getBusinessMessengerInbox,
   markMessengerConversationRead,
+  processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
   setMessengerConversationAiPaused,
@@ -2798,13 +2798,8 @@ export function createWorkerApp() {
       return c.json({ ok: true, processed: true, ...summary }, 200);
     }
 
-    const eventId = body?.entry?.[0]?.id
-      ? `${channel}:${body.entry[0].id}:${body.entry[0].time ?? ''}`
-      : '';
-    if (eventId && !(await registerWebhookEventId(eventId))) {
-      return c.json({ ok: true, deduplicated: true }, 200);
-    }
-    return c.json({ ok: true, processed: true }, 200);
+    const result = await processMetaChannelWebhookPayload(channel, body);
+    return c.json(result, 200);
   });
 
   app.all('/api/*', (c) => {

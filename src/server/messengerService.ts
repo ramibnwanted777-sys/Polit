@@ -1,6 +1,7 @@
 import type {
   AiSettings,
   BusinessKnowledge,
+  ChannelType,
   Conversation,
   Customer,
   DeliveryArea,
@@ -123,24 +124,42 @@ async function saveBusinessMessengerInbox(inbox: BusinessMessengerInbox): Promis
   await setServerDoc(MESSENGER_INBOXES_COLLECTION, inbox.businessId, inbox);
 }
 
+function channelKey(channel: ChannelType): string {
+  if (channel === 'instagram') return 'ig';
+  if (channel === 'whatsapp') return 'wa';
+  return 'msg';
+}
+
+function channelName(channel: ChannelType): string {
+  if (channel === 'instagram') return 'Instagram';
+  if (channel === 'whatsapp') return 'WhatsApp';
+  return 'Messenger';
+}
+
 function upsertMessengerCustomer(
   inbox: BusinessMessengerInbox,
   businessId: string,
-  senderPsid: string,
-  displayName?: string
+  senderId: string,
+  displayName?: string,
+  channel: ChannelType = 'messenger',
+  phone = ''
 ): Customer {
-  const customerId = `cust_msg_${businessId}_${senderPsid}`;
+  const customerId = `cust_${channelKey(channel)}_${businessId}_${senderId}`;
   const now = new Date().toISOString();
+  const fallbackPrefix = `${channelName(channel)} User #`;
   let customer = inbox.customers.find((c) => c.id === customerId);
   if (!customer) {
     customer = {
       id: customerId,
       businessId,
-      fullName: displayName || `Messenger User #${senderPsid.slice(-4)}`,
-      phone: '',
-      channel: 'messenger',
-      tags: ['messenger'],
-      notes: `Facebook PSID: ${senderPsid}`,
+      fullName: displayName || `${fallbackPrefix}${senderId.slice(-4)}`,
+      phone: channel === 'whatsapp' ? phone || `+${senderId}` : '',
+      channel,
+      tags: [channel],
+      notes:
+        channel === 'messenger'
+          ? `Facebook PSID: ${senderId}`
+          : `${channelName(channel)} ID: ${senderId}`,
       totalOrders: 0,
       confirmedSpending: 0,
       lastInteraction: now,
@@ -149,8 +168,11 @@ function upsertMessengerCustomer(
     };
     inbox.customers.unshift(customer);
   } else {
-    if (displayName && customer.fullName.startsWith('Messenger User #')) {
+    if (displayName && customer.fullName.startsWith(fallbackPrefix)) {
       customer.fullName = displayName;
+    }
+    if (channel === 'whatsapp' && !customer.phone) {
+      customer.phone = phone || `+${senderId}`;
     }
     customer.lastInteraction = now;
     customer.updatedAt = now;
@@ -162,9 +184,10 @@ function getOrCreateMessengerConversation(
   inbox: BusinessMessengerInbox,
   businessId: string,
   customer: Customer,
-  senderPsid: string
+  senderId: string,
+  channel: ChannelType = 'messenger'
 ): Conversation {
-  const convId = `conv_msg_${businessId}_${senderPsid}`;
+  const convId = `conv_${channelKey(channel)}_${businessId}_${senderId}`;
   const now = new Date().toISOString();
   let conv = inbox.conversations.find((c) => c.id === convId);
   if (!conv) {
@@ -173,14 +196,14 @@ function getOrCreateMessengerConversation(
       businessId,
       customerId: customer.id,
       customerName: customer.fullName,
-      externalParticipantId: senderPsid,
-      channel: 'messenger',
+      externalParticipantId: senderId,
+      channel,
       status: 'open',
       priority: 'normal',
       aiPaused: false,
       unreadCount: 0,
       lastMessage: '',
-      tags: ['messenger'],
+      tags: [channel],
       messages: [],
       createdAt: now,
       updatedAt: now,
@@ -188,7 +211,7 @@ function getOrCreateMessengerConversation(
     inbox.conversations.unshift(conv);
   } else {
     conv.customerName = customer.fullName;
-    conv.externalParticipantId = senderPsid;
+    conv.externalParticipantId = senderId;
   }
   return conv;
 }
@@ -252,7 +275,9 @@ export async function recordAndSendMessengerReply(params: {
     (params.conversationId
       ? inbox.conversations.find((c) => c.id === params.conversationId)
       : undefined) ||
-    inbox.conversations.find((c) => c.externalParticipantId === params.recipientPsid);
+    inbox.conversations.find(
+      (c) => c.channel === 'messenger' && c.externalParticipantId === params.recipientPsid
+    );
 
   if (!conv) {
     const cust = upsertMessengerCustomer(inbox, params.businessId, params.recipientPsid);
@@ -458,7 +483,7 @@ export async function processMetaMessengerWebhookPayload(
       }
 
       const existingConv = inbox.conversations.find(
-        (c) => c.externalParticipantId === senderPsid
+        (c) => c.channel === 'messenger' && c.externalParticipantId === senderPsid
       );
 
       let profileName: string | undefined;
@@ -607,4 +632,409 @@ export async function processMetaMessengerWebhookPayload(
   }
 
   return summary;
+}
+
+export type IncomingMetaChannel = 'instagram' | 'whatsapp';
+
+export interface MetaChannelWebhookResult {
+  ok: true;
+  channel: IncomingMetaChannel;
+  status: 'processed' | 'partial' | 'deduplicated' | 'unsupported' | 'unmapped';
+  processed: boolean;
+  processedMessages: number;
+  unsupportedEvents: number;
+  deduplicatedEvents: number;
+  ignoredEchoes: number;
+  unmappedAccounts: string[];
+  errors: string[];
+  reason?: string;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as UnknownRecord)
+    : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function asCleanString(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function webhookTimestampToIso(value: unknown): string {
+  const numeric = typeof value === 'number' ? value : Number(asCleanString(value));
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return new Date(numeric > 1e12 ? numeric : numeric * 1000).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function extractInstagramMessageText(evt: UnknownRecord): string {
+  const message = asRecord(evt.message);
+  const postback = asRecord(evt.postback);
+  const direct =
+    asCleanString(message.text) ||
+    asCleanString(postback.title) ||
+    asCleanString(postback.payload);
+  if (direct) return direct;
+  const attachments = asArray(message.attachments);
+  if (attachments.length > 0) {
+    const first = asRecord(attachments[0]);
+    return `[Customer sent ${asCleanString(first.type) || 'attachment'}]`;
+  }
+  return '';
+}
+
+function extractWhatsAppMessageText(msg: UnknownRecord): string {
+  const type = asCleanString(msg.type).toLowerCase();
+  if (type === 'text') {
+    return asCleanString(asRecord(msg.text).body);
+  }
+  if (type === 'button') {
+    const button = asRecord(msg.button);
+    return asCleanString(button.text) || asCleanString(button.payload);
+  }
+  if (type === 'interactive') {
+    const interactive = asRecord(msg.interactive);
+    const reply =
+      asRecord(interactive.button_reply).title || asRecord(interactive.list_reply).title;
+    return asCleanString(reply);
+  }
+  if (type === 'image') {
+    const image = asRecord(msg.image);
+    return asCleanString(image.caption) || '[Customer sent an image]';
+  }
+  if (type === 'audio') return '[Customer sent an audio message]';
+  if (type === 'video') {
+    const video = asRecord(msg.video);
+    return asCleanString(video.caption) || '[Customer sent a video]';
+  }
+  if (type === 'document') {
+    const doc = asRecord(msg.document);
+    return asCleanString(doc.caption) || `[Customer sent a document${doc.filename ? `: ${asCleanString(doc.filename)}` : ''}]`;
+  }
+  if (type === 'sticker') return '[Customer sent a sticker]';
+  if (type === 'location') {
+    const loc = asRecord(msg.location);
+    const label = asCleanString(loc.name) || asCleanString(loc.address);
+    return label ? `[Customer shared a location: ${label}]` : '[Customer shared a location]';
+  }
+  return '';
+}
+
+async function appendIncomingChannelMessage(params: {
+  businessId: string;
+  channel: IncomingMetaChannel;
+  participantId: string;
+  displayName?: string;
+  phone?: string;
+  text: string;
+  eventKey: string;
+  createdAt: string;
+}): Promise<void> {
+  const inbox = await getBusinessMessengerInbox(params.businessId);
+  const customer = upsertMessengerCustomer(
+    inbox,
+    params.businessId,
+    params.participantId,
+    params.displayName,
+    params.channel,
+    params.phone
+  );
+  const conv = getOrCreateMessengerConversation(
+    inbox,
+    params.businessId,
+    customer,
+    params.participantId,
+    params.channel
+  );
+  const customerMsg: Message = {
+    id: `msg_${Date.now()}_${randomHex(3)}`,
+    businessId: params.businessId,
+    conversationId: conv.id,
+    senderType: 'customer',
+    text: params.text,
+    deliveryStatus: 'delivered',
+    idempotencyKey: params.eventKey,
+    createdAt: params.createdAt,
+  };
+  conv.messages.push(customerMsg);
+  conv.lastMessage = customerMsg.text;
+  conv.unreadCount += 1;
+  conv.status = 'open';
+  conv.updatedAt = new Date().toISOString();
+  inbox.updatedAt = conv.updatedAt;
+  inbox.conversations.sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+  await saveBusinessMessengerInbox(inbox);
+}
+
+function buildChannelWebhookResult(
+  channel: IncomingMetaChannel,
+  summary: {
+    processedMessages: number;
+    unsupportedEvents: number;
+    deduplicatedEvents: number;
+    ignoredEchoes: number;
+    unmappedAccounts: Set<string>;
+    errors: string[];
+  }
+): MetaChannelWebhookResult {
+  const unmappedAccounts = Array.from(summary.unmappedAccounts);
+  const processed = summary.processedMessages > 0;
+  let status: MetaChannelWebhookResult['status'];
+  let reason: string | undefined;
+
+  if (processed) {
+    status =
+      summary.unsupportedEvents > 0 || unmappedAccounts.length > 0 || summary.errors.length > 0
+        ? 'partial'
+        : 'processed';
+  } else if (
+    summary.deduplicatedEvents > 0 &&
+    summary.unsupportedEvents === 0 &&
+    unmappedAccounts.length === 0 &&
+    summary.ignoredEchoes === 0
+  ) {
+    status = 'deduplicated';
+    reason = 'All incoming message events were already processed.';
+  } else if (unmappedAccounts.length > 0 && summary.unsupportedEvents === 0) {
+    status = 'unmapped';
+    reason = 'No connected merchant matches the webhook account ID; message was not stored.';
+  } else {
+    status = 'unsupported';
+    reason =
+      'Webhook did not contain any supported incoming message event; nothing was stored in a merchant inbox.';
+  }
+
+  return {
+    ok: true,
+    channel,
+    status,
+    processed,
+    processedMessages: summary.processedMessages,
+    unsupportedEvents: summary.unsupportedEvents,
+    deduplicatedEvents: summary.deduplicatedEvents,
+    ignoredEchoes: summary.ignoredEchoes,
+    unmappedAccounts,
+    errors: summary.errors,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export async function processMetaChannelWebhookPayload(
+  channel: IncomingMetaChannel,
+  payload: unknown
+): Promise<MetaChannelWebhookResult> {
+  const body = asRecord(payload);
+  const summary = {
+    processedMessages: 0,
+    unsupportedEvents: 0,
+    deduplicatedEvents: 0,
+    ignoredEchoes: 0,
+    unmappedAccounts: new Set<string>(),
+    errors: [] as string[],
+  };
+
+  if (channel === 'instagram') {
+    if (asCleanString(body.object) !== 'instagram') {
+      summary.unsupportedEvents += 1;
+      return buildChannelWebhookResult(channel, summary);
+    }
+
+    const entries = asArray(body.entry);
+    if (entries.length === 0) {
+      summary.unsupportedEvents += 1;
+      return buildChannelWebhookResult(channel, summary);
+    }
+
+    for (const rawEntry of entries) {
+      const entry = asRecord(rawEntry);
+      const entryId = asCleanString(entry.id);
+      const events = asArray(entry.messaging);
+      if (events.length === 0) {
+        summary.unsupportedEvents += 1;
+        continue;
+      }
+
+      for (const rawEvent of events) {
+        const event = asRecord(rawEvent);
+        const message = asRecord(event.message);
+        const postback = asRecord(event.postback);
+        const hasMessage = Boolean(event.message && typeof event.message === 'object');
+        const hasPostback = Boolean(event.postback && typeof event.postback === 'object');
+
+        if (message.is_echo === true) {
+          summary.ignoredEchoes += 1;
+          continue;
+        }
+        if (!hasMessage && !hasPostback) {
+          // Read receipts, reactions, and other non-message events are not inbox messages.
+          summary.unsupportedEvents += 1;
+          continue;
+        }
+
+        const accountId = asCleanString(asRecord(event.recipient).id) || entryId;
+        const senderId = asCleanString(asRecord(event.sender).id);
+        if (!accountId || !senderId) {
+          summary.unsupportedEvents += 1;
+          continue;
+        }
+        if (senderId === accountId) {
+          summary.ignoredEchoes += 1;
+          continue;
+        }
+
+        const connection = await findConnectionByPageId('instagram', accountId);
+        if (!connection) {
+          summary.unmappedAccounts.add(accountId);
+          continue;
+        }
+
+        const text = extractInstagramMessageText(event);
+        if (!text) {
+          summary.unsupportedEvents += 1;
+          continue;
+        }
+
+        const mid = asCleanString(message.mid) || asCleanString(postback.mid);
+        const fallbackHash = await sha1HexShort(
+          `${accountId}:${senderId}:${asCleanString(event.timestamp)}:${text}`
+        );
+        const eventKey = mid ? `instagram:mid:${mid}` : `instagram:evt:${fallbackHash}`;
+        if (!(await registerWebhookEventId(eventKey))) {
+          summary.deduplicatedEvents += 1;
+          continue;
+        }
+
+        try {
+          await appendIncomingChannelMessage({
+            businessId: connection.businessId,
+            channel: 'instagram',
+            participantId: senderId,
+            text,
+            eventKey,
+            createdAt: webhookTimestampToIso(event.timestamp),
+          });
+          summary.processedMessages += 1;
+        } catch (err) {
+          summary.errors.push(
+            err instanceof Error ? err.message : 'Failed to store Instagram message in inbox.'
+          );
+        }
+      }
+    }
+
+    return buildChannelWebhookResult(channel, summary);
+  }
+
+  if (asCleanString(body.object) !== 'whatsapp_business_account') {
+    summary.unsupportedEvents += 1;
+    return buildChannelWebhookResult(channel, summary);
+  }
+
+  const entries = asArray(body.entry);
+  if (entries.length === 0) {
+    summary.unsupportedEvents += 1;
+    return buildChannelWebhookResult(channel, summary);
+  }
+
+  for (const rawEntry of entries) {
+    const entry = asRecord(rawEntry);
+    const changes = asArray(entry.changes);
+    if (changes.length === 0) {
+      summary.unsupportedEvents += 1;
+      continue;
+    }
+
+    for (const rawChange of changes) {
+      const change = asRecord(rawChange);
+      if (asCleanString(change.field) !== 'messages') {
+        summary.unsupportedEvents += 1;
+        continue;
+      }
+      const value = asRecord(change.value);
+      const phoneNumberId = asCleanString(asRecord(value.metadata).phone_number_id);
+      const contacts = new Map<string, string>();
+      for (const rawContact of asArray(value.contacts)) {
+        const contact = asRecord(rawContact);
+        const waId = asCleanString(contact.wa_id);
+        const profileName = asCleanString(asRecord(contact.profile).name);
+        if (waId && profileName) contacts.set(waId, profileName);
+      }
+
+      const statuses = asArray(value.statuses);
+      // Delivery/read status callbacks are not incoming customer messages.
+      summary.unsupportedEvents += statuses.length;
+
+      const messages = asArray(value.messages);
+      if (messages.length === 0) {
+        if (statuses.length === 0) summary.unsupportedEvents += 1;
+        continue;
+      }
+
+      if (!phoneNumberId) {
+        summary.unmappedAccounts.add('unknown_phone_number_id');
+        continue;
+      }
+      const connection = await findConnectionByPageId('whatsapp', phoneNumberId);
+      if (!connection) {
+        summary.unmappedAccounts.add(phoneNumberId);
+        continue;
+      }
+
+      for (const rawMessage of messages) {
+        const message = asRecord(rawMessage);
+        const senderId = asCleanString(message.from);
+        if (!senderId) {
+          summary.unsupportedEvents += 1;
+          continue;
+        }
+
+        const text = extractWhatsAppMessageText(message);
+        if (!text) {
+          summary.unsupportedEvents += 1;
+          continue;
+        }
+
+        const messageId = asCleanString(message.id);
+        const fallbackHash = await sha1HexShort(
+          `${phoneNumberId}:${senderId}:${asCleanString(message.timestamp)}:${text}`
+        );
+        const eventKey = messageId ? `whatsapp:msg:${messageId}` : `whatsapp:evt:${fallbackHash}`;
+        if (!(await registerWebhookEventId(eventKey))) {
+          summary.deduplicatedEvents += 1;
+          continue;
+        }
+
+        try {
+          await appendIncomingChannelMessage({
+            businessId: connection.businessId,
+            channel: 'whatsapp',
+            participantId: senderId,
+            displayName: contacts.get(senderId),
+            phone: senderId.startsWith('+') ? senderId : `+${senderId}`,
+            text,
+            eventKey,
+            createdAt: webhookTimestampToIso(message.timestamp),
+          });
+          summary.processedMessages += 1;
+        } catch (err) {
+          summary.errors.push(
+            err instanceof Error ? err.message : 'Failed to store WhatsApp message in inbox.'
+          );
+        }
+      }
+    }
+  }
+
+  return buildChannelWebhookResult(channel, summary);
 }
