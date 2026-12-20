@@ -192,8 +192,8 @@ const AR: TranslationBundle = {
     paused: 'متوقف مؤقتاً',
   },
   channels: {
-    instagram: 'إنستغرام (قريباً)',
-    whatsapp: 'واتساب (قريباً)',
+    instagram: 'إنستغرام للأعمال',
+    whatsapp: 'واتساب للأعمال',
     messenger: 'فيسبوك مسنجر',
     manual: 'يدوي',
   },
@@ -306,8 +306,8 @@ const FR: TranslationBundle = {
     paused: 'En pause',
   },
   channels: {
-    instagram: 'Instagram (Bientôt)',
-    whatsapp: 'WhatsApp (Bientôt)',
+    instagram: 'Instagram Business',
+    whatsapp: 'WhatsApp Business',
     messenger: 'Facebook Messenger',
     manual: 'Manuel',
   },
@@ -420,8 +420,8 @@ const EN: TranslationBundle = {
     paused: 'Paused',
   },
   channels: {
-    instagram: 'Instagram (Coming Soon)',
-    whatsapp: 'WhatsApp (Coming Soon)',
+    instagram: 'Instagram Business',
+    whatsapp: 'WhatsApp Business',
     messenger: 'Facebook Messenger',
     manual: 'Manual',
   },

@@ -420,9 +420,9 @@ export async function buildConfigurationChecklist(
       'merchant_instagram_whatsapp',
       'merchant_social',
       'Instagram and WhatsApp integrations',
-      'not_required',
+      'configured',
       false,
-      'Not implemented yet. The UI keeps these channels as coming soon and does not report them as connected.',
+      'Implemented through merchant Meta OAuth. Each merchant selects and connects only their own Instagram Business account or WhatsApp Business phone number. Meta App Review/Advanced Access or a missing linked business account can block a connection; the exact Meta error is shown to the merchant.',
       [],
       { connectionTested: false }
     )

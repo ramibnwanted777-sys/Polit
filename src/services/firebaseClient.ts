@@ -2301,30 +2301,34 @@ export async function syncMessengerStateToFirestore(
   businessId: string,
   payload: {
     integration?: ChannelIntegration;
+    integrations?: ChannelIntegration[];
     customers: Customer[];
     conversations: Conversation[];
   }
 ): Promise<void> {
   if (!auth.currentUser || !businessId) return;
 
-  // 1. Sync Messenger channel integration status (owner-only per Firestore rules)
-  if (payload.integration && payload.integration.channel === 'messenger') {
-    const intgRef = doc(db, 'businesses', businessId, 'integrations', 'messenger');
+  // 1. Sync channel integration status (owner-only per Firestore rules)
+  const integrationsToSync =
+    payload.integrations ?? (payload.integration ? [payload.integration] : []);
+  for (const integration of integrationsToSync) {
+    if (!['messenger', 'instagram', 'whatsapp'].includes(integration.channel)) continue;
+    const intgRef = doc(db, 'businesses', businessId, 'integrations', integration.channel);
     const allowedStatuses: ChannelIntegration['status'][] = [
       'disconnected',
       'connected',
       'error',
     ];
-    const safeStatus = allowedStatuses.includes(payload.integration.status)
-      ? payload.integration.status
+    const safeStatus = allowedStatuses.includes(integration.status)
+      ? integration.status
       : 'disconnected';
-    const safeAccountName = clampString(payload.integration.accountName || '', 140);
+    const safeAccountName = clampString(integration.accountName || '', 140);
     try {
       const snap = await getDoc(intgRef);
       if (!snap.exists()) {
         await setDoc(intgRef, {
           businessId,
-          channel: 'messenger',
+          channel: integration.channel,
           status: safeStatus,
           accountName: safeAccountName,
           updatedAt: serverTimestamp(),
@@ -2341,8 +2345,8 @@ export async function syncMessengerStateToFirestore(
     }
   }
 
-  // 2. Sync Messenger customers
-  for (const cust of payload.customers.filter((c) => c.channel === 'messenger').slice(0, 50)) {
+  // 2. Sync customers from supported channels
+  for (const cust of payload.customers.filter((c) => ['messenger', 'instagram', 'whatsapp'].includes(c.channel)).slice(0, 50)) {
     const custId = sanitizeId(cust.id, 'cust');
     const custRef = doc(db, 'businesses', businessId, 'customers', custId);
     const fullName = clampString(cust.fullName || 'Facebook Customer', 140) || 'Facebook Customer';
@@ -2362,7 +2366,7 @@ export async function syncMessengerStateToFirestore(
           businessId,
           fullName,
           phone,
-          channel: 'messenger',
+          channel: cust.channel,
           tags,
           notes,
           totalOrders,
@@ -2386,8 +2390,8 @@ export async function syncMessengerStateToFirestore(
     }
   }
 
-  // 3. Sync Messenger conversations and new immutable messages
-  for (const conv of payload.conversations.filter((c) => c.channel === 'messenger').slice(0, 40)) {
+  // 3. Sync conversations and new immutable messages
+  for (const conv of payload.conversations.filter((c) => ['messenger', 'instagram', 'whatsapp'].includes(c.channel)).slice(0, 40)) {
     const convId = sanitizeId(conv.id, 'conv');
     const custId = sanitizeId(conv.customerId || `cust_${convId}`, 'cust');
     const convRef = doc(db, 'businesses', businessId, 'conversations', convId);
@@ -2413,7 +2417,7 @@ export async function syncMessengerStateToFirestore(
           businessId,
           customerId: custId,
           customerName,
-          channel: 'messenger',
+          channel: conv.channel,
           status: safeStatus,
           priority: safePriority,
           aiPaused: Boolean(conv.aiPaused),

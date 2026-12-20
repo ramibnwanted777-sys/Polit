@@ -7,7 +7,8 @@ import {
   Copy,
   Facebook,
   HelpCircle,
-  Link2,
+  Instagram,
+  MessageCircle,
   RefreshCw,
   Shield,
   Unlink,
@@ -15,15 +16,28 @@ import {
 import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
-import { Button, Card, InputField, Modal, StatusLabel } from './ui/Primitives';
+import { Button, Card, Modal, StatusLabel } from './ui/Primitives';
 import { MetaDiagnosticsModal } from './MetaDiagnosticsModal';
 
+type MetaChannel = 'messenger' | 'instagram' | 'whatsapp';
 
-interface AdministeredMetaPage {
+interface MetaAccount {
   id: string;
   name: string;
+  channel: MetaChannel;
   category?: string;
+  username?: string;
+  phoneNumber?: string;
+  pageId?: string;
+  pageName?: string;
+  wabaId?: string;
+  businessName?: string;
   canMessage?: boolean;
+}
+
+interface MetaPermissionReview {
+  name: string;
+  status: 'granted' | 'declined' | 'expired' | 'unknown';
 }
 
 interface IntegrationsPageProps {
@@ -42,6 +56,55 @@ function isTrustedOAuthOrigin(origin: string): boolean {
   return typeof window !== 'undefined' && origin === window.location.origin;
 }
 
+const CHANNEL_META: Record<
+  MetaChannel,
+  {
+    title: string;
+    subtitle: string;
+    accountLabel: { ar: string; fr: string; en: string };
+    connectLabel: { ar: string; fr: string; en: string };
+    reconnectLabel: { ar: string; fr: string; en: string };
+    note: { ar: string; fr: string; en: string };
+  }
+> = {
+  messenger: {
+    title: 'Facebook Messenger',
+    subtitle: 'Meta OAuth · Messenger API',
+    accountLabel: { ar: 'صفحة فيسبوك المربوطة', fr: 'Page Facebook connectée', en: 'Connected Facebook Page' },
+    connectLabel: { ar: 'ربط صفحة فيسبوك', fr: 'Connecter une Page Facebook', en: 'Connect Facebook Page' },
+    reconnectLabel: { ar: 'إعادة ربط صفحة فيسبوك', fr: 'Reconnecter la Page Facebook', en: 'Reconnect Facebook Page' },
+    note: {
+      ar: 'يتصل عبر OAuth الرسمي بصفحتك. يتطلب صلاحيات pages_show_list وpages_messaging وpages_manage_metadata.',
+      fr: 'Connexion OAuth officielle à votre Page. Nécessite pages_show_list, pages_messaging et pages_manage_metadata.',
+      en: 'Official OAuth connection to your Page. Requires pages_show_list, pages_messaging, and pages_manage_metadata.',
+    },
+  },
+  instagram: {
+    title: 'Instagram Business',
+    subtitle: 'Meta OAuth · Instagram Messaging API',
+    accountLabel: { ar: 'حساب إنستغرام التجاري', fr: 'Compte Instagram professionnel', en: 'Connected Instagram account' },
+    connectLabel: { ar: 'ربط حساب إنستغرام', fr: 'Connecter Instagram', en: 'Connect Instagram' },
+    reconnectLabel: { ar: 'إعادة ربط إنستغرام', fr: 'Reconnecter Instagram', en: 'Reconnect Instagram' },
+    note: {
+      ar: 'يتطلب حساب إنستغرام احترافي مرتبط بصفحة فيسبوك تديرها، وموافقة Meta على الصلاحيات instagram_basic وinstagram_manage_messages وpages_manage_metadata. إن لم تمنحها Meta ستظهر رسالة السبب الدقيقة.',
+      fr: 'Nécessite un compte Instagram professionnel lié à une Page Facebook que vous gérez, et l’approbation Meta pour instagram_basic, instagram_manage_messages et pages_manage_metadata. Tout refus Meta s’affiche avec le motif exact.',
+      en: 'Requires an Instagram professional account linked to a Facebook Page you manage, plus Meta approval for instagram_basic, instagram_manage_messages, and pages_manage_metadata. Any Meta refusal is shown with the exact reason.',
+    },
+  },
+  whatsapp: {
+    title: 'WhatsApp Business',
+    subtitle: 'Meta OAuth · WhatsApp Business Cloud API',
+    accountLabel: { ar: 'رقم واتساب للأعمال', fr: 'Numéro WhatsApp Business', en: 'Connected WhatsApp Business number' },
+    connectLabel: { ar: 'ربط واتساب للأعمال', fr: 'Connecter WhatsApp Business', en: 'Connect WhatsApp Business' },
+    reconnectLabel: { ar: 'إعادة ربط واتساب', fr: 'Reconnecter WhatsApp', en: 'Reconnect WhatsApp' },
+    note: {
+      ar: 'يتطلب حساب WhatsApp Business نشطاً ورقماً مضافاً إليه، وصلاحيات business_management وwhatsapp_business_management وwhatsapp_business_messaging. إن منعت Meta الربط ستظهر رسالة السبب الدقيقة.',
+      fr: 'Nécessite un compte WhatsApp Business actif avec un numéro ajouté, et les permissions business_management, whatsapp_business_management et whatsapp_business_messaging. Tout blocage Meta s’affiche avec le motif exact.',
+      en: 'Requires an active WhatsApp Business Account with an added phone number, plus business_management, whatsapp_business_management, and whatsapp_business_messaging permissions. Any Meta blocker is shown with the exact reason.',
+    },
+  },
+};
+
 export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   workspace,
   language,
@@ -54,24 +117,24 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   onToast,
 }) => {
   const t = getTranslations(language);
-  const [connectChannel, setConnectChannel] = useState<ChannelType | null>(null);
-  const [accessToken, setAccessToken] = useState('');
-  const [pageOrPhoneId, setPageOrPhoneId] = useState('');
-  const [appSecret, setAppSecret] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
+  const tx = (ar: string, fr: string, en: string) =>
+    language === 'ar' ? ar : language === 'fr' ? fr : en;
 
-  // Meta OAuth Page Picker state
-  const [oauthConnecting, setOauthConnecting] = useState(false);
-  const [pagePickerOpen, setPagePickerOpen] = useState(false);
-  const [availablePages, setAvailablePages] = useState<AdministeredMetaPage[]>([]);
-  const [selectedPageId, setSelectedPageId] = useState('');
-  const [selectingPage, setSelectingPage] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [oauthConnecting, setOauthConnecting] = useState<MetaChannel | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerChannel, setPickerChannel] = useState<MetaChannel | null>(null);
+  const [availableAccounts, setAvailableAccounts] = useState<MetaAccount[]>([]);
+  const [permissions, setPermissions] = useState<MetaPermissionReview[]>([]);
+  const [requestedScopes, setRequestedScopes] = useState<string[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [selectingAccount, setSelectingAccount] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
 
   const popupRef = useRef<Window | null>(null);
-
   const pollTimerRef = useRef<number | null>(null);
+  const pendingOAuthChannelRef = useRef<MetaChannel>('messenger');
 
   const stopPopupPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -97,39 +160,67 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     [onUpdateWorkspace]
   );
 
-  const loadAuthorizedFacebookPages = useCallback(async (): Promise<boolean> => {
-    try {
-      const headers = await authHeaders();
-      const res = await fetch(
-        `/api/integrations/messenger/oauth/pages?businessId=${encodeURIComponent(
-          workspace.business.id
-        )}`,
-        {
-          headers,
-          credentials: 'include',
+  const applyServerIntegration = useCallback(
+    (channel: ChannelType, integration: Partial<ChannelIntegration>) => {
+      updateIntegration(channel, {
+        status: integration.status || 'disconnected',
+        accountName: integration.accountName || '',
+        pageOrPhoneId: integration.pageOrPhoneId || '',
+        webhookVerified: Boolean(integration.webhookVerified),
+        tokenStatus: integration.tokenStatus,
+        aiAutoReplyEnabled: integration.aiAutoReplyEnabled,
+        lastError: integration.lastError,
+        connectedAt: integration.connectedAt,
+        lastCheckedAt: integration.lastCheckedAt || new Date().toISOString(),
+      });
+    },
+    [updateIntegration]
+  );
+
+  const loadAuthorizedAccounts = useCallback(
+    async (channel: MetaChannel): Promise<boolean> => {
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(
+          `/api/integrations/meta/oauth/accounts?businessId=${encodeURIComponent(
+            workspace.business.id
+          )}&channel=${encodeURIComponent(channel)}`,
+          {
+            headers,
+            credentials: 'include',
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          channel?: MetaChannel;
+          accounts?: MetaAccount[];
+          permissions?: MetaPermissionReview[];
+          requestedScopes?: string[];
+          error?: string;
+        };
+        if (!res.ok || !data.ok || !Array.isArray(data.accounts)) {
+          const errMsg = data.error || 'Could not load your authorized Meta accounts. Please try connecting again.';
+          setOauthError(errMsg);
+          onToast(errMsg, 'error');
+          return false;
         }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        pages?: AdministeredMetaPage[];
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !Array.isArray(data.pages)) {
-        if (data.error) {
-          setOauthError(data.error);
-          onToast(data.error, 'error');
-        }
+        setPickerChannel(data.channel || channel);
+        setAvailableAccounts(data.accounts);
+        setPermissions(Array.isArray(data.permissions) ? data.permissions : []);
+        setRequestedScopes(Array.isArray(data.requestedScopes) ? data.requestedScopes : []);
+        setSelectedAccountId(data.accounts[0]?.id || '');
+        setPickerOpen(true);
+        setOauthError(null);
+        return true;
+      } catch {
+        const errMsg = 'Network error while loading Meta accounts.';
+        setOauthError(errMsg);
+        onToast(errMsg, 'error');
         return false;
       }
-      setAvailablePages(data.pages);
-      setSelectedPageId(data.pages[0]?.id || '');
-      setPagePickerOpen(true);
-      setOauthError(null);
-      return true;
-    } catch {
-      return false;
-    }
-  }, [authHeaders, onToast, workspace.business.id]);
+    },
+    [authHeaders, onToast, workspace.business.id]
+  );
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -139,12 +230,12 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         stopPopupPolling();
         popupRef.current = null;
-        setOauthConnecting(false);
-        void loadAuthorizedFacebookPages();
+        setOauthConnecting(null);
+        void loadAuthorizedAccounts(pendingOAuthChannelRef.current);
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPopupPolling();
         popupRef.current = null;
-        setOauthConnecting(false);
+        setOauthConnecting(null);
         const errMsg = String(event.data?.error || 'Meta OAuth authentication failed.');
         setOauthError(errMsg);
         onToast(errMsg, 'error');
@@ -156,64 +247,33 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       window.removeEventListener('message', handleMessage);
       stopPopupPolling();
     };
-  }, [loadAuthorizedFacebookPages, onToast, stopPopupPolling]);
+  }, [loadAuthorizedAccounts, onToast, stopPopupPolling]);
 
-  const handleStartMetaOAuth = async () => {
+  const handleStartMetaOAuth = async (channel: MetaChannel) => {
     if (!isCloudAuth) {
       onToast(
-        language === 'ar'
-          ? 'يرجى تسجيل الدخول بحساب متجر حقيقي لربط صفحة فيسبوك رسمياً (لا يتم استخدام ربط وهمي).'
-          : 'Sign in with a real store account to connect a live Facebook Page via Meta OAuth.',
+        tx(
+          'يرجى تسجيل الدخول بحساب متجر حقيقي لربط حسابات Meta.',
+          'Connectez-vous avec un compte boutique réel pour lier vos comptes Meta.',
+          'Sign in with a real store account to connect your Meta accounts.'
+        ),
         'error'
       );
       return;
     }
 
     setOauthError(null);
-    setOauthConnecting(true);
+    setOauthConnecting(channel);
+    pendingOAuthChannelRef.current = channel;
     try {
       if (onSyncStoreContext) {
         await onSyncStoreContext();
       }
       const headers = await authHeaders();
-      const messengerAlreadyConnected =
-        workspace.integrations.find((i) => i.channel === 'messenger')?.status === 'connected';
-      if (!messengerAlreadyConnected) {
-        const connectedCount = workspace.integrations.filter((i) => i.status === 'connected').length;
-        const quotaRes = await fetch(
-          `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify({
-              feature: 'channel_connect',
-              currentChannelCount: connectedCount,
-            }),
-          }
-        );
-        const quotaData = (await quotaRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          allowed?: boolean;
-          errorMessage?: string;
-          error?: string;
-        };
-        if (!quotaRes.ok || quotaData.ok === false || quotaData.allowed === false) {
-          const errMsg =
-            quotaData.errorMessage ||
-            quotaData.error ||
-            (language === 'ar'
-              ? 'وصلت إلى الحد الأقصى للقنوات في باقتك الحالية.'
-              : 'Channel limit reached for your current subscription plan.');
-          setOauthConnecting(false);
-          setOauthError(errMsg);
-          onToast(errMsg, 'error');
-          return;
-        }
-      }
       const res = await fetch(
-        `/api/integrations/messenger/oauth/url?businessId=${encodeURIComponent(
+        `/api/integrations/meta/oauth/url?businessId=${encodeURIComponent(
           workspace.business.id
-        )}`,
+        )}&channel=${encodeURIComponent(channel)}`,
         {
           headers,
           credentials: 'include',
@@ -225,20 +285,21 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         error?: string;
       };
       if (!res.ok || !data.ok || !data.url) {
-        const errMsg = data.error || 'Could not start Facebook OAuth flow.';
-        setOauthConnecting(false);
+        const errMsg = data.error || 'Could not start Meta OAuth flow.';
+        setOauthConnecting(null);
         setOauthError(errMsg);
         onToast(errMsg, 'error');
         return;
       }
 
-      const popup = window.open(data.url, 'meta_oauth_popup', 'width=640,height=740');
+      const popup = window.open(data.url, 'meta_oauth_popup', 'width=680,height=780');
       if (!popup) {
-        setOauthConnecting(false);
-        const popupMsg =
-          language === 'ar'
-            ? 'يرجى السماح بالنوافذ المنبثقة لهذا الموقع لإتمام ربط صفحة فيسبوك.'
-            : 'Please allow popups for this site to connect your Facebook Page.';
+        setOauthConnecting(null);
+        const popupMsg = tx(
+          'يرجى السماح بالنوافذ المنبثقة لهذا الموقع لإتمام الربط عبر Meta.',
+          'Autorisez les fenêtres pop-up pour ce site afin de terminer la connexion Meta.',
+          'Please allow popups for this site to connect with Meta.'
+        );
         setOauthError(popupMsg);
         onToast(popupMsg, 'error');
         return;
@@ -250,24 +311,24 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         if (!popup.closed) return;
         stopPopupPolling();
         popupRef.current = null;
-        setOauthConnecting(false);
-        await loadAuthorizedFacebookPages();
+        setOauthConnecting(null);
+        await loadAuthorizedAccounts(pendingOAuthChannelRef.current);
       }, 500);
     } catch (err) {
-      setOauthConnecting(false);
+      setOauthConnecting(null);
       const msg = err instanceof Error ? err.message : 'Meta OAuth error.';
       setOauthError(msg);
       onToast(msg, 'error');
     }
   };
 
-  const handleSelectFacebookPage = async (e: React.FormEvent) => {
+  const handleSelectMetaAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPageId) return;
-    setSelectingPage(true);
+    if (!pickerChannel || !selectedAccountId) return;
+    setSelectingAccount(true);
     try {
       const headers = await authHeaders();
-      const res = await fetch('/api/integrations/messenger/oauth/select-page', {
+      const res = await fetch('/api/integrations/meta/oauth/select-account', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -276,70 +337,52 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           businessId: workspace.business.id,
-          pageId: selectedPageId,
+          channel: pickerChannel,
+          accountId: selectedAccountId,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
-        warning?: string;
         error?: string;
-        integration?: {
-          status: 'connected' | 'disconnected' | 'error';
-          accountName: string;
-          pageOrPhoneId: string;
-          webhookVerified: boolean;
-          tokenStatus?: ChannelIntegration['tokenStatus'];
-          aiAutoReplyEnabled: boolean;
-          lastError?: string;
-          connectedAt?: string;
-        };
+        integration?: Partial<ChannelIntegration>;
       };
 
       if (!res.ok || !data.ok || !data.integration) {
-        const errMsg = data.error || 'Failed to connect selected Facebook Page.';
+        if (data.integration) {
+          applyServerIntegration(pickerChannel, data.integration);
+        }
+        const errMsg = data.error || 'Meta could not activate the selected account. No connection was completed.';
         setOauthError(errMsg);
         onToast(errMsg, 'error');
         return;
       }
 
-      updateIntegration('messenger', {
-        status: data.integration.status,
-        accountName: data.integration.accountName,
-        pageOrPhoneId: data.integration.pageOrPhoneId,
-        webhookVerified: data.integration.webhookVerified,
-        tokenStatus: data.integration.tokenStatus,
-        aiAutoReplyEnabled: data.integration.aiAutoReplyEnabled,
-        lastError: data.integration.lastError,
-        connectedAt: data.integration.connectedAt,
-        lastCheckedAt: new Date().toISOString(),
-      });
-
-      setPagePickerOpen(false);
-      setAvailablePages([]);
+      applyServerIntegration(pickerChannel, data.integration);
+      setPickerOpen(false);
+      setAvailableAccounts([]);
+      setPermissions([]);
+      setRequestedScopes([]);
       if (onRefreshMessengerStatus) {
         await onRefreshMessengerStatus();
       }
-
-      if (data.warning) {
-        onToast(data.warning, 'info');
-      } else {
-        onToast(
-          language === 'ar'
-            ? `تم ربط صفحة "${data.integration.accountName}" بنجاح.`
-            : `Connected Facebook Page "${data.integration.accountName}".`,
-          'success'
-        );
-      }
+      onToast(
+        tx(
+          `تم ربط "${data.integration.accountName || selectedAccountId}" بنجاح.`,
+          `"${data.integration.accountName || selectedAccountId}" est connecté avec succès.`,
+          `Connected "${data.integration.accountName || selectedAccountId}" successfully.`
+        ),
+        'success'
+      );
     } finally {
-      setSelectingPage(false);
+      setSelectingAccount(false);
     }
   };
 
-  const handleToggleMessengerAi = async (nextEnabled: boolean) => {
-    setBusy('messenger_ai');
+  const handleToggleChannelAi = async (channel: MetaChannel, nextEnabled: boolean) => {
+    setBusy(`${channel}_ai`);
     try {
       const headers = await authHeaders();
-      const res = await fetch('/api/integrations/messenger/ai-toggle', {
+      const res = await fetch(`/api/integrations/${channel}/ai-toggle`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -350,22 +393,24 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           enabled: nextEnabled,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        integration?: Partial<ChannelIntegration>;
+      };
       if (!res.ok || !data.ok) {
-        onToast(data.error || 'Could not update Messenger AI setting.', 'error');
+        onToast(data.error || 'Could not update AI setting.', 'error');
         return;
       }
-      updateIntegration('messenger', {
-        aiAutoReplyEnabled: nextEnabled,
-      });
+      if (data.integration) {
+        applyServerIntegration(channel, data.integration);
+      } else {
+        updateIntegration(channel, { aiAutoReplyEnabled: nextEnabled });
+      }
       onToast(
         nextEnabled
-          ? language === 'ar'
-            ? 'تم تفعيل الرد التلقائي بالذكاء الاصطناعي على مسنجر.'
-            : 'Messenger AI auto-replies enabled.'
-          : language === 'ar'
-          ? 'تم إيقاف الرد التلقائي على مسنجر — تبقى المحادثات للرد اليدوي.'
-          : 'Messenger AI auto-replies paused — manual replies remain active.',
+          ? tx('تم تفعيل الرد التلقائي بالذكاء الاصطناعي.', 'Réponses IA activées.', 'AI auto-replies enabled.')
+          : tx('تم إيقاف الرد التلقائي.', 'Réponses IA désactivées.', 'AI auto-replies paused.'),
         'info'
       );
     } finally {
@@ -373,104 +418,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
   };
 
-  const handleConnectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!connectChannel || connectChannel !== 'messenger') return;
-    if (!isCloudAuth) {
-      onToast(
-        language === 'ar'
-          ? 'يتطلب الربط الرسمي تسجيل الدخول بحساب متجر حقيقي.'
-          : 'Official channel connection requires signing in with a real store account.',
-        'error'
-      );
-      return;
-    }
-
-    setBusy(connectChannel);
-    try {
-      if (onSyncStoreContext) {
-        await onSyncStoreContext();
-      }
-      const headers = await authHeaders();
-      const channelAlreadyConnected =
-        workspace.integrations.find((i) => i.channel === connectChannel)?.status === 'connected';
-      if (!channelAlreadyConnected) {
-        const connectedCount = workspace.integrations.filter((i) => i.status === 'connected').length;
-        const quotaRes = await fetch(
-          `/api/subscriptions/${encodeURIComponent(workspace.business.id)}/check-quota`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify({
-              feature: 'channel_connect',
-              currentChannelCount: connectedCount,
-            }),
-          }
-        );
-        const quotaData = (await quotaRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          allowed?: boolean;
-          errorMessage?: string;
-          error?: string;
-        };
-        if (!quotaRes.ok || quotaData.ok === false || quotaData.allowed === false) {
-          onToast(
-            quotaData.errorMessage ||
-              quotaData.error ||
-              (language === 'ar'
-                ? 'وصلت إلى الحد الأقصى للقنوات في باقتك الحالية.'
-                : 'Channel limit reached for your current subscription plan.'),
-            'error'
-          );
-          return;
-        }
-      }
-      const res = await fetch(`/api/integrations/${connectChannel}/connect`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...headers,
-        },
-        body: JSON.stringify({
-          businessId: workspace.business.id,
-          accessToken,
-          pageOrPhoneId,
-          appSecret,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        updateIntegration(connectChannel, {
-          status: 'error',
-          lastError: data.error || 'Meta API connection check failed.',
-        });
-        onToast(data.error || 'Verification failed. Channel remains disconnected.', 'error');
-        return;
-      }
-      updateIntegration(connectChannel, {
-        status: 'connected',
-        accountName: data.accountName || pageOrPhoneId,
-        pageOrPhoneId,
-        webhookVerified: true,
-        tokenStatus: 'valid',
-        lastCheckedAt: new Date().toISOString(),
-        lastError: undefined,
-      });
-      setConnectChannel(null);
-      setAccessToken('');
-      setPageOrPhoneId('');
-      onToast(
-        language === 'ar'
-          ? `تم التحقق من ربط قناة ${t.channels[connectChannel]} بنجاح.`
-          : `${t.channels[connectChannel]} verified and connected.`,
-        'success'
-      );
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleTest = async (channel: ChannelType) => {
+  const handleTest = async (channel: MetaChannel) => {
     setBusy(channel);
     try {
       const headers = await authHeaders();
@@ -482,16 +430,26 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         },
         body: JSON.stringify({ businessId: workspace.business.id }),
       });
-      const data = await res.json();
-      updateIntegration(channel, {
-        status: data.ok ? 'connected' : 'error',
-        accountName: data.accountName || undefined,
-        tokenStatus: data.tokenStatus,
-        lastCheckedAt: new Date().toISOString(),
-        lastError: data.ok ? undefined : data.error,
-      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        accountName?: string;
+        tokenStatus?: ChannelIntegration['tokenStatus'];
+        error?: string;
+        integration?: Partial<ChannelIntegration>;
+      };
+      if (data.integration) {
+        applyServerIntegration(channel, data.integration);
+      } else {
+        updateIntegration(channel, {
+          status: data.ok ? 'connected' : 'error',
+          accountName: data.accountName || undefined,
+          tokenStatus: data.tokenStatus,
+          lastCheckedAt: new Date().toISOString(),
+          lastError: data.ok ? undefined : data.error,
+        });
+      }
       onToast(
-        data.ok ? 'Channel connection healthy.' : data.error || 'Test failed.',
+        data.ok ? tx('الاتصال سليم.', 'Connexion saine.', 'Channel connection healthy.') : data.error || 'Test failed.',
         data.ok ? 'success' : 'error'
       );
     } finally {
@@ -499,7 +457,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
   };
 
-  const handleDisconnect = async (channel: ChannelType) => {
+  const handleDisconnect = async (channel: MetaChannel) => {
     setBusy(`disconnect_${channel}`);
     try {
       const headers = await authHeaders();
@@ -511,20 +469,28 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         },
         body: JSON.stringify({ businessId: workspace.business.id }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        onToast(err.error || 'Failed to disconnect channel.', 'error');
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        integration?: Partial<ChannelIntegration>;
+      };
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to disconnect channel.', 'error');
         return;
       }
-      updateIntegration(channel, {
-        status: 'disconnected',
-        accountName: '',
-        pageOrPhoneId: '',
-        webhookVerified: false,
-        tokenStatus: undefined,
-        lastError: undefined,
-      });
-      onToast(language === 'ar' ? 'تم فصل القناة بأمان.' : 'Channel disconnected.', 'info');
+      if (data.integration) {
+        applyServerIntegration(channel, data.integration);
+      } else {
+        updateIntegration(channel, {
+          status: 'disconnected',
+          accountName: '',
+          pageOrPhoneId: '',
+          webhookVerified: false,
+          tokenStatus: undefined,
+          lastError: undefined,
+        });
+      }
+      onToast(tx('تم فصل القناة بأمان.', 'Canal déconnecté.', 'Channel disconnected.'), 'info');
     } finally {
       setBusy(null);
     }
@@ -533,7 +499,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const copyValue = async (val: string) => {
     try {
       await navigator.clipboard.writeText(val);
-      onToast(language === 'ar' ? 'تم النسخ.' : 'Copied to clipboard.', 'success');
+      onToast(tx('تم النسخ.', 'Copié.', 'Copied to clipboard.'), 'success');
     } catch {
       onToast(val, 'info');
     }
@@ -549,9 +515,11 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
             {t.nav.integrations}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar'
-              ? 'ربط رسمي وآمن عبر Meta OAuth و Graph API — الرموز مشفرة بالكامل على الخادم'
-              : 'Official Meta OAuth & Graph API integrations — access tokens remain encrypted on the server'}
+            {tx(
+              'اربط حساباتك الخاصة عبر Meta OAuth الرسمي — لا تُطلب منك مفاتيح المنصة ولا كلمات المرور.',
+              'Connectez vos propres comptes via Meta OAuth officiel — aucun secret de plateforme ni mot de passe ne vous est demandé.',
+              'Connect your own accounts through official Meta OAuth — you never enter platform secrets or passwords.'
+            )}
           </p>
         </div>
         <Button
@@ -576,97 +544,76 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {workspace.integrations.map((intg) => {
-          const isMessenger = intg.channel === 'messenger';
-          const isConnected = isMessenger && intg.status === 'connected';
+          const channel = intg.channel;
+          const isSupportedMeta = channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
+          if (!isSupportedMeta) return null;
+          const meta = CHANNEL_META[channel];
+          const isConnected = intg.status === 'connected';
+          const hasError = intg.status === 'error' || intg.tokenStatus === 'expired';
           const tokenExpired = intg.tokenStatus === 'expired';
 
           return (
-            <Card key={intg.channel} padding="lg" className="space-y-4 flex flex-col justify-between">
+            <Card key={channel} padding="lg" className="space-y-4 flex flex-col justify-between">
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-                      {isMessenger ? 'Meta OAuth · Messenger API' : 'Meta Official API'}
-                    </div>
-                    <h2 className="text-base font-bold mt-0.5">{t.channels[intg.channel]}</h2>
+                    <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">{meta.subtitle}</div>
+                    <h2 className="text-base font-bold mt-0.5 flex items-center gap-1.5">
+                      {channel === 'messenger' && <Facebook className="w-4 h-4 text-[#1877F2]" />}
+                      {channel === 'instagram' && <Instagram className="w-4 h-4 text-[#C13584]" />}
+                      {channel === 'whatsapp' && <MessageCircle className="w-4 h-4 text-[#16A36A]" />}
+                      {language === 'ar'
+                        ? channel === 'messenger'
+                          ? 'فيسبوك مسنجر'
+                          : meta.title
+                        : meta.title}
+                    </h2>
                   </div>
                   <StatusLabel
                     label={
-                      !isMessenger
-                        ? language === 'ar'
-                          ? 'قريباً (COMING SOON)'
-                          : language === 'fr'
-                          ? 'BIENTÔT DISPONIBLE'
-                          : 'COMING SOON'
-                        : tokenExpired
-                        ? language === 'ar'
-                          ? 'الرمز منتهي'
-                          : 'Token Expired'
+                      tokenExpired
+                        ? tx('الرمز منتهي', 'Jeton expiré', 'Token Expired')
                         : isConnected
                         ? t.statuses.connected
                         : intg.status === 'error'
                         ? t.statuses.error
                         : t.statuses.not_configured
                     }
-                    tone={
-                      !isMessenger
-                        ? 'warning'
-                        : isConnected && !tokenExpired
-                        ? 'success'
-                        : intg.status === 'error' || tokenExpired
-                        ? 'danger'
-                        : 'neutral'
-                    }
+                    tone={isConnected ? 'success' : hasError ? 'danger' : 'neutral'}
                   />
                 </div>
 
                 <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
                   <div>
-                    <strong>
-                      {isMessenger
-                        ? language === 'ar'
-                          ? 'الصفحة المربوطة:'
-                          : 'Connected Page:'
-                        : language === 'ar'
-                        ? 'الحساب:'
-                        : 'Account:'}
-                    </strong>{' '}
+                    <strong>{meta.accountLabel[language]}:</strong>{' '}
                     <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
                       {intg.accountName || '—'}
                     </span>
                   </div>
 
-                  {isMessenger && intg.pageOrPhoneId && (
+                  {intg.pageOrPhoneId && (
                     <div>
-                      <strong>Page ID:</strong>{' '}
+                      <strong>{tx('المعرّف:', 'ID:', 'Account ID:')}</strong>{' '}
                       <code className="font-mono-num text-[11px]">{intg.pageOrPhoneId}</code>
                     </div>
                   )}
 
-                  {isMessenger && (
-                    <div>
-                      <strong>{language === 'ar' ? 'Webhook الصفحة:' : 'Page Webhook:'}</strong>{' '}
-                      {intg.webhookVerified
-                        ? language === 'ar'
-                          ? 'مشترك ومفعّل'
-                          : 'Subscribed'
-                        : language === 'ar'
-                        ? 'بانتظار الربط / الصلاحيات'
-                        : 'Not subscribed'}
-                    </div>
-                  )}
+                  <div>
+                    <strong>{tx('حالة Webhook:', 'Webhook:', 'Webhook status:')}</strong>{' '}
+                    {intg.webhookVerified
+                      ? tx('مشترك ومفعّل', 'Abonné', 'Subscribed')
+                      : tx('غير مشترك / بانتظار الصلاحيات', 'Non abonné', 'Not subscribed')}
+                  </div>
 
                   <div>
                     <strong>Webhook URL:</strong>{' '}
                     <div className="flex items-center gap-1 mt-0.5">
                       <code className="font-mono-num text-[11px] break-all">
-                        {webhookBase}/api/webhooks/{intg.channel}
+                        {webhookBase}/api/webhooks/{channel}
                       </code>
                       <button
                         type="button"
-                        onClick={() =>
-                          void copyValue(`${webhookBase}/api/webhooks/${intg.channel}`)
-                        }
+                        onClick={() => void copyValue(`${webhookBase}/api/webhooks/${channel}`)}
                         aria-label="Copy Webhook URL"
                         className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
                       >
@@ -675,155 +622,110 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     </div>
                   </div>
 
-                  {isMessenger && (
-                    <div>
-                      <strong>OAuth Redirect URI:</strong>{' '}
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <code className="font-mono-num text-[11px] break-all">
-                          {webhookBase}/auth/callback
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => void copyValue(`${webhookBase}/auth/callback`)}
-                          aria-label="Copy OAuth Redirect URI"
-                          className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                      </div>
+                  <div>
+                    <strong>OAuth Redirect URI:</strong>{' '}
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <code className="font-mono-num text-[11px] break-all">
+                        {webhookBase}/auth/callback
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyValue(`${webhookBase}/auth/callback`)}
+                        aria-label="Copy OAuth Redirect URI"
+                        className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
                     </div>
-                  )}
+                  </div>
 
                   {intg.lastError && (
                     <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
                       {intg.lastError}
                     </div>
                   )}
+
+                  <p className="text-[11px] leading-relaxed pt-1">{meta.note[language]}</p>
                 </div>
 
-                {isMessenger && (isConnected || intg.status === 'error') && (
+                {isConnected && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs">
                       <Bot className="w-4 h-4 text-[#FF7A36] shrink-0" />
                       <div>
                         <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
-                          {language === 'ar'
-                            ? 'الرد التلقائي بالذكاء الاصطناعي'
-                            : 'AI Auto-Replies'}
+                          {tx('الرد التلقائي بالذكاء الاصطناعي', 'Réponses IA automatiques', 'AI Auto-Replies')}
                         </div>
                         <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                           {intg.aiAutoReplyEnabled !== false
-                            ? language === 'ar'
-                              ? 'يرد تلقائياً حسب منتجات وأسعار متجرك'
-                              : 'Active — uses store catalog & limits'
-                            : language === 'ar'
-                            ? 'متوقف — الردود اليدوية متاحة'
-                            : 'Disabled — manual replies only'}
+                            ? tx('يرد تلقائياً حسب بيانات متجرك', 'Actif — utilise le catalogue', 'Active — uses store data')
+                            : tx('متوقف — الردود اليدوية متاحة', 'Désactivé — réponses manuelles', 'Disabled — manual replies only')}
                         </div>
                       </div>
                     </div>
                     <Button
                       size="sm"
                       variant={intg.aiAutoReplyEnabled !== false ? 'primary' : 'outline'}
-                      loading={busy === 'messenger_ai'}
-                      onClick={() =>
-                        void handleToggleMessengerAi(intg.aiAutoReplyEnabled === false)
-                      }
+                      loading={busy === `${channel}_ai`}
+                      onClick={() => void handleToggleChannelAi(channel, intg.aiAutoReplyEnabled === false)}
                     >
                       {intg.aiAutoReplyEnabled !== false
-                        ? language === 'ar'
-                          ? 'مفعّل'
-                          : 'On'
-                        : language === 'ar'
-                        ? 'معطّل'
-                        : 'Off'}
+                        ? tx('مفعّل', 'Activé', 'On')
+                        : tx('معطّل', 'Désactivé', 'Off')}
                     </Button>
                   </div>
                 )}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-3 border-t border-[#E5E7EB] dark:border-[#263247]">
-                {isMessenger ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={oauthConnecting}
-                      icon={<Facebook className="w-3.5 h-3.5" />}
-                      onClick={() => void handleStartMetaOAuth()}
-                    >
-                      {isConnected || intg.status === 'error'
-                        ? language === 'ar'
-                          ? 'إعادة ربط صفحة فيسبوك'
-                          : 'Reconnect Facebook Page'
-                        : language === 'ar'
-                        ? 'ربط صفحة فيسبوك'
-                        : 'Connect Facebook Page'}
-                    </Button>
-                    {(isConnected || intg.status === 'error') && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={busy === 'messenger'}
-                        icon={<RefreshCw className="w-3.5 h-3.5" />}
-                        onClick={() => void handleTest('messenger')}
-                      >
-                        {t.common.testConnection}
-                      </Button>
-                    )}
-                    {intg.status !== 'disconnected' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={busy === 'disconnect_messenger'}
-                        icon={<Unlink className="w-3.5 h-3.5" />}
-                        onClick={() => void handleDisconnect('messenger')}
-                      >
-                        {language === 'ar' ? 'فصل' : 'Disconnect'}
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
-                      onClick={() => setDiagnosticsModalOpen(true)}
-                    >
-                      {language === 'ar' ? 'فحص التشخيص (A-G)' : 'Diagnostics (A-G)'}
-                    </Button>
-                  </>
-
-                ) : (
-                  <div className="w-full space-y-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled
-                      className="w-full opacity-70 cursor-not-allowed"
-                      icon={<Link2 className="w-3.5 h-3.5" />}
-                    >
-                      {language === 'ar'
-                        ? 'قريباً — قيد الإعداد'
-                        : language === 'fr'
-                        ? 'Bientôt disponible'
-                        : 'Coming Soon'}
-                    </Button>
-                    <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] space-y-1">
-                      <span className="block">
-                        {language === 'ar'
-                          ? 'المُنفَّذ والمتاح حالياً: Facebook Messenger فقط (OAuth + صندوق وارد + ردود AI + Webhook).'
-                          : language === 'fr'
-                          ? 'Implémenté et actif : Facebook Messenger uniquement (OAuth + boîte de réception + IA + webhook).'
-                          : 'Implemented and live: Facebook Messenger only (OAuth + inbox + AI replies + webhook).'}
-                      </span>
-                      <span className="block">
-                        {language === 'ar'
-                          ? 'Instagram وWhatsApp: غير مُنفَّذين بعد، ويتطلبان موافقة/إعداد Meta الخارجي قبل التفعيل. لا يتم إظهار أي اتصال وهمي.'
-                          : language === 'fr'
-                          ? 'Instagram et WhatsApp : pas encore implémentés ; ils exigent une approbation/configuration Meta externe. Aucune fausse connexion n’est affichée.'
-                          : 'Instagram and WhatsApp: not implemented yet; they need external Meta approval/configuration first. No fake connection is shown.'}
-                      </span>
-                    </p>
-                  </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={oauthConnecting === channel}
+                  icon={
+                    channel === 'instagram' ? (
+                      <Instagram className="w-3.5 h-3.5" />
+                    ) : channel === 'whatsapp' ? (
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    ) : (
+                      <Facebook className="w-3.5 h-3.5" />
+                    )
+                  }
+                  onClick={() => void handleStartMetaOAuth(channel)}
+                >
+                  {isConnected || hasError ? meta.reconnectLabel[language] : meta.connectLabel[language]}
+                </Button>
+                {(isConnected || hasError) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={busy === channel}
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={() => void handleTest(channel)}
+                  >
+                    {t.common.testConnection}
+                  </Button>
+                )}
+                {intg.status !== 'disconnected' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={busy === `disconnect_${channel}`}
+                    icon={<Unlink className="w-3.5 h-3.5" />}
+                    onClick={() => void handleDisconnect(channel)}
+                  >
+                    {tx('فصل', 'Déconnecter', 'Disconnect')}
+                  </Button>
+                )}
+                {channel === 'messenger' && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
+                    onClick={() => setDiagnosticsModalOpen(true)}
+                  >
+                    {tx('فحص التشخيص (A-G)', 'Diagnostic (A-G)', 'Diagnostics (A-G)')}
+                  </Button>
                 )}
               </div>
             </Card>
@@ -835,132 +737,174 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
           <Shield className="w-4 h-4 text-[#16A36A]" />
           <span>
-            {language === 'ar'
-              ? 'أمان ربط Meta OAuth و Webhooks'
-              : 'Meta OAuth, Token Encryption & Webhook Security'}
+            {tx(
+              'أمان OAuth والرموز وWebhooks',
+              'Sécurité OAuth, jetons et webhooks',
+              'OAuth, Token Encryption & Webhook Security'
+            )}
           </span>
         </div>
         <p>
-          {language === 'ar'
-            ? 'يتم التحقق من حالة CSRF المرتبطة بالمتصفح في Meta OAuth، وتُشفّر رموز الوصول بتشفير AES-256-GCM على الخادم دون كشفها للمتصفح، مع التحقق من توقيع X-Hub-Signature-256 ومنع التكرار لكل رسالة واردة.'
-            : 'Meta OAuth uses browser-bound CSRF state verification, encrypts Page access tokens with AES-256-GCM on the server without exposing them to clients, verifies X-Hub-Signature-256 on incoming webhooks, and deduplicates events by message ID.'}
+          {tx(
+            'تحمي حالة CSRF المرتبطة بالمتصفح جلسة OAuth. تُشفّر رموز الوصول على الخادم بتشفير AES-256-GCM ولا تُرسل إلى المتصفح. تُتحقق توقيعات X-Hub-Signature-256 للرسائل الواردة وتُمنع التكرار. كل متجر يرى فقط اتصالاته.',
+            'L’état CSRF lié au navigateur protège OAuth. Les jetons sont chiffrés côté serveur en AES-256-GCM et jamais exposés au navigateur. Les signatures X-Hub-Signature-256 sont vérifiées et les événements dédupliqués. Chaque boutique ne voit que ses connexions.',
+            'Browser-bound CSRF state protects OAuth. Access tokens stay AES-256-GCM encrypted on the server and never reach the browser. X-Hub-Signature-256 is verified and events are deduplicated. Each store sees only its own connections.'
+          )}
+        </p>
+        <p>
+          {tx(
+            'إعداد تطبيق Meta للمنصة يتم مرة واحدة من Super Admin. هذا لا يمنح المنصة وصولاً إلى حساباتك؛ أنت تفوّض حساباتك بنفسك عبر نافذة Meta الرسمية.',
+            'La configuration de l’application Meta de la plateforme est faite une seule fois par le Super Admin. Elle ne donne pas accès à vos comptes : vous autorisez vos propres comptes dans la fenêtre Meta officielle.',
+            'The platform Meta application is configured once by the Super Admin. That does not give the platform access to your accounts; you authorize your own accounts in the official Meta window.'
+          )}
         </p>
       </Card>
 
-      {/* Facebook Page Selection Modal (after OAuth) */}
       <Modal
-        open={pagePickerOpen}
-        onClose={() => setPagePickerOpen(false)}
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
         title={
-          language === 'ar'
-            ? 'اختر صفحة فيسبوك لربطها بالمتجر'
-            : 'Select a Facebook Page to Connect'
+          pickerChannel
+            ? tx(
+                `اختر حساب ${CHANNEL_META[pickerChannel].title} لربطه`,
+                `Choisir le compte ${CHANNEL_META[pickerChannel].title}`,
+                `Select a ${CHANNEL_META[pickerChannel].title} account`
+              )
+            : ''
         }
       >
-        <form onSubmit={handleSelectFacebookPage} className="space-y-4">
+        <form onSubmit={handleSelectMetaAccount} className="space-y-4">
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar'
-              ? 'اختر صفحة فيسبوك التي تديرها لاستقبال رسائل العملاء والرد عليها من لوحة OrderPilot AI.'
-              : 'Choose the Facebook Page you administer to receive Messenger messages and reply from OrderPilot AI.'}
+            {tx(
+              'اختر الحساب الذي تملكه أو تديره. ستُربط فقط الحسابات التي اخترتها بحساب متجرك.',
+              'Choisissez le compte que vous possédez ou gérez. Seul le compte choisi sera lié à votre boutique.',
+              'Choose the account you own or manage. Only the account you select is linked to your store.'
+            )}
           </p>
 
-          <div className="space-y-2 max-h-64 overflow-y-auto">
-            {availablePages.map((page) => (
-              <label
-                key={page.id}
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
-                  selectedPageId === page.id
-                    ? 'border-[#FF7A36] bg-[#FFF0E8]/60 dark:bg-[#FF7A36]/10'
-                    : 'border-[#E5E7EB] dark:border-[#263247] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="meta_page_id"
-                  value={page.id}
-                  checked={selectedPageId === page.id}
-                  onChange={() => setSelectedPageId(page.id)}
-                  className="mt-1"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
-                    {page.name}
+          {(permissions.length > 0 || requestedScopes.length > 0) && (
+            <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-2">
+              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {tx('مراجعة الصلاحيات المطلوبة', 'Vérification des permissions', 'Permissions review')}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(permissions.length > 0
+                  ? permissions
+                  : requestedScopes.map((name) => ({ name, status: 'unknown' as const }))
+                ).map((perm) => (
+                  <span
+                    key={perm.name}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                      perm.status === 'granted'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : perm.status === 'declined' || perm.status === 'expired'
+                        ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
+                        : 'border-[#E5E7EB] bg-[#F8FAFC] text-[#667085] dark:border-[#263247] dark:bg-[#0B1220] dark:text-[#A8B3C7]'
+                    }`}
+                  >
+                    {perm.status === 'granted' && <CheckCircle2 className="w-3 h-3" />}
+                    {(perm.status === 'declined' || perm.status === 'expired') && (
+                      <AlertTriangle className="w-3 h-3" />
+                    )}
+                    <span>{perm.name}</span>
+                    <span className="opacity-75">
+                      {perm.status === 'granted'
+                        ? tx('ممنوحة', 'accordée', 'granted')
+                        : perm.status === 'declined'
+                        ? tx('مرفوضة', 'refusée', 'declined')
+                        : perm.status === 'expired'
+                        ? tx('منتهية', 'expirée', 'expired')
+                        : tx('غير مؤكدة', 'inconnue', 'unknown')}
+                    </span>
+                  </span>
+                ))}
+              </div>
+              <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                {tx(
+                  'إن رفضت Meta صلاحية إلزامية فلن يتم الربط، وستظهر لك رسالة السبب. الموافقة على الصلاحيات تتم من نافذة Meta الرسمية.',
+                  'Si Meta refuse une permission requise, la connexion échoue avec le motif exact. Les autorisations se donnent dans la fenêtre Meta officielle.',
+                  'If Meta declines a required permission, connection fails with the exact reason. Permissions are granted only in the official Meta window.'
+                )}
+              </p>
+            </div>
+          )}
+
+          {availableAccounts.length === 0 ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
+              {tx(
+                'لم تُرجع Meta أي حساب قابل للربط لهذه القناة. أغلق النافذة وأعد المحاولة أو راجع الرسالة الظاهرة.',
+                'Meta n’a renvoyé aucun compte connectable pour ce canal. Fermez et réessayez, ou consultez le message affiché.',
+                'Meta returned no connectable account for this channel. Close and try again, or read the message shown.'
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {availableAccounts.map((account) => (
+                <label
+                  key={account.id}
+                  className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                    selectedAccountId === account.id
+                      ? 'border-[#FF7A36] bg-[#FFF0E8]/60 dark:bg-[#FF7A36]/10'
+                      : 'border-[#E5E7EB] dark:border-[#263247] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="meta_account_id"
+                    value={account.id}
+                    checked={selectedAccountId === account.id}
+                    onChange={() => setSelectedAccountId(account.id)}
+                    className="mt-1"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                      {account.name}
+                    </div>
+                    <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                      ID: <code className="font-mono-num">{account.id}</code>
+                      {account.username ? ` · @${account.username}` : ''}
+                      {account.phoneNumber ? ` · ${account.phoneNumber}` : ''}
+                      {account.category ? ` · ${account.category}` : ''}
+                    </div>
+                    {account.pageName && (
+                      <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                        {tx('مرتبط بصفحة:', 'Page liée :', 'Linked Page:')} {account.pageName}
+                      </div>
+                    )}
+                    {account.businessName && (
+                      <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                        {tx('محفظة الأعمال:', 'Portefeuille :', 'Business portfolio:')} {account.businessName}
+                      </div>
+                    )}
+                    {account.canMessage === false && (
+                      <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                        {tx(
+                          'حسابك لا يملك صلاحية المراسلة على هذه الصفحة؛ قد يحتاج الربط إلى موافقة مدير الصفحة.',
+                          'Votre compte n’a pas la permission de messagerie sur cette Page ; l’administrateur de la Page peut devoir approuver.',
+                          'Your account lacks messaging permission on this Page; the Page admin may need to approve access.'
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
-                    ID: <code className="font-mono-num">{page.id}</code>
-                    {page.category ? ` · ${page.category}` : ''}
-                  </div>
-                </div>
-              </label>
-            ))}
-          </div>
+                </label>
+              ))}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={() => setPagePickerOpen(false)}>
+            <Button variant="outline" onClick={() => setPickerOpen(false)}>
               {t.common.cancel}
             </Button>
             <Button
               type="submit"
               variant="primary"
-              loading={selectingPage}
-              disabled={!selectedPageId}
+              loading={selectingAccount}
+              disabled={!selectedAccountId || availableAccounts.length === 0}
             >
-              {language === 'ar' ? 'ربط الصفحة وتفعيل Webhook' : 'Connect Page'}
+              {tx('ربط الحساب المحدد', 'Connecter le compte', 'Connect selected account')}
             </Button>
           </div>
         </form>
-      </Modal>
-
-      {/* Manual Token Modal for Instagram / WhatsApp */}
-      <Modal
-        open={Boolean(connectChannel)}
-        onClose={() => setConnectChannel(null)}
-        title={
-          connectChannel
-            ? `${language === 'ar' ? 'ربط قناة' : 'Connect'} ${t.channels[connectChannel]}`
-            : ''
-        }
-      >
-        {connectChannel && (
-          <form onSubmit={handleConnectSubmit} className="space-y-3.5">
-            <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-              {language === 'ar'
-                ? 'أدخل رمز الوصول الرسمي (Access Token) ومعرف الصفحة أو رقم WhatsApp Cloud API. سيتم اختبار الاتصال قبل تفعيل القناة.'
-                : 'Provide your official Meta Access Token and Page/Phone Number ID. Connection is verified live before activation.'}
-            </p>
-            <InputField
-              label={
-                connectChannel === 'whatsapp'
-                  ? 'WhatsApp Phone Number ID'
-                  : 'Meta Page / IG Account ID'
-              }
-              value={pageOrPhoneId}
-              onChange={(e) => setPageOrPhoneId(e.target.value)}
-              required
-            />
-            <InputField
-              label="Meta System User Access Token"
-              type="password"
-              value={accessToken}
-              onChange={(e) => setAccessToken(e.target.value)}
-              required
-            />
-            <InputField
-              label="Meta App Secret (Optional for Webhook HMAC)"
-              type="password"
-              value={appSecret}
-              onChange={(e) => setAppSecret(e.target.value)}
-            />
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" onClick={() => setConnectChannel(null)}>
-                {t.common.cancel}
-              </Button>
-              <Button type="submit" variant="primary" loading={Boolean(busy)}>
-                {language === 'ar' ? 'تحقق وربط' : 'Verify & Connect'}
-              </Button>
-            </div>
-          </form>
-        )}
       </Modal>
 
       <MetaDiagnosticsModal
@@ -972,4 +916,3 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     </div>
   );
 };
-

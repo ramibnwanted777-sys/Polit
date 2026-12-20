@@ -113,12 +113,24 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
     assert.equal(okVerify.status, 200);
     assert.equal(await okVerify.text(), 'chal_123');
 
-    // Coming-soon channel returns 501
-    const igHook = await workerApp.request('http://localhost/api/webhooks/instagram', {
+    // Instagram webhook is now active and requires a valid HMAC signature
+    const igHookUnsigned = await workerApp.request('http://localhost/api/webhooks/instagram', {
       method: 'POST',
       body: '{}',
     });
-    assert.equal(igHook.status, 501);
+    assert.equal(igHookUnsigned.status, 401);
+
+    const igPayload = JSON.stringify({ object: 'instagram', entry: [] });
+    const igDigest = crypto.createHmac('sha256', appSecret).update(igPayload).digest('hex');
+    const igHookSigned = await workerApp.request('http://localhost/api/webhooks/instagram', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-hub-signature-256': `sha256=${igDigest}`,
+      },
+      body: igPayload,
+    });
+    assert.equal(igHookSigned.status, 200);
 
     const payload = JSON.stringify({ object: 'page', entry: [] });
 
@@ -207,7 +219,7 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
       currency: 'DZD',
     });
 
-    // Free trial limits: 20 products, 1 channel
+    // Free trial limits: 20 products, 3 channels (Facebook Page, Instagram, WhatsApp)
     const prodAllowed = await enforceBusinessSubscription(firstBiz, 'add_product', {
       currentProductCount: 19,
     });
@@ -220,7 +232,7 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
     assert.equal(prodBlocked.httpStatus, 402);
 
     const chanBlocked = await enforceBusinessSubscription(firstBiz, 'channel_connect', {
-      currentChannelCount: 1,
+      currentChannelCount: 3,
     });
     assert.equal(chanBlocked.allowed, false);
     assert.equal(chanBlocked.httpStatus, 402);

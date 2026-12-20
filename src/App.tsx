@@ -1041,14 +1041,14 @@ export function AppContent() {
 
   const hasCloudUser = Boolean(supabaseUser || firebaseUser);
 
-  const syncStoreContextNow = useCallback(async () => {
-    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
+  const syncStoreContextNow = useCallback(async (): Promise<boolean> => {
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return false;
     try {
       const token = await getIdToken();
-      if (!token) return;
+      if (!token) return false;
       const activeUid = supabaseUser?.id || firebaseUser?.uid || workspace.business.ownerId;
       const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
-      await fetch('/api/sync/business', {
+      const bizRes = await fetch('/api/sync/business', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1065,7 +1065,8 @@ export function AppContent() {
           currency: workspace.business.currency,
         }),
       });
-      await fetch('/api/sync/store-context', {
+      if (!bizRes.ok) return false;
+      const ctxRes = await fetch('/api/sync/store-context', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1081,8 +1082,22 @@ export function AppContent() {
           deliveryAreas: workspace.business.deliveryAreas,
         }),
       });
+      if (!ctxRes.ok) return false;
       // Persist the merchant-editable profile and AI knowledge base to Firestore
       // so a refresh or new device restores the same data.
+      if (supabaseUser && supabaseStore) {
+        const saved = await updateStoreInSupabase(supabaseStore.id, {
+          name: workspace.business.name,
+          category: workspace.business.category,
+          description: workspace.business.description,
+          language: workspace.business.language,
+          currency: workspace.business.currency,
+          onboardingCompleted: workspace.business.onboardingCompleted,
+          onboardingStep: workspace.business.onboardingStep,
+          offersDelivery: workspace.business.offersDelivery !== false,
+        });
+        if (!saved.ok) return false;
+      }
       if (firebaseUser) {
         await Promise.all([
           updateBusinessInFirestore(
@@ -1094,10 +1109,11 @@ export function AppContent() {
             workspace.knowledge,
             workspace.aiSettings
           ),
-        ]).catch(() => {});
+        ]);
       }
+      return true;
     } catch {
-      // Non-blocking background sync
+      return false;
     }
   }, [
     mode,
@@ -1118,7 +1134,7 @@ export function AppContent() {
       if (!token) return;
       const bizId = encodeURIComponent(workspace.business.id);
       const [statusRes, convRes] = await Promise.all([
-        fetch(`/api/integrations/messenger/status?businessId=${bizId}`, {
+        fetch(`/api/integrations/channels/${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`/api/integrations/messenger/conversations?businessId=${bizId}`, {
@@ -1129,8 +1145,9 @@ export function AppContent() {
       const statusData = statusRes.ok
         ? ((await statusRes.json().catch(() => null)) as {
             ok?: boolean;
-            integration?: {
+            channels?: Array<{
               status: 'connected' | 'disconnected' | 'error';
+              channel: ChannelIntegration['channel'];
               accountName: string;
               pageOrPhoneId: string;
               webhookVerified: boolean;
@@ -1139,7 +1156,7 @@ export function AppContent() {
               lastCheckedAt?: string;
               lastError?: string;
               connectedAt?: string;
-            };
+            }>;
           } | null)
         : null;
 
@@ -1151,51 +1168,45 @@ export function AppContent() {
           } | null)
         : null;
 
-      let updatedMessengerIntegration: ChannelIntegration | undefined;
+      const serverChannels = statusData?.ok && Array.isArray(statusData.channels) ? statusData.channels : [];
+      const updatedIntegrations: ChannelIntegration[] = serverChannels.map((s) => ({
+        businessId: workspace.business.id,
+        channel: s.channel,
+        status: s.status,
+        accountName: s.accountName || '',
+        pageOrPhoneId: s.pageOrPhoneId,
+        webhookVerified: Boolean(s.webhookVerified),
+        tokenStatus: s.tokenStatus,
+        aiAutoReplyEnabled: s.aiAutoReplyEnabled,
+        lastCheckedAt: s.lastCheckedAt,
+        lastError: s.lastError,
+        connectedAt: s.connectedAt,
+        updatedAt: new Date().toISOString(),
+      }));
       const syncedCustomers = convData?.ok && Array.isArray(convData.customers) ? convData.customers : [];
       const syncedConversations =
         convData?.ok && Array.isArray(convData.conversations) ? convData.conversations : [];
 
-      if (statusData?.ok && statusData.integration) {
-        const s = statusData.integration;
-        updatedMessengerIntegration = {
-          businessId: workspace.business.id,
-          channel: 'messenger',
-          status: s.status,
-          accountName: s.accountName,
-          pageOrPhoneId: s.pageOrPhoneId,
-          webhookVerified: s.webhookVerified,
-          tokenStatus: s.tokenStatus,
-          aiAutoReplyEnabled: s.aiAutoReplyEnabled,
-          lastCheckedAt: s.lastCheckedAt,
-          lastError: s.lastError,
-          connectedAt: s.connectedAt,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-
       setWorkspace((prev) => {
         if (prev.business.id !== workspace.business.id) return prev;
-        let nextIntegrations = prev.integrations;
-        if (statusData?.ok && statusData.integration) {
-          const s = statusData.integration;
-          nextIntegrations = prev.integrations.map((intg) =>
-            intg.channel === 'messenger'
-              ? {
-                  ...intg,
-                  status: s.status,
-                  accountName: s.accountName,
-                  pageOrPhoneId: s.pageOrPhoneId,
-                  webhookVerified: s.webhookVerified,
-                  tokenStatus: s.tokenStatus,
-                  aiAutoReplyEnabled: s.aiAutoReplyEnabled,
-                  lastCheckedAt: s.lastCheckedAt,
-                  lastError: s.lastError,
-                  connectedAt: s.connectedAt,
-                }
-              : intg
-          );
-        }
+        const byChannel = new Map(updatedIntegrations.map((i) => [i.channel, i]));
+        const nextIntegrations = prev.integrations.map((intg) => {
+          const s = byChannel.get(intg.channel);
+          return s
+            ? {
+                ...intg,
+                status: s.status,
+                accountName: s.accountName,
+                pageOrPhoneId: s.pageOrPhoneId,
+                webhookVerified: s.webhookVerified,
+                tokenStatus: s.tokenStatus,
+                aiAutoReplyEnabled: s.aiAutoReplyEnabled,
+                lastCheckedAt: s.lastCheckedAt,
+                lastError: s.lastError,
+                connectedAt: s.connectedAt,
+              }
+            : intg;
+        });
 
         let nextConversations = prev.conversations;
         if (convData?.ok && Array.isArray(convData.conversations)) {
@@ -1223,13 +1234,12 @@ export function AppContent() {
 
       const syncSig = JSON.stringify({
         b: workspace.business.id,
-        s: updatedMessengerIntegration?.status,
-        a: updatedMessengerIntegration?.accountName,
+        i: updatedIntegrations.map((i) => `${i.channel}:${i.status}:${i.accountName}:${i.pageOrPhoneId}:${i.webhookVerified}:${i.lastError || ''}`),
         c: syncedCustomers.length,
         m: syncedConversations.map((c) => `${c.id}:${c.messages.length}:${c.updatedAt}:${c.aiPaused}:${c.unreadCount}:${c.status}`),
       });
       const hasContentToSync =
-        (updatedMessengerIntegration && updatedMessengerIntegration.status !== 'disconnected') ||
+        updatedIntegrations.some((i) => i.status !== 'disconnected') ||
         syncedCustomers.length > 0 ||
         syncedConversations.length > 0 ||
         (lastMessengerFirestoreSyncRef.current !== '' && lastMessengerFirestoreSyncRef.current !== syncSig);
@@ -1237,7 +1247,7 @@ export function AppContent() {
       if (hasContentToSync && syncSig !== lastMessengerFirestoreSyncRef.current) {
         lastMessengerFirestoreSyncRef.current = syncSig;
         void syncMessengerStateToFirestore(workspace.business.id, {
-          integration: updatedMessengerIntegration,
+          integrations: updatedIntegrations,
           customers: syncedCustomers,
           conversations: syncedConversations,
         }).catch(() => {});
@@ -2210,6 +2220,49 @@ export function AppContent() {
                       ]);
                     }
                   }
+                  const token = await getIdToken();
+                  if (token && mode === 'cloud') {
+                    const activeUid = supabaseUser?.id || firebaseUser?.uid || finalBusiness.ownerId;
+                    const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
+                    const [bizRes, ctxRes] = await Promise.all([
+                      fetch('/api/sync/business', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${token}`,
+                        },
+                        body: JSON.stringify({
+                          id: finalBusiness.id,
+                          ownerId: activeUid,
+                          ownerEmail: activeEmail,
+                          name: finalBusiness.name,
+                          category: finalBusiness.category,
+                          description: finalBusiness.description,
+                          language: finalBusiness.language,
+                          currency: finalBusiness.currency,
+                        }),
+                      }),
+                      fetch('/api/sync/store-context', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${token}`,
+                        },
+                        body: JSON.stringify({
+                          businessId: finalBusiness.id,
+                          businessName: finalBusiness.name,
+                          language: finalBusiness.language,
+                          products: finalWorkspace.products,
+                          knowledge: finalWorkspace.knowledge,
+                          aiSettings: finalWorkspace.aiSettings,
+                          deliveryAreas: finalBusiness.deliveryAreas,
+                        }),
+                      }),
+                    ]);
+                    if (!bizRes.ok || !ctxRes.ok) {
+                      throw new Error('Store sync failed');
+                    }
+                  }
                 } catch {
                   updateWorkspace((prev) => ({
                     ...prev,
@@ -2334,7 +2387,9 @@ export function AppContent() {
                   language={language}
                   isCloudAuth={mode === 'cloud'}
                   getIdToken={getIdToken}
-                  onSyncStoreContext={syncStoreContextNow}
+                  onSyncStoreContext={async () => {
+                    await syncStoreContextNow();
+                  }}
                   onRefreshMessengerStatus={refreshMessengerLiveState}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
@@ -2413,6 +2468,7 @@ export function AppContent() {
                     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
                   }
                   onUpdateWorkspace={updateWorkspace}
+                  onSaveBusinessProfile={syncStoreContextNow}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}

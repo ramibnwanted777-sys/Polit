@@ -75,7 +75,7 @@ test('Configuration checklist distinguishes configured, missing, invalid, failed
 
     const legacy = byId.get('legacy_service_account');
     assert.equal(legacy?.status, 'not_required');
-    assert.equal(byId.get('merchant_instagram_whatsapp')?.status, 'not_required');
+    assert.equal(byId.get('merchant_instagram_whatsapp')?.status, 'configured');
   });
 
   await t.test('2. DeepSeek credentials are configured after save, but not verified until a live test passes', async () => {

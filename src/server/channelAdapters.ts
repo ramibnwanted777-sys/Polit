@@ -257,7 +257,7 @@ export async function getSanitizedChannelStatus(
     conn.tokenStatus === 'error';
 
   return {
-    connected: conn.tokenStatus !== 'expired',
+    connected: !hasError,
     businessId: conn.businessId,
     channel: conn.channel,
     status: hasError ? 'error' : 'connected',
@@ -366,9 +366,11 @@ export async function registerWebhookEventId(eventId: string): Promise<boolean> 
   });
 }
 
-export async function subscribePageToMessengerWebhooks(params: {
+async function subscribePageWebhookFields(params: {
   pageId: string;
   pageAccessToken: string;
+  fields: string;
+  label: string;
 }): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
   try {
     const graphVersion = await getMetaGraphVersion();
@@ -377,7 +379,7 @@ export async function subscribePageToMessengerWebhooks(params: {
         params.pageId.trim()
       )}/subscribed_apps`
     );
-    url.searchParams.set('subscribed_fields', 'messages,messaging_postbacks');
+    url.searchParams.set('subscribed_fields', params.fields);
 
     const res = await fetch(url.toString(), {
       method: 'POST',
@@ -401,7 +403,61 @@ export async function subscribePageToMessengerWebhooks(params: {
     return {
       ok: false,
       tokenStatus: 'error',
-      error: err instanceof Error ? err.message : 'Unable to subscribe Facebook Page webhook.',
+      error: err instanceof Error ? err.message : `Unable to subscribe ${params.label} webhook.`,
+    };
+  }
+}
+
+export async function subscribePageToMessengerWebhooks(params: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
+  return subscribePageWebhookFields({
+    ...params,
+    fields: 'messages,messaging_postbacks',
+    label: 'Facebook Page',
+  });
+}
+
+export async function subscribePageToInstagramWebhooks(params: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
+  return subscribePageWebhookFields({
+    ...params,
+    fields: 'messages,messaging_postbacks,message_reactions',
+    label: 'Instagram',
+  });
+}
+
+export async function subscribeWhatsAppBusinessWebhooks(params: {
+  wabaId: string;
+  accessToken: string;
+}): Promise<{ ok: boolean; tokenStatus: ChannelTokenStatus; error?: string }> {
+  try {
+    const graphVersion = await getMetaGraphVersion();
+    const url = `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
+      params.wabaId.trim()
+    )}/subscribed_apps`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${params.accessToken.trim()}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: unknown };
+    if (!res.ok || data.success === false) {
+      const classified = classifyMetaApiError(res.status, data);
+      return {
+        ok: false,
+        tokenStatus: classified.tokenStatus,
+        error: classified.message,
+      };
+    }
+    return { ok: true, tokenStatus: 'valid' };
+  } catch (err) {
+    return {
+      ok: false,
+      tokenStatus: 'error',
+      error: err instanceof Error ? err.message : 'Unable to subscribe WhatsApp Business webhook.',
     };
   }
 }
@@ -544,12 +600,7 @@ export async function sendOfficialChannelMessage(params: {
   try {
     const graphVersion = await getMetaGraphVersion();
     const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
-    const endpoint =
-      params.channel === 'whatsapp'
-        ? `https://graph.facebook.com/${graphVersion}/${cleanId}/messages`
-        : params.channel === 'messenger'
-        ? `https://graph.facebook.com/${graphVersion}/${cleanId}/messages`
-        : `https://graph.facebook.com/${graphVersion}/me/messages`;
+    const endpoint = `https://graph.facebook.com/${graphVersion}/${cleanId}/messages`;
 
     const body =
       params.channel === 'whatsapp'

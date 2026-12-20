@@ -20,6 +20,7 @@ import type {
 } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
+import { validateStoreBasics } from '../shared/storeProfile';
 import { AiProvidersPage } from './AiProvidersPage';
 import { SubscriptionsPage } from './SubscriptionsPage';
 import {
@@ -191,6 +192,7 @@ interface SettingsPageProps {
   onChangeLanguage: (lang: Language) => void;
   onToggleTheme: () => void;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
+  onSaveBusinessProfile?: () => Promise<boolean>;
   onNavigate: (section: NavSectionId) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -203,6 +205,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onChangeLanguage,
   onToggleTheme,
   onUpdateWorkspace,
+  onSaveBusinessProfile,
   onNavigate,
   onStartTour,
   onToast,
@@ -220,6 +223,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const [invitingMember, setInvitingMember] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
 
   // Password Change State
   const [newPassword, setNewPassword] = useState('');
@@ -571,9 +575,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
             <Button
               variant="primary"
-              onClick={() =>
-                onToast(language === 'ar' ? 'تم حفظ إعدادات المتجر.' : 'Store settings saved.', 'success')
-              }
+              loading={savingProfile}
+              onClick={async () => {
+                const basicsCheck = validateStoreBasics(workspace.business);
+                if (!basicsCheck.ok) {
+                  onToast(
+                    language === 'ar'
+                      ? 'أكمل الحقول الإلزامية: اسم المتجر، اسم المالك، البريد، الهاتف، البلد، الولاية، المدينة، والعنوان.'
+                      : 'Complete the required fields: store name, owner name, business email, phone, country, wilaya, city, and address.',
+                    'error'
+                  );
+                  return;
+                }
+                if (!onSaveBusinessProfile) {
+                  onToast(
+                    language === 'ar'
+                      ? 'تعذر حفظ الملف الشخصي في هذه الجلسة. أعد تسجيل الدخول وحاول مرة أخرى.'
+                      : 'Could not save the profile in this session. Sign in again and try once more.',
+                    'error'
+                  );
+                  return;
+                }
+                setSavingProfile(true);
+                try {
+                  const saved = await onSaveBusinessProfile();
+                  onToast(
+                    saved
+                      ? language === 'ar'
+                        ? 'تم حفظ معلومات المتجر بنجاح.'
+                        : 'Store information saved successfully.'
+                      : language === 'ar'
+                      ? 'تعذر حفظ معلومات المتجر. تحقق من الاتصال وحاول مرة أخرى.'
+                      : 'Could not save store information. Check your connection and try again.',
+                    saved ? 'success' : 'error'
+                  );
+                } finally {
+                  setSavingProfile(false);
+                }
+              }}
             >
               {t.common.save}
             </Button>

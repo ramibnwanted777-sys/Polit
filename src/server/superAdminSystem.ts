@@ -86,7 +86,7 @@ export function getDefaultPlans(): SubscriptionPlan[] {
       },
       productLimit: 20,
       teamMemberLimit: 1,
-      channelLimit: 1,
+      channelLimit: 3,
       enabled: true,
       isPopular: false,
       createdAt: now,

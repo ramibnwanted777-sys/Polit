@@ -10,10 +10,13 @@ const OAUTH_SESSIONS_COLLECTION = 'metaOAuthSessions';
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const OAUTH_SESSION_COOKIE_NAME = 'meta_oauth_session';
 
+export type MetaOAuthChannel = 'messenger' | 'instagram' | 'whatsapp';
+
 export interface PendingOAuthState {
   nonceHash: string;
   businessId: string;
   ownerUid: string;
+  channel?: MetaOAuthChannel;
   expiresAt: number;
 }
 
@@ -25,10 +28,32 @@ export interface PendingMetaPage {
   encryptedAccessToken: EncryptedSecret;
 }
 
+export interface PendingMetaAccount extends PendingMetaPage {
+  channel?: MetaOAuthChannel;
+  username?: string;
+  phoneNumber?: string;
+  pageId?: string;
+  pageName?: string;
+  wabaId?: string;
+  businessId?: string;
+  businessName?: string;
+}
+
+export type MetaPermissionStatus = 'granted' | 'declined' | 'expired' | 'unknown';
+
+export interface MetaPermissionReview {
+  name: string;
+  status: MetaPermissionStatus;
+}
+
 export interface PendingPageSelectionSession {
   businessId: string;
   ownerUid: string;
+  channel?: MetaOAuthChannel;
   pages: PendingMetaPage[];
+  accounts?: PendingMetaAccount[];
+  permissions?: MetaPermissionReview[];
+  requestedScopes?: string[];
   expiresAt: number;
 }
 
@@ -170,6 +195,7 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
 export async function createOAuthState(params: {
   businessId: string;
   ownerUid: string;
+  channel?: MetaOAuthChannel;
 }): Promise<{ state: string; nonce: string }> {
   const now = Date.now();
   const state = randomHex(32);
@@ -178,6 +204,7 @@ export async function createOAuthState(params: {
     nonceHash: await sha256Hex(nonce),
     businessId: params.businessId,
     ownerUid: params.ownerUid,
+    channel: params.channel || 'messenger',
     expiresAt: now + STATE_TTL_MS,
   };
   await setServerDoc(OAUTH_STATES_COLLECTION, state, entry);
@@ -188,7 +215,7 @@ export async function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
 ): Promise<
-  | { valid: true; businessId: string; ownerUid: string }
+  | { valid: true; businessId: string; ownerUid: string; channel: MetaOAuthChannel }
   | { valid: false }
 > {
   if (!incomingState || !cookieNonce || !/^[a-f0-9]{32,128}$/i.test(incomingState)) {
@@ -208,19 +235,29 @@ export async function consumeOAuthState(
     valid: true,
     businessId: entry.businessId,
     ownerUid: entry.ownerUid,
+    channel: entry.channel || 'messenger',
   };
 }
 
 export async function createPendingPageSession(params: {
   businessId: string;
   ownerUid: string;
-  pages: PendingMetaPage[];
+  pages?: PendingMetaPage[];
+  accounts?: PendingMetaAccount[];
+  channel?: MetaOAuthChannel;
+  permissions?: MetaPermissionReview[];
+  requestedScopes?: string[];
 }): Promise<string> {
   const sessionId = randomHex(32);
+  const accounts = params.accounts ?? params.pages ?? [];
   const session: PendingPageSelectionSession = {
     businessId: params.businessId,
     ownerUid: params.ownerUid,
-    pages: params.pages,
+    channel: params.channel || 'messenger',
+    pages: params.pages ?? accounts,
+    accounts,
+    permissions: params.permissions,
+    requestedScopes: params.requestedScopes,
     expiresAt: Date.now() + OAUTH_SESSION_TTL_MS,
   };
   await setServerDoc(OAUTH_SESSIONS_COLLECTION, sessionId, session);

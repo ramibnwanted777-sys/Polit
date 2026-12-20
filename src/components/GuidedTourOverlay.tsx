@@ -160,9 +160,9 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
         en: 'Official Meta Messenger Connection',
       },
       body: {
-        ar: 'اربط صفحتك عبر Meta OAuth واختبر Webhook، بينما ستصل قنوات إنستغرام وواتساب قريباً.',
-        fr: 'Connectez votre Page via Meta OAuth. Instagram et WhatsApp arriveront bientôt.',
-        en: 'Connect your official Facebook Page via Meta OAuth. Instagram & WhatsApp are coming soon.',
+        ar: 'اربط صفحتك وحساب إنستغرام ورقم واتساب عبر Meta OAuth الرسمي، ثم اختبر الاتصال وراجع حالة Webhook.',
+        fr: 'Connectez votre Page, votre compte Instagram et votre numéro WhatsApp via Meta OAuth, puis testez la connexion.',
+        en: 'Connect your Page, Instagram account, and WhatsApp number through official Meta OAuth, then test each connection.',
       },
     },
   ],

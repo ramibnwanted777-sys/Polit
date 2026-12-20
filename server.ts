@@ -130,6 +130,15 @@ import {
   verifyMetaWebhookSignature,
 } from './src/server/channelAdapters';
 import {
+  completeMetaOAuthCallback,
+  connectPendingMetaAccount,
+  fetchMetaPermissionReview,
+  getMetaChannelSpec,
+  isMetaOAuthChannel,
+  platformMetaSetupBlocker,
+  sanitizePendingMetaAccounts,
+} from './src/server/metaChannelOAuth';
+import {
   OAUTH_SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   consumeOAuthState,
@@ -241,8 +250,8 @@ app.use(
   })
 );
 
-function isComingSoonChannel(channel: string): boolean {
-  return channel === 'instagram' || channel === 'whatsapp';
+function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
+  return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
 }
 
 async function sendExpressSse(
@@ -2057,51 +2066,62 @@ async function assertAiSubscriptionAllowedFromRequest(
   return { rateKey: `user_${authUser.uid}` };
 }
 
-app.get(
-  '/api/integrations/messenger/oauth/url',
-  requireAuthenticatedUser,
-  async (req, res) => {
-    const verified = await assertOwnedBusinessFromRequest(
-      req,
-      res,
-      typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
-    );
-    if (!verified) return;
+const buildMetaOAuthUrl = async (req: Request, res: Response) => {
+  const verified = await assertOwnedBusinessFromRequest(
+    req,
+    res,
+    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+  );
+  if (!verified) return;
+  const requestedChannel =
+    typeof req.query['channel'] === 'string' ? req.query['channel'] : 'messenger';
+  if (!isMetaOAuthChannel(requestedChannel)) {
+    return res.status(400).json({ ok: false, error: 'Unsupported Meta channel.' });
+  }
+  const channel = requestedChannel;
 
-    const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-      await getEffectiveMetaCredentials();
-    if (!metaAppId || !metaAppSecret) {
-      return res.status(400).json({
-        ok: false,
-        error:
-          'Meta OAuth is not configured yet. Ask the Super Admin to configure Meta App ID and Meta App Secret in Super Admin > Meta & Facebook API Settings.',
-      });
-    }
-
-    const { state, nonce } = await createOAuthState({
-      businessId: verified.businessId,
-      ownerUid: verified.authUser.uid,
-    });
-
-    res.cookie(STATE_COOKIE_NAME, nonce, {
-      ...getOAuthCookieOptions(req, '/auth/callback'),
-      maxAge: 10 * 60 * 1000,
-    });
-
-    const params = new URLSearchParams({
-      client_id: metaAppId,
-      redirect_uri: getRedirectUri('/auth/callback', req),
-      response_type: 'code',
-      scope: 'pages_show_list,pages_messaging,pages_manage_metadata',
-      state,
-    });
-
-    return res.json({
-      ok: true,
-      url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
+  const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
+    await getEffectiveMetaCredentials();
+  if (!metaAppId || !metaAppSecret) {
+    return res.status(400).json({
+      ok: false,
+      blockerCode: 'platform_meta_not_configured',
+      error: platformMetaSetupBlocker(),
     });
   }
-);
+
+  const spec = getMetaChannelSpec(channel);
+  const { state, nonce } = await createOAuthState({
+    businessId: verified.businessId,
+    ownerUid: verified.authUser.uid,
+    channel,
+  });
+
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...getOAuthCookieOptions(req, '/auth/callback'),
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: metaAppId,
+    redirect_uri: getRedirectUri('/auth/callback', req),
+    response_type: 'code',
+    scope: spec.scopes.join(','),
+    state,
+  });
+
+  return res.json({
+    ok: true,
+    channel,
+    scopes: spec.scopes,
+    requiredPermissions: spec.requiredPermissions,
+    url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
+  });
+};
+
+app.get(['/api/integrations/messenger/oauth/url', '/api/integrations/meta/oauth/url'], requireAuthenticatedUser, (req, res) => {
+  void buildMetaOAuthUrl(req, res);
+});
 
 app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
@@ -2131,116 +2151,32 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       .send(renderOAuthCallbackHtml(false, 'Invalid or expired OAuth state. Please try connecting again.'));
   }
 
-  const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-    await getEffectiveMetaCredentials();
-  if (!metaAppId || !metaAppSecret) {
-    return res
-      .status(500)
-      .type('html')
-      .send(renderOAuthCallbackHtml(false, 'Meta App ID or Meta App Secret is not configured on the platform.'));
-  }
-
   try {
-    // 1. Exchange authorization code for User Access Token
-    const tokenUrl = new URL(`https://graph.facebook.com/${graphApiVersion}/oauth/access_token`);
-    tokenUrl.searchParams.set('client_id', metaAppId);
-    tokenUrl.searchParams.set('client_secret', metaAppSecret);
-    tokenUrl.searchParams.set('redirect_uri', getRedirectUri('/auth/callback', req));
-    tokenUrl.searchParams.set('code', code);
-
-    const tokenResp = await fetch(tokenUrl.toString());
-    const tokenData = (await tokenResp.json().catch(() => ({}))) as {
-      access_token?: string;
-      error?: { message?: string; code?: number };
-    };
-
-    if (!tokenResp.ok || !tokenData.access_token) {
-      const classified = classifyMetaApiError(tokenResp.status, tokenData);
-      throw new Error(classified.message);
-    }
-
-    let userAccessToken = tokenData.access_token;
-
-    // 2. Exchange for long-lived User Access Token so Page tokens returned by /me/accounts do not expire quickly
-    try {
-      const longUrl = new URL(`https://graph.facebook.com/${graphApiVersion}/oauth/access_token`);
-      longUrl.searchParams.set('grant_type', 'fb_exchange_token');
-      longUrl.searchParams.set('client_id', metaAppId);
-      longUrl.searchParams.set('client_secret', metaAppSecret);
-      longUrl.searchParams.set('fb_exchange_token', userAccessToken);
-
-      const longResp = await fetch(longUrl.toString());
-      const longData = (await longResp.json().catch(() => ({}))) as { access_token?: string };
-      if (longResp.ok && longData.access_token) {
-        userAccessToken = longData.access_token;
-      }
-    } catch {
-      // Fall back to initial user token if exchange fails
-    }
-
-    // 3. Fetch Facebook Pages administered by this user
-    const pagesResp = await fetch(
-      `https://graph.facebook.com/${graphApiVersion}/me/accounts?fields=id,name,category,access_token,tasks`,
-      {
-        headers: { Authorization: `Bearer ${userAccessToken}` },
-      }
-    );
-    const pagesData = (await pagesResp.json().catch(() => ({}))) as {
-      data?: {
-        id: string;
-        name: string;
-        category?: string;
-        access_token?: string;
-        tasks?: string[];
-      }[];
-      error?: { message?: string; code?: number };
-    };
-
-    if (!pagesResp.ok || !Array.isArray(pagesData.data)) {
-      const classified = classifyMetaApiError(pagesResp.status, pagesData);
-      throw new Error(classified.message);
-    }
-
-    const encryptedPages: PendingMetaPage[] = await Promise.all(
-      pagesData.data
-        .filter((p) => Boolean(p?.id && p?.name && p?.access_token))
-        .map(async (p) => ({
-          id: String(p.id),
-          name: String(p.name),
-          category: p.category ? String(p.category) : undefined,
-          tasks: Array.isArray(p.tasks) ? p.tasks : undefined,
-          encryptedAccessToken: await encryptSecret(String(p.access_token)),
-        }))
-    );
-
-    if (encryptedPages.length === 0) {
-      throw new Error(
-        'No manageable Facebook Pages with access tokens were returned for this account.'
-      );
-    }
-
-    const sessionId = await createPendingPageSession({
+    const result = await completeMetaOAuthCallback({
+      code,
+      redirectUri: getRedirectUri('/auth/callback', req),
+      channel: stateCheck.channel,
       businessId: stateCheck.businessId,
       ownerUid: stateCheck.ownerUid,
-      pages: encryptedPages,
     });
+    if (!result.ok) {
+      return res.status(400).type('html').send(renderOAuthCallbackHtml(false, result.error));
+    }
 
-    res.cookie(OAUTH_SESSION_COOKIE_NAME, sessionId, {
+    res.cookie(OAUTH_SESSION_COOKIE_NAME, result.sessionId, {
       ...getOAuthCookieOptions(req, '/'),
       maxAge: 15 * 60 * 1000,
     });
-
     return res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
     const safeMsg = err instanceof Error ? err.message : 'Meta OAuth failed';
     console.error('[Meta OAuth] Callback failed:', safeMsg);
-    // Avoid 502/503/504 (AI Studio Nginx intercepts them with warmup.html)
-    return res.status(500).type('html').send(renderOAuthCallbackHtml(false, safeMsg));
+    return res.status(400).type('html').send(renderOAuthCallbackHtml(false, safeMsg));
   }
 });
 
 app.get(
-  '/api/integrations/messenger/oauth/pages',
+  ['/api/integrations/messenger/oauth/pages', '/api/integrations/meta/oauth/accounts'],
   requireAuthenticatedUser,
   async (req, res) => {
     const verified = await assertOwnedBusinessFromRequest(
@@ -2250,160 +2186,158 @@ app.get(
     );
     if (!verified) return;
 
+    const requestedChannel =
+      typeof req.query['channel'] === 'string' && isMetaOAuthChannel(req.query['channel'])
+        ? req.query['channel']
+        : undefined;
     const cookies = parseCookieHeader(req.header('cookie'));
     const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
     const session = await getPendingPageSession(sid);
+    const sessionChannel = session?.channel || 'messenger';
     if (
       !session ||
       session.ownerUid !== verified.authUser.uid ||
-      session.businessId !== verified.businessId
+      session.businessId !== verified.businessId ||
+      (requestedChannel && requestedChannel !== sessionChannel)
     ) {
       return res.status(404).json({
         ok: false,
-        error: 'No active Facebook Page selection session found. Please click Connect Facebook Page again.',
+        error: 'No active Meta account selection session found. Click Connect again to authorize your account.',
       });
     }
 
-    // Never expose Page access tokens to the client
+    const accounts = sanitizePendingMetaAccounts(session.accounts || session.pages || []);
+    // Never expose access tokens to the client.
     return res.json({
       ok: true,
-      pages: session.pages.map((p) => ({
-        id: p.id,
-        name: p.name,
-        category: p.category || '',
-        canMessage:
-          !p.tasks ||
-          p.tasks.length === 0 ||
-          p.tasks.includes('MESSAGING') ||
-          p.tasks.includes('MANAGE') ||
-          p.tasks.includes('MODERATE'),
+      channel: sessionChannel,
+      pages: accounts.map((a) => ({
+        id: a.id,
+        name: a.name,
+        category: a.category || '',
+        canMessage: a.canMessage,
       })),
+      accounts,
+      permissions: session.permissions || [],
+      requestedScopes: session.requestedScopes || [],
     });
   }
 );
 
-app.post(
-  '/api/integrations/messenger/oauth/select-page',
-  requireAuthenticatedUser,
-  async (req, res) => {
-    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req)) {
-      return res.status(403).json({ ok: false, error: 'Forbidden origin.' });
-    }
+async function selectMetaOAuthAccount(params: {
+  req: Request;
+  res: Response;
+  businessId?: string;
+  channel: string;
+  accountId?: string;
+}) {
+  const { req, res } = params;
+  if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req)) {
+    return res.status(403).json({ ok: false, error: 'Forbidden origin.' });
+  }
+  const verified = await assertOwnedBusinessFromRequest(req, res, params.businessId);
+  if (!verified) return;
+  if (!isMetaOAuthChannel(params.channel)) {
+    return res.status(400).json({ ok: false, error: 'Unsupported Meta channel.' });
+  }
+  const channel = params.channel;
+  if (!params.accountId) {
+    return res.status(400).json({ ok: false, error: 'accountId is required.' });
+  }
 
-    const { businessId, pageId } = req.body as { businessId?: string; pageId?: string };
-    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
-    if (!verified) return;
-
-    if (!pageId) {
-      return res.status(400).json({ ok: false, error: 'pageId is required.' });
-    }
-
-    const cookies = parseCookieHeader(req.header('cookie'));
-    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
-    const session = await getPendingPageSession(sid);
-    if (
-      !session ||
-      session.ownerUid !== verified.authUser.uid ||
-      session.businessId !== verified.businessId
-    ) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Page selection session expired. Please reconnect your Facebook Page.',
-      });
-    }
-
-    const selected = session.pages.find((p) => p.id === pageId);
-    if (!selected) {
-      return res.status(404).json({
-        ok: false,
-        error: 'Selected Facebook Page was not found in your authorized Pages list.',
-      });
-    }
-
-    const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
-    if (!subCheck.allowed) {
-      return res.status(subCheck.httpStatus || 403).json({
-        ok: false,
-        error: subCheck.errorMessage,
-      });
-    }
-    const [subRecord, currentChannels] = await Promise.all([
-      getBusinessSubscription(verified.businessId),
-      listSanitizedChannelStatuses(verified.businessId),
-    ]);
-    const activePlan = (await getPlanById(subRecord.planId)) || (await getAllPlans())[0];
-    const alreadyConnectedMessenger = currentChannels.some(
-      (ch) => ch.channel === 'messenger' && ch.connected
-    );
-    const connectedCount = currentChannels.filter((ch) => ch.connected).length;
-    if (
-      activePlan &&
-      activePlan.channelLimit > 0 &&
-      !alreadyConnectedMessenger &&
-      connectedCount >= activePlan.channelLimit
-    ) {
-      return res.status(402).json({
-        ok: false,
-        error: `Your "${activePlan.name}" plan allows ${activePlan.channelLimit} connected channel(s). Upgrade your plan to connect more channels.`,
-      });
-    }
-
-    // Prevent another store owner from hijacking an already-connected Page ID
-    const conflict = await findConnectionByPageId('messenger', selected.id);
-    if (
-      conflict &&
-      conflict.businessId !== verified.businessId &&
-      conflict.ownerUid &&
-      conflict.ownerUid !== verified.authUser.uid
-    ) {
-      return res.status(409).json({
-        ok: false,
-        error: 'This Facebook Page is already connected to another OrderPilot store account.',
-      });
-    }
-
-    const { decryptSecret } = await import('./src/server/cryptoVault');
-    let pageAccessToken = '';
-    try {
-      pageAccessToken = await decryptSecret(selected.encryptedAccessToken);
-    } catch {
-      return res.status(500).json({ ok: false, error: 'Failed to read encrypted Page session.' });
-    }
-
-    // Subscribe Page to Messenger webhook fields (messages, messaging_postbacks)
-    const subRes = await subscribePageToMessengerWebhooks({
-      pageId: selected.id,
-      pageAccessToken,
-    });
-
-    if (!subRes.ok && subRes.tokenStatus === 'expired') {
-      return res.status(400).json({
-        ok: false,
-        error: subRes.error || 'Facebook Page token expired. Please reconnect.',
-      });
-    }
-
-    await saveChannelCredentials(verified.businessId, 'messenger', {
-      ownerUid: verified.authUser.uid,
-      pageOrPhoneId: selected.id,
-      accountName: selected.name,
-      accessToken: pageAccessToken,
-      tokenStatus: subRes.ok ? 'valid' : subRes.tokenStatus,
-      webhookVerified: subRes.ok,
-      webhookSubscribedFields: subRes.ok ? ['messages', 'messaging_postbacks'] : [],
-      lastError: subRes.ok ? undefined : subRes.error,
-    });
-
-    await deletePendingPageSession(sid);
-    res.clearCookie(OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(req, '/'));
-
-    return res.json({
-      ok: true,
-      warning: subRes.ok ? undefined : subRes.error,
-      integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
+  const cookies = parseCookieHeader(req.header('cookie'));
+  const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
+  const session = await getPendingPageSession(sid);
+  if (
+    !session ||
+    session.ownerUid !== verified.authUser.uid ||
+    session.businessId !== verified.businessId ||
+    (session.channel || 'messenger') !== channel
+  ) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Meta account selection session expired or belongs to another channel. Click Connect again.',
     });
   }
-);
+
+  const accounts = session.accounts || session.pages || [];
+  const selected = accounts.find((a) => a.id === params.accountId);
+  if (!selected) {
+    return res.status(404).json({
+      ok: false,
+      error: 'Selected account was not found in your authorized Meta accounts list.',
+    });
+  }
+
+  const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
+  if (!subCheck.allowed) {
+    return res.status(subCheck.httpStatus || 403).json({ ok: false, error: subCheck.errorMessage });
+  }
+  const [subRecord, currentChannels] = await Promise.all([
+    getBusinessSubscription(verified.businessId),
+    listSanitizedChannelStatuses(verified.businessId),
+  ]);
+  const activePlan = (await getPlanById(subRecord.planId)) || (await getAllPlans())[0];
+  const alreadyConnected = currentChannels.some((ch) => ch.channel === channel && ch.connected);
+  const connectedCount = currentChannels.filter((ch) => ch.connected).length;
+  if (
+    activePlan &&
+    activePlan.channelLimit > 0 &&
+    !alreadyConnected &&
+    connectedCount >= activePlan.channelLimit
+  ) {
+    return res.status(402).json({
+      ok: false,
+      error: `Your "${activePlan.name}" plan allows ${activePlan.channelLimit} connected channel(s). Upgrade your plan to connect more channels.`,
+    });
+  }
+
+  // Prevent another store owner from hijacking an already-connected account ID.
+  const conflict = await findConnectionByPageId(channel, selected.id);
+  if (
+    conflict &&
+    conflict.businessId !== verified.businessId &&
+    conflict.ownerUid &&
+    conflict.ownerUid !== verified.authUser.uid
+  ) {
+    return res.status(409).json({
+      ok: false,
+      error: 'This Meta account is already connected to another OrderPilot store account.',
+    });
+  }
+
+  const result = await connectPendingMetaAccount({
+    businessId: verified.businessId,
+    ownerUid: verified.authUser.uid,
+    channel,
+    account: selected,
+  });
+  if (!result.ok) {
+    return res.status(400).json({
+      ok: false,
+      error: result.error || 'Meta could not activate this connection.',
+      integration: result.integration,
+    });
+  }
+
+  await deletePendingPageSession(sid);
+  res.clearCookie(OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(req, '/'));
+  return res.json({ ok: true, integration: result.integration });
+}
+
+app.post('/api/integrations/messenger/oauth/select-page', requireAuthenticatedUser, async (req, res) => {
+  const { businessId, pageId } = req.body as { businessId?: string; pageId?: string };
+  return selectMetaOAuthAccount({ req, res, businessId, channel: 'messenger', accountId: pageId });
+});
+
+app.post('/api/integrations/meta/oauth/select-account', requireAuthenticatedUser, async (req, res) => {
+  const { businessId, channel, accountId } = req.body as {
+    businessId?: string;
+    channel?: string;
+    accountId?: string;
+  };
+  return selectMetaOAuthAccount({ req, res, businessId, channel: channel || '', accountId });
+});
 
 app.get('/api/integrations/channels/:businessId', requireAuthenticatedUser, async (req, res) => {
   const verified = await assertOwnedBusinessFromRequest(req, res, req.params.businessId);
@@ -2552,51 +2486,82 @@ app.post('/api/admin/meta/messenger-diagnostics', requireSuperAdmin, async (req,
 
 // ── Official Channel Integrations & Webhooks ────────────────────────────────
 app.post(
+  '/api/integrations/:channel/ai-toggle',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const channel = req.params.channel;
+    if (!isSupportedIntegrationChannel(channel)) {
+      return res.status(400).json({ ok: false, error: 'Unsupported channel.' });
+    }
+    if (channel === 'messenger') {
+      const { businessId, enabled } = req.body as { businessId?: string; enabled?: boolean };
+      const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+      if (!verified) return;
+      if (typeof enabled !== 'boolean') {
+        return res.status(400).json({ ok: false, error: 'enabled boolean is required.' });
+      }
+      if (enabled) {
+        const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+        if (!enforcement.allowed) {
+          return res.status(enforcement.httpStatus || 402).json({
+            ok: false,
+            autoRepliesPaused: true,
+            reasonCode: enforcement.reasonCode,
+            error: enforcement.errorMessage,
+          });
+        }
+      }
+      const updated = await setChannelAiAutoReply(verified.businessId, 'messenger', enabled);
+      if (!updated) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Connect a Facebook Page before configuring Messenger AI replies.',
+        });
+      }
+      return res.json({
+        ok: true,
+        integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
+      });
+    }
+    const { businessId, enabled } = req.body as { businessId?: string; enabled?: boolean };
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ ok: false, error: 'enabled boolean is required.' });
+    }
+    if (enabled) {
+      const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+      if (!enforcement.allowed) {
+        return res.status(enforcement.httpStatus || 402).json({
+          ok: false,
+          autoRepliesPaused: true,
+          reasonCode: enforcement.reasonCode,
+          error: enforcement.errorMessage,
+        });
+      }
+    }
+    const updated = await setChannelAiAutoReply(verified.businessId, channel, enabled);
+    if (!updated) {
+      return res.status(404).json({
+        ok: false,
+        error: `Connect ${channel} before configuring AI replies.`,
+      });
+    }
+    return res.json({
+      ok: true,
+      integration: await getSanitizedChannelStatus(verified.businessId, channel),
+    });
+  }
+);
+
+app.post(
   '/api/integrations/:channel/connect',
   requireAuthenticatedUser,
   async (req, res) => {
-    const channel = req.params.channel as ChannelType;
-    if (isComingSoonChannel(channel)) {
-      return res.status(501).json({
-        ok: false,
-        comingSoon: true,
-        error: `${channel} integration is coming soon. Only Facebook Messenger is active.`,
-      });
-    }
-    const { businessId, accessToken, pageOrPhoneId, appSecret } = req.body as {
-      businessId?: string;
-      accessToken?: string;
-      pageOrPhoneId?: string;
-      appSecret?: string;
-    };
-    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
-    if (!verified) return;
-
-    const subCheck = await enforceBusinessSubscription(verified.businessId, 'channel_connect');
-    if (!subCheck.allowed) {
-      return res.status(subCheck.httpStatus || 403).json({
-        ok: false,
-        error: subCheck.errorMessage,
-      });
-    }
-
-    if (!accessToken || !pageOrPhoneId) {
-      return res.status(400).json({ error: 'accessToken and pageOrPhoneId are required.' });
-    }
-    await saveChannelCredentials(verified.businessId, channel, {
-      ownerUid: verified.authUser.uid,
-      accessToken,
-      pageOrPhoneId,
-      appSecret,
-    });
-    const testResult = await testOfficialChannelConnection(verified.businessId, channel);
-    if (!testResult.ok) {
-      await disconnectChannelCredentials(verified.businessId, channel);
-      return res.status(400).json(testResult);
-    }
-    return res.json({
-      ...testResult,
-      integration: await getSanitizedChannelStatus(verified.businessId, channel),
+    return res.status(410).json({
+      ok: false,
+      error:
+        'Manual token connection is disabled. Use the official Meta OAuth button in Settings → Integrations. Merchants never enter platform App ID, App Secret, or access tokens.',
     });
   }
 );
@@ -2605,12 +2570,11 @@ app.post(
   '/api/integrations/:channel/test',
   requireAuthenticatedUser,
   async (req, res) => {
-    const channel = req.params.channel as ChannelType;
-    if (isComingSoonChannel(channel)) {
-      return res.status(501).json({
+    const channel = req.params.channel;
+    if (!isSupportedIntegrationChannel(channel)) {
+      return res.status(400).json({
         ok: false,
-        comingSoon: true,
-        error: `${channel} integration is coming soon. Only Facebook Messenger is active.`,
+        error: 'Unsupported channel.',
       });
     }
     const { businessId } = req.body as { businessId?: string };
@@ -2629,12 +2593,11 @@ app.post(
   '/api/integrations/:channel/disconnect',
   requireAuthenticatedUser,
   async (req, res) => {
-    const channel = req.params.channel as ChannelType;
-    if (isComingSoonChannel(channel)) {
-      return res.status(501).json({
+    const channel = req.params.channel;
+    if (!isSupportedIntegrationChannel(channel)) {
+      return res.status(400).json({
         ok: false,
-        comingSoon: true,
-        error: `${channel} integration is coming soon.`,
+        error: 'Unsupported channel.',
       });
     }
     const { businessId } = req.body as { businessId?: string };
@@ -2654,12 +2617,11 @@ app.post(
   '/api/integrations/:channel/send',
   requireAuthenticatedUser,
   async (req, res) => {
-    const channel = req.params.channel as ChannelType;
-    if (isComingSoonChannel(channel)) {
-      return res.status(501).json({
+    const channel = req.params.channel;
+    if (!isSupportedIntegrationChannel(channel)) {
+      return res.status(400).json({
         ok: false,
-        comingSoon: true,
-        error: `${channel} messaging is coming soon. Only Facebook Messenger is active.`,
+        error: 'Unsupported channel.',
       });
     }
     const { businessId, recipientId, text, conversationId, senderType, providerUsed, explanation } =
@@ -2719,12 +2681,8 @@ app.post(
 // Meta Webhook Verification Handshake
 app.get('/api/webhooks/:channel', async (req, res) => {
   const channel = req.params.channel;
-  if (isComingSoonChannel(channel)) {
-    return res.status(501).json({
-      ok: false,
-      comingSoon: true,
-      error: `${channel} webhook is coming soon.`,
-    });
+  if (!isSupportedIntegrationChannel(channel)) {
+    return res.status(404).json({ ok: false, error: 'Unsupported webhook channel.' });
   }
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
@@ -2739,12 +2697,8 @@ app.get('/api/webhooks/:channel', async (req, res) => {
 // Meta Webhook Receiver with Signature Validation, Idempotency & AI Reply Dispatch
 app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, res: Response) => {
   const channel = req.params.channel;
-  if (isComingSoonChannel(channel)) {
-    return res.status(501).json({
-      ok: false,
-      comingSoon: true,
-      error: `${channel} webhook is coming soon.`,
-    });
+  if (!isSupportedIntegrationChannel(channel)) {
+    return res.status(404).json({ ok: false, error: 'Unsupported webhook channel.' });
   }
   const signature = req.header('x-hub-signature-256');
   const appSecret = (await getEffectiveMetaCredentials()).appSecret;

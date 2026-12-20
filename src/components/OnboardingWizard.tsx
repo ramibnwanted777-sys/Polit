@@ -744,9 +744,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     <div className={`text-xs font-semibold ${isConnected ? 'text-emerald-600' : 'text-[#667085] dark:text-[#A8B3C7]'}`}>
                       {isConnected
                         ? `${tx('متصل', 'Connecté', 'Connected')}: ${integration?.accountName || ''}`
-                        : channel.id === 'messenger'
-                        ? tx('غير متصل — جاهز للربط الرسمي', 'Non connecté — prêt pour OAuth', 'Not connected — ready for OAuth')
-                        : tx('قريباً — الربط غير متاح بعد', 'Bientôt — connexion pas encore disponible', 'Coming soon — connection not available yet')}
+                        : tx(
+                            'غير متصل — جاهز للربط عبر Meta OAuth',
+                            'Non connecté — prêt pour Meta OAuth',
+                            'Not connected — ready for Meta OAuth'
+                          )}
                     </div>
                   </div>
                 );
