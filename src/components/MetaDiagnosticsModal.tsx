@@ -130,7 +130,7 @@ export const MetaDiagnosticsModal: React.FC<MetaDiagnosticsModalProps> = ({
                     </div>
                   )}
                   {chk.actionHint && (
-                    <div className="text-[#FF7A36] font-medium">{chk.actionHint}</div>
+                    <div className="text-[#7C3AED] font-medium">{chk.actionHint}</div>
                   )}
                 </div>
               </div>

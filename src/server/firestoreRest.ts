@@ -1,15 +1,21 @@
-import { getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcpFetcher } from './runtimeEnv';
+import { getEnvVar, getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcpFetcher } from './runtimeEnv';
 
 type JsonRecord = Record<string, unknown>;
 
-export type FirestoreServerAuthMethod = 'direct_wif' | 'in_memory' | 'none';
+export type FirestoreServerAuthMethod = 'direct_wif' | 'service_account' | 'in_memory' | 'none';
+
+export type FirestoreServerMode =
+  | 'wif_federated_credentials'
+  | 'service_account'
+  | 'in_memory'
+  | 'unconfigured';
 
 export interface FirestoreServerDiagnostics {
   configured: boolean;
-  mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
-  configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
+  mode: FirestoreServerMode;
+  configSource: FirestoreServerMode | 'none';
   authMethod: FirestoreServerAuthMethod;
-  provider: 'cloudflare_federated_credentials' | null;
+  provider: 'cloudflare_federated_credentials' | 'google_service_account' | null;
   projectId: string;
   databaseId: string;
   hasWifBinding: boolean;
@@ -28,7 +34,7 @@ export interface FirestoreServerDiagnostics {
 export interface FirestoreLiveProbeResult {
   ok: boolean;
   configured: boolean;
-  mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+  mode: FirestoreServerMode;
   projectId: string;
   databaseId: string;
   authOk: boolean;
@@ -74,12 +80,177 @@ export function hasRealFirestoreWifBinding(): boolean {
   return getFirestoreGcpFetcher() !== null;
 }
 
+interface ServiceAccountCredentials {
+  clientEmail: string;
+  privateKey: string;
+}
+
+function normalizeServiceAccountKey(raw: string): string {
+  return raw.replace(/\\n/g, '\n').trim();
+}
+
+function parseServiceAccountJson(rawInput: string): ServiceAccountCredentials | null {
+  const raw = rawInput.trim();
+  if (!raw) return null;
+
+  const candidates: string[] = [raw];
+  // Accept a JSON string that wraps the key document (extra quotes).
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const unwrapped = JSON.parse(raw);
+      if (typeof unwrapped === 'string') candidates.push(unwrapped.trim());
+    } catch {
+      // Ignore.
+    }
+  }
+  // Accept base64-encoded JSON (single line, no newline/quote problems).
+  try {
+    const compact = raw.replace(/\s+/g, '');
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+      candidates.push(atob(compact));
+    }
+  } catch {
+    // Ignore.
+  }
+  // Accept JSON where private_key contains literal newlines inside the string.
+  candidates.push(raw.replace(/\r?\n/g, '\\n'));
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as { client_email?: string; private_key?: string };
+      const clientEmail = (parsed.client_email || '').trim();
+      const privateKey = normalizeServiceAccountKey(parsed.private_key || '');
+      if (clientEmail && privateKey) {
+        return { clientEmail, privateKey };
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null;
+}
+
+export function getServiceAccountCredentials(): ServiceAccountCredentials | null {
+  const rawJson = (getEnvVar('FIREBASE_SERVICE_ACCOUNT_JSON') || '').trim();
+  if (rawJson) {
+    const parsed = parseServiceAccountJson(rawJson);
+    if (parsed) return parsed;
+  }
+  const clientEmail = (getEnvVar('FIREBASE_SERVICE_ACCOUNT_EMAIL') || '').trim();
+  const privateKey = normalizeServiceAccountKey(getEnvVar('FIREBASE_PRIVATE_KEY') || '');
+  if (clientEmail && privateKey) {
+    return { clientEmail, privateKey };
+  }
+  return null;
+}
+
+function hasServiceAccountCredentials(): boolean {
+  return getServiceAccountCredentials() !== null;
+}
+
+export function getServiceAccountSecretDebug(): { present: boolean; parseable: boolean } {
+  const raw = (getEnvVar('FIREBASE_SERVICE_ACCOUNT_JSON') || '').trim();
+  if (!raw) return { present: false, parseable: false };
+  return { present: true, parseable: parseServiceAccountJson(raw) !== null };
+}
+
+const globalSaTokenHolder = globalThis as typeof globalThis & {
+  __opFirestoreSaToken?: { cacheKey: string; token: string; expiresAt: number };
+};
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlEncodeText(text: string): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(text));
+}
+
+export function pemPrivateKeyToBuffer(pem: string): ArrayBuffer {
+  const base64 = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getServiceAccountAccessToken(creds: ServiceAccountCredentials): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const cacheKey = `${creds.clientEmail}:${creds.privateKey.slice(0, 40)}:${creds.privateKey.length}`;
+  const cached = globalSaTokenHolder.__opFirestoreSaToken;
+  if (cached && cached.cacheKey === cacheKey && cached.expiresAt - 60 > now) {
+    return cached.token;
+  }
+
+  const header = base64UrlEncodeText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const payload = base64UrlEncodeText(
+    JSON.stringify({
+      iss: creds.clientEmail,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: now,
+      exp: now + 3600,
+    })
+  );
+  const signingInput = `${header}.${payload}`;
+  const cryptoKey = await crypto.subtle.importKey(
+    'pkcs8',
+    pemPrivateKeyToBuffer(creds.privateKey),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(signingInput)
+  );
+  const assertion = `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(signature))}`;
+
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }).toString(),
+  });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore service account token exchange failed (${resp.status}): ${txt.slice(0, 300)}`);
+  }
+  const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+  if (!data.access_token) {
+    throw new Error('Firestore service account token exchange returned no access_token.');
+  }
+  globalSaTokenHolder.__opFirestoreSaToken = {
+    cacheKey,
+    token: data.access_token,
+    expiresAt: now + (typeof data.expires_in === 'number' ? data.expires_in : 3600),
+  };
+  return data.access_token;
+}
+
 export function isFirestoreServerConfigured(): boolean {
-  return hasRealFirestoreWifBinding() || isInMemoryServerStoreEnabledForTest();
+  return (
+    hasRealFirestoreWifBinding() ||
+    hasServiceAccountCredentials() ||
+    isInMemoryServerStoreEnabledForTest()
+  );
 }
 
 export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
   const fetcher = getFirestoreGcpFetcher();
+  const serviceAccountReady = hasServiceAccountCredentials();
   const memoryAllowed = isInMemoryServerStoreEnabledForTest();
   const projectId = getFirebaseProjectId();
   const databaseId = getFirebaseDatabaseId();
@@ -93,14 +264,21 @@ export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
     configSource = 'wif_federated_credentials';
     authMethod = 'direct_wif';
     provider = 'cloudflare_federated_credentials';
+  } else if (serviceAccountReady) {
+    mode = 'service_account';
+    configSource = 'service_account';
+    authMethod = 'service_account';
+    provider = 'google_service_account';
   } else if (memoryAllowed) {
     mode = 'in_memory';
     configSource = 'in_memory';
     authMethod = 'in_memory';
   }
 
+  const liveConfigured = mode === 'wif_federated_credentials' || mode === 'service_account';
+
   return {
-    configured: mode === 'wif_federated_credentials',
+    configured: liveConfigured,
     mode,
     configSource,
     authMethod,
@@ -108,7 +286,7 @@ export function getFirestoreServerDiagnostics(): FirestoreServerDiagnostics {
     projectId,
     databaseId,
     hasWifBinding: fetcher !== null,
-    missingSecrets: fetcher !== null ? [] : ['FIRESTORE_GCP'],
+    missingSecrets: liveConfigured ? [] : ['FIRESTORE_GCP'],
     wifBindingDetails: {
       binding: 'FIRESTORE_GCP',
       pool: 'cloudflare-pool',
@@ -137,7 +315,8 @@ async function firestoreWifFetch(
   timeoutMs = FIRESTORE_TIMEOUT_MS
 ): Promise<Response> {
   const fetcher = getFirestoreGcpFetcher();
-  if (!fetcher) {
+  const serviceAccount = fetcher ? null : getServiceAccountCredentials();
+  if (!fetcher && !serviceAccount) {
     if (isInMemoryServerStoreEnabledForTest()) {
       throw new Error('FIRESTORE_IN_MEMORY_FALLBACK');
     }
@@ -149,7 +328,13 @@ async function firestoreWifFetch(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetcher.fetch(url, { ...init, signal: controller.signal });
+    if (fetcher) {
+      return await fetcher.fetch(url, { ...init, signal: controller.signal });
+    }
+    const token = await getServiceAccountAccessToken(serviceAccount as ServiceAccountCredentials);
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    return await fetch(url, { ...init, headers, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -272,6 +457,54 @@ export async function getServerDoc<T>(collection: string, docId: string): Promis
   return fromFirestoreDocumentFields<T>(doc.fields);
 }
 
+export interface FirestoreDocRef {
+  collection: string;
+  docId: string;
+}
+
+function getFirestoreDocumentName(collection: string, docId: string): string {
+  const projectId = getFirebaseProjectId();
+  const databaseId = getFirebaseDatabaseId();
+  return `projects/${projectId}/databases/${databaseId}/documents/${collection}/${docId}`;
+}
+
+/** Reads several documents (any collections) in one Firestore batchGet request. */
+export async function getServerDocs<T>(refs: FirestoreDocRef[]): Promise<(T | null)[]> {
+  if (refs.length === 0) return [];
+  if (!getFirestoreGcpFetcher() && isInMemoryServerStoreEnabledForTest()) {
+    const store = getMemoryStore();
+    return refs.map((r) => {
+      const raw = store.get(r.collection)?.get(r.docId);
+      return raw ? (JSON.parse(raw) as T) : null;
+    });
+  }
+
+  const projectId = encodeURIComponent(getFirebaseProjectId());
+  const databaseId = encodeURIComponent(getFirebaseDatabaseId());
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents:batchGet`;
+  const names = refs.map((r) => getFirestoreDocumentName(r.collection, r.docId));
+  const resp = await firestoreWifFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ documents: names }),
+  });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore batchGet failed (${resp.status}): ${txt.slice(0, 300)}`);
+  }
+  const items = (await resp.json()) as (
+    | { found?: { name?: string; fields?: Record<string, FirestoreValue> } }
+    | { missing?: string }
+  )[];
+  const byName = new Map<string, T>();
+  for (const item of Array.isArray(items) ? items : []) {
+    if (item && 'found' in item && item.found?.name) {
+      byName.set(item.found.name, fromFirestoreDocumentFields<T>(item.found.fields));
+    }
+  }
+  return names.map((name) => byName.get(name) ?? null);
+}
+
 export async function setServerDoc<T>(collection: string, docId: string, data: T): Promise<void> {
   if (!getFirestoreGcpFetcher()) {
     if (isInMemoryServerStoreEnabledForTest()) {
@@ -297,6 +530,74 @@ export async function setServerDoc<T>(collection: string, docId: string, data: T
     const txt = await resp.text().catch(() => '');
     throw new Error(`Firestore PATCH ${collection}/${docId} failed (${resp.status}): ${txt}`);
   }
+}
+
+/** Reads a document together with its Firestore updateTime (for optimistic locking). */
+export async function getServerDocWithUpdateTime<T>(
+  collection: string,
+  docId: string
+): Promise<{ data: T; updateTime: string | null } | null> {
+  if (!getFirestoreGcpFetcher()) {
+    if (isInMemoryServerStoreEnabledForTest()) {
+      const raw = getMemoryStore().get(collection)?.get(docId);
+      return raw ? { data: JSON.parse(raw) as T, updateTime: null } : null;
+    }
+  }
+  const resp = await firestoreWifFetch(getFirestoreDocumentUrl(collection, docId), { method: 'GET' });
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore GET ${collection}/${docId} failed (${resp.status}): ${txt}`);
+  }
+  const doc = (await resp.json()) as {
+    fields?: Record<string, FirestoreValue>;
+    updateTime?: string;
+  };
+  return {
+    data: fromFirestoreDocumentFields<T>(doc.fields),
+    updateTime: doc.updateTime || null,
+  };
+}
+
+/**
+ * Writes a document only when its stored updateTime still matches the expected value.
+ * Firestore rejects the write with HTTP 412 when another execution changed the doc.
+ * Returns false on a precondition conflict instead of throwing.
+ */
+export async function setServerDocWithPrecondition<T>(
+  collection: string,
+  docId: string,
+  data: T,
+  expectedUpdateTime: string | null
+): Promise<boolean> {
+  if (!getFirestoreGcpFetcher()) {
+    if (isInMemoryServerStoreEnabledForTest()) {
+      const store = getMemoryStore();
+      let col = store.get(collection);
+      if (!col) {
+        col = new Map();
+        store.set(collection, col);
+      }
+      col.set(docId, JSON.stringify(data));
+      return true;
+    }
+  }
+  const url = new URL(getFirestoreDocumentUrl(collection, docId));
+  if (expectedUpdateTime) {
+    url.searchParams.set('currentDocument.updateTime', expectedUpdateTime);
+  }
+  const fields = toFirestoreDocumentFields(data);
+  const resp = await firestoreWifFetch(url.toString(), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  });
+  if (resp.status === 409 || resp.status === 412) return false;
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore PATCH ${collection}/${docId} failed (${resp.status}): ${txt}`);
+  }
+  return true;
 }
 
 export async function createServerDocIfAbsent<T>(
@@ -405,8 +706,9 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
   const projectId = getFirebaseProjectId();
   const databaseId = getFirebaseDatabaseId();
   const fetcher = getFirestoreGcpFetcher();
+  const liveMode: FirestoreServerMode = fetcher ? 'wif_federated_credentials' : 'service_account';
 
-  if (!fetcher) {
+  if (!fetcher && !hasServiceAccountCredentials()) {
     return {
       ok: false,
       configured: false,
@@ -486,7 +788,7 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
     return {
       ok: authOk && writeOk && readOk && deleteOk,
       configured: true,
-      mode: 'wif_federated_credentials',
+      mode: liveMode,
       projectId,
       databaseId,
       authOk,
@@ -503,7 +805,7 @@ export async function testFirestoreServerPersistence(): Promise<FirestoreLivePro
     return {
       ok: false,
       configured: true,
-      mode: 'wif_federated_credentials',
+      mode: liveMode,
       projectId,
       databaseId,
       authOk,

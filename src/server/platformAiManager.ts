@@ -11,6 +11,10 @@ import {
 } from '../shared/darijaEngine';
 import { getSupabaseAdmin } from './supabaseAdmin';
 import { sanitizeCustomerMessage } from '../shared/security';
+import {
+  formatProductMeasurements,
+  PRODUCT_MEASUREMENT_AI_RULE,
+} from '../shared/productMeasurements';
 import type {
   ActivationStepLog,
   ActivationTestTranscript,
@@ -27,7 +31,12 @@ import type {
   Product,
   ProviderStatus,
 } from '../shared/types';
-import { decryptSecret, encryptSecret, type EncryptedSecret } from './cryptoVault';
+import {
+  decryptSecret,
+  encryptSecret,
+  getBusinessProviderKeys,
+  type EncryptedSecret,
+} from './cryptoVault';
 import { getAdminAiUsageSummary, recordAiUsageEvent } from './merchantAiInsights';
 import {
   deleteServerDoc,
@@ -37,6 +46,8 @@ import {
   setServerDoc,
 } from './firestoreRest';
 import {
+  analyzeImageWithOpenAiCompatible,
+  analyzeProductImageWithGemini,
   discoverFreeModels,
   getProviderEnvKey,
   getProviderEnvVarName,
@@ -45,6 +56,10 @@ import {
   isGeminiConfiguredOnServer,
   isProviderEnvConfigured,
 } from './providers';
+import {
+  normalizeExtractedImageAttributes,
+  type ExtractedImageProductAttributes,
+} from '../shared/visualSearch';
 import { getEnvVar } from './runtimeEnv';
 
 const PLATFORM_PROVIDERS_COLLECTION = 'platformAiProviders';
@@ -85,6 +100,9 @@ interface DailyQuotaDoc {
   businessId: string;
   dayKey: string;
   dailyCount: number;
+  // Test/activation conversations are tracked separately so they never consume
+  // the store's billable plan allowance.
+  testCount?: number;
   updatedAt: string;
 }
 
@@ -92,6 +110,7 @@ interface MonthlyQuotaDoc {
   businessId: string;
   monthKey: string;
   monthlyCount: number;
+  testCount?: number;
   updatedAt: string;
 }
 
@@ -99,14 +118,26 @@ interface AiMetaDoc {
   lastHealthCheckAt?: string;
 }
 
+const QUOTA_CACHE_TTL_MS = 30_000;
+const TEST_DAILY_LIMIT = 30;
 const minuteWindowByBusiness = new Map<string, number[]>();
 const latencyRingBuffer: AiLatencyMetric[] = [];
 let providersCache: { expiresAt: number; data: StoredPlatformProvider[] } | null = null;
 let metaCache: { expiresAt: number; lastHealthCheckAt?: string } | null = null;
+const dailyQuotaCache = new Map<
+  string,
+  { expiresAt: number; dayKey: string; dailyCount: number; testCount: number }
+>();
+const monthlyQuotaCache = new Map<
+  string,
+  { expiresAt: number; monthKey: string; monthlyCount: number; testCount: number }
+>();
 
 function invalidatePlatformAiCaches(): void {
   providersCache = null;
   metaCache = null;
+  dailyQuotaCache.clear();
+  monthlyQuotaCache.clear();
 }
 
 export function resetPlatformAiForTest(): void {
@@ -229,7 +260,17 @@ async function loadPlatformProviders(): Promise<StoredPlatformProvider[]> {
 
 async function savePlatformProvider(provider: StoredPlatformProvider): Promise<void> {
   await setServerDoc(PLATFORM_PROVIDERS_COLLECTION, provider.id, provider);
-  providersCache = null;
+  if (providersCache && Date.now() < providersCache.expiresAt) {
+    const idx = providersCache.data.findIndex((p) => p.id === provider.id);
+    if (idx >= 0) {
+      providersCache.data[idx] = { ...provider };
+    } else {
+      providersCache.data.push({ ...provider });
+    }
+    providersCache.data.sort((a, b) => a.priority - b.priority);
+  } else {
+    providersCache = null;
+  }
 }
 
 async function getLastGlobalHealthCheckAt(): Promise<string | undefined> {
@@ -242,6 +283,10 @@ async function getLastGlobalHealthCheckAt(): Promise<string | undefined> {
 }
 
 async function setLastGlobalHealthCheckAt(timestampIso: string): Promise<void> {
+  // Throttle: the cached value is fresh enough for the admin status display.
+  if (metaCache && Date.now() < metaCache.expiresAt) {
+    return;
+  }
   await setServerDoc<AiMetaDoc>(PLATFORM_META_COLLECTION, AI_META_DOC_ID, {
     lastHealthCheckAt: timestampIso,
   });
@@ -291,6 +336,137 @@ async function getDecryptedPlatformKey(p: StoredPlatformProvider): Promise<strin
     return getProviderEnvKey(p.providerId) || undefined;
   }
   return undefined;
+}
+
+// Short, secret-free reason text shown to the store owner when no platform provider can run.
+function describeUnavailableProviders(providers: StoredPlatformProvider[]): string {
+  const notes = providers
+    .filter((p) => p.enabled && !p.paused)
+    .map((p) => {
+      const until = p.cooldownUntil ? Date.parse(p.cooldownUntil) : 0;
+      if (until > Date.now()) {
+        return `${p.providerId}: ${p.lastError || 'rate limited'}`;
+      }
+      return `${p.providerId}: ${p.lastError || (p.status === 'not_configured' ? 'no credentials' : 'temporarily unavailable')}`;
+    })
+    .slice(0, 3);
+  if (notes.length === 0) return '';
+  return ` (${notes.join('; ')})`;
+}
+
+// Vision models that accept image data URLs on each free provider.
+const VISION_MODEL_CANDIDATES: Record<'groq' | 'openrouter', string[]> = {
+  groq: ['meta-llama/llama-4-scout-17b-16e-instruct'],
+  openrouter: [
+    'google/gemini-2.0-flash-exp:free',
+    'qwen/qwen2.5-vl-72b-instruct:free',
+    'meta-llama/llama-3.2-11b-vision-instruct:free',
+  ],
+};
+
+/**
+ * Finds usable provider keys for image understanding / voice transcription.
+ * Order: store's own key (AI Providers page), then platform provider key, then server env.
+ */
+export async function resolveProviderKeysForBusiness(
+  businessId: string,
+  providerIds: AiProviderId[]
+): Promise<Partial<Record<AiProviderId, string>>> {
+  const out: Partial<Record<AiProviderId, string>> = {};
+  if (businessId && businessId !== 'platform' && providerIds.length > 0) {
+    const own = await getBusinessProviderKeys(businessId, providerIds).catch(
+      () => ({}) as Record<string, string | null>
+    );
+    for (const id of providerIds) {
+      const ownKey = own[id]?.trim();
+      if (ownKey) out[id] = ownKey;
+    }
+  }
+  const missing = providerIds.filter((id) => !out[id]);
+  if (missing.length > 0) {
+    const providers = await loadPlatformProviders().catch(() => [] as StoredPlatformProvider[]);
+    const ordered = [...providers].sort((a, b) => a.priority - b.priority);
+    for (const p of ordered) {
+      if (!missing.includes(p.providerId) || out[p.providerId]) continue;
+      if (!p.enabled || p.paused) continue;
+      if (!(await hasValidCredentials(p))) continue;
+      const key = await getDecryptedPlatformKey(p).catch(() => undefined);
+      if (key?.trim()) out[p.providerId] = key.trim();
+    }
+    for (const id of missing) {
+      if (out[id]) continue;
+      const envKey = getProviderEnvKey(id)?.trim();
+      if (envKey) out[id] = envKey;
+    }
+  }
+  return out;
+}
+
+/** Analyzes a customer-sent image with any working vision-capable AI provider. */
+export async function analyzeCustomerImage(params: {
+  businessId: string;
+  imageBase64: string;
+  mimeType: string;
+  catalogCategories?: string[];
+}): Promise<{
+  ok: boolean;
+  attributes?: ExtractedImageProductAttributes;
+  model?: string;
+  providerId?: string;
+  error?: string;
+}> {
+  const keys = await resolveProviderKeysForBusiness(params.businessId, [
+    'gemini',
+    'groq',
+    'openrouter',
+  ]);
+  const failures: string[] = [];
+
+  const geminiKey = keys.gemini || getProviderEnvKey('gemini') || undefined;
+  if (geminiKey) {
+    const res = await analyzeProductImageWithGemini({
+      imageBase64: params.imageBase64,
+      mimeType: params.mimeType,
+      catalogCategories: params.catalogCategories,
+      overrideApiKey: geminiKey,
+    });
+    if (res.ok && res.attributes) {
+      return { ok: true, attributes: res.attributes, model: res.model, providerId: 'gemini' };
+    }
+    failures.push(`gemini: ${res.error || 'failed'}`);
+  }
+
+  for (const providerId of ['groq', 'openrouter'] as const) {
+    const key = keys[providerId];
+    if (!key) continue;
+    for (const model of VISION_MODEL_CANDIDATES[providerId]) {
+      const res = await analyzeImageWithOpenAiCompatible({
+        providerId,
+        model,
+        apiKey: key,
+        imageBase64: params.imageBase64,
+        mimeType: params.mimeType,
+        catalogCategories: params.catalogCategories,
+      });
+      if (res.ok && res.text) {
+        return {
+          ok: true,
+          attributes: normalizeExtractedImageAttributes(res.text),
+          model,
+          providerId,
+        };
+      }
+      failures.push(`${providerId}/${model}: ${res.error || 'failed'}`);
+      if (/HTTP 401|HTTP 403/.test(res.error || '')) break;
+    }
+  }
+
+  return {
+    ok: false,
+    error: failures.length
+      ? failures.slice(0, 3).join('; ')
+      : 'No vision-capable AI key is configured.',
+  };
 }
 
 async function toCandidate(p: StoredPlatformProvider): Promise<PlatformProviderCandidate> {
@@ -368,7 +544,10 @@ function getActiveMinuteTimestamps(businessId: string): number[] {
   return list;
 }
 
-export async function checkBusinessQuota(businessId: string): Promise<{
+export async function checkBusinessQuota(
+  businessId: string,
+  options?: { testRequest?: boolean }
+): Promise<{
   allowed: boolean;
   reason?: string;
   dailyUsed: number;
@@ -377,13 +556,37 @@ export async function checkBusinessQuota(businessId: string): Promise<{
   minuteLimit: number;
 }> {
   const today = new Date().toISOString().slice(0, 10);
-  const existing = await getServerDoc<DailyQuotaDoc>(
-    AI_QUOTAS_COLLECTION,
-    quotaDocId(businessId, today)
-  );
-  const dailyUsed = existing?.dayKey === today ? existing.dailyCount : 0;
+  const docId = quotaDocId(businessId, today);
+  const cached = dailyQuotaCache.get(docId);
+  let dailyUsed: number;
+  let testUsed: number;
+  if (cached && cached.dayKey === today && Date.now() < cached.expiresAt) {
+    dailyUsed = cached.dailyCount;
+    testUsed = cached.testCount;
+  } else {
+    const existing = await getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId);
+    dailyUsed = existing?.dayKey === today ? existing.dailyCount : 0;
+    testUsed = existing?.dayKey === today ? existing.testCount || 0 : 0;
+    dailyQuotaCache.set(docId, {
+      expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      dayKey: today,
+      dailyCount: dailyUsed,
+      testCount: testUsed,
+    });
+  }
   const dailyLimit = getDailyLimit();
   const minuteTimestamps = getActiveMinuteTimestamps(businessId);
+
+  if (options?.testRequest && testUsed >= TEST_DAILY_LIMIT) {
+    return {
+      allowed: false,
+      reason: 'Daily test allowance reached for this store. Try again tomorrow.',
+      dailyUsed,
+      dailyLimit,
+      minuteUsed: minuteTimestamps.length,
+      minuteLimit: PER_MINUTE_LIMIT,
+    };
+  }
 
   if (dailyUsed >= dailyLimit) {
     return {
@@ -424,45 +627,133 @@ export async function getBusinessAiUsageCounters(businessId: string): Promise<{
   const nowIso = new Date().toISOString();
   const dayKey = nowIso.slice(0, 10);
   const monthKey = nowIso.slice(0, 7);
+  const dayDocId = quotaDocId(cleanId, dayKey);
+  const monthDocId = quotaDocId(cleanId, monthKey);
+  const cachedDay = dailyQuotaCache.get(dayDocId);
+  const cachedMonth = monthlyQuotaCache.get(monthDocId);
+  const dayFresh = Boolean(cachedDay && cachedDay.dayKey === dayKey && Date.now() < cachedDay.expiresAt);
+  const monthFresh = Boolean(
+    cachedMonth && cachedMonth.monthKey === monthKey && Date.now() < cachedMonth.expiresAt
+  );
   const [dailyDoc, monthlyDoc] = await Promise.all([
-    getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, quotaDocId(cleanId, dayKey)),
-    getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, quotaDocId(cleanId, monthKey)),
+    dayFresh ? Promise.resolve(null) : getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, dayDocId),
+    monthFresh
+      ? Promise.resolve(null)
+      : getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId),
   ]);
+  const dailyUsed = dayFresh
+    ? cachedDay!.dailyCount
+    : dailyDoc?.dayKey === dayKey
+    ? dailyDoc.dailyCount
+    : 0;
+  const dailyTestUsed = dayFresh ? cachedDay!.testCount : dailyDoc?.testCount || 0;
+  const monthlyUsed = monthFresh
+    ? cachedMonth!.monthlyCount
+    : monthlyDoc?.monthKey === monthKey
+    ? monthlyDoc.monthlyCount
+    : 0;
+  const monthlyTestUsed = monthFresh ? cachedMonth!.testCount : monthlyDoc?.testCount || 0;
+  if (!dayFresh) {
+    dailyQuotaCache.set(dayDocId, {
+      expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      dayKey,
+      dailyCount: dailyUsed,
+      testCount: dailyTestUsed,
+    });
+  }
+  if (!monthFresh) {
+    monthlyQuotaCache.set(monthDocId, {
+      expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      monthKey,
+      monthlyCount: monthlyUsed,
+      testCount: monthlyTestUsed,
+    });
+  }
   return {
-    dailyUsed: dailyDoc?.dayKey === dayKey ? dailyDoc.dailyCount : 0,
-    monthlyUsed: monthlyDoc?.monthKey === monthKey ? monthlyDoc.monthlyCount : 0,
+    dailyUsed,
+    monthlyUsed,
     dayKey,
     monthKey,
   };
 }
 
-async function recordBusinessUsage(businessId: string, tokensUsed = 0): Promise<void> {
+async function recordBusinessUsage(
+  businessId: string,
+  tokensUsed = 0,
+  testRequest = false
+): Promise<void> {
   const nowIso = new Date().toISOString();
   const today = nowIso.slice(0, 10);
   const monthKey = nowIso.slice(0, 7);
   const docId = quotaDocId(businessId, today);
   const monthDocId = quotaDocId(businessId, monthKey);
+  const cachedDay = dailyQuotaCache.get(docId);
+  const cachedMonth = monthlyQuotaCache.get(monthDocId);
+  const dayFresh = Boolean(cachedDay && cachedDay.dayKey === today && Date.now() < cachedDay.expiresAt);
+  const monthFresh = Boolean(
+    cachedMonth && cachedMonth.monthKey === monthKey && Date.now() < cachedMonth.expiresAt
+  );
   const [existing, existingMonth] = await Promise.all([
-    getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId),
-    getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId),
+    dayFresh ? Promise.resolve(null) : getServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId),
+    monthFresh
+      ? Promise.resolve(null)
+      : getServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId),
   ]);
-  const nextCount = (existing?.dayKey === today ? existing.dailyCount : 0) + 1;
-  const nextMonthCount = (existingMonth?.monthKey === monthKey ? existingMonth.monthlyCount : 0) + 1;
+  const baseDaily = dayFresh
+    ? cachedDay!.dailyCount
+    : existing?.dayKey === today
+    ? existing.dailyCount
+    : 0;
+  const baseTestDaily = dayFresh
+    ? cachedDay!.testCount
+    : existing?.dayKey === today
+    ? existing.testCount || 0
+    : 0;
+  const baseMonth = monthFresh
+    ? cachedMonth!.monthlyCount
+    : existingMonth?.monthKey === monthKey
+    ? existingMonth.monthlyCount
+    : 0;
+  const baseTestMonth = monthFresh
+    ? cachedMonth!.testCount
+    : existingMonth?.monthKey === monthKey
+    ? existingMonth.testCount || 0
+    : 0;
+  // Test/activation requests only increment the separate test counters, so they
+  // never consume the store's billable plan allowance.
+  const nextCount = testRequest ? baseDaily : baseDaily + 1;
+  const nextMonthCount = testRequest ? baseMonth : baseMonth + 1;
+  const nextTestCount = testRequest ? baseTestDaily + 1 : baseTestDaily;
+  const nextTestMonthCount = testRequest ? baseTestMonth + 1 : baseTestMonth;
 
   await Promise.all([
     setServerDoc<DailyQuotaDoc>(AI_QUOTAS_COLLECTION, docId, {
       businessId,
       dayKey: today,
       dailyCount: nextCount,
+      testCount: nextTestCount,
       updatedAt: nowIso,
     }),
     setServerDoc<MonthlyQuotaDoc>(AI_MONTHLY_QUOTAS_COLLECTION, monthDocId, {
       businessId,
       monthKey,
       monthlyCount: nextMonthCount,
+      testCount: nextTestMonthCount,
       updatedAt: nowIso,
     }),
   ]);
+  dailyQuotaCache.set(docId, {
+    expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+    dayKey: today,
+    dailyCount: nextCount,
+    testCount: nextTestCount,
+  });
+  monthlyQuotaCache.set(monthDocId, {
+    expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+    monthKey,
+    monthlyCount: nextMonthCount,
+    testCount: nextTestMonthCount,
+  });
 
   const minuteList = getActiveMinuteTimestamps(businessId);
   minuteList.push(Date.now());
@@ -500,7 +791,14 @@ export async function resetBusinessAiQuota(businessId: string): Promise<{
     businessId: cleanId,
     dayKey: today,
     dailyCount: 0,
+    testCount: 0,
     updatedAt: new Date().toISOString(),
+  });
+  dailyQuotaCache.set(docId, {
+    expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+    dayKey: today,
+    dailyCount: 0,
+    testCount: 0,
   });
   minuteWindowByBusiness.delete(cleanId);
   return { ok: true, businessId: cleanId, dayKey: today };
@@ -909,6 +1207,7 @@ export function buildGroundedSystemInstruction(params: {
   deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
   customerMessage?: string;
   visualSearchContext?: string;
+  conversationMemoryContext?: string;
 }): string {
   const {
     language,
@@ -918,6 +1217,7 @@ export function buildGroundedSystemInstruction(params: {
     deliveryAreas,
     customerMessage,
     visualSearchContext,
+    conversationMemoryContext,
   } = params;
 
   const recommendProducts = aiSettings?.recommendProducts !== false;
@@ -956,9 +1256,11 @@ export function buildGroundedSystemInstruction(params: {
       const imageText = showProductImages
         ? ` | Has Photo: ${p.imageUrl || (p.images && p.images.length > 0) ? 'Yes' : 'No'}`
         : '';
+      const measurementText = formatProductMeasurements(p);
       return `- ${p.name} (SKU: ${p.sku}) | Category: ${p.category || 'General'}${priceText} | Stock: ${
         p.stockQuantity
       } | Available: ${p.available ? 'Yes' : 'No'}${
+        measurementText ? ` | ${measurementText}` : ''}${
         p.sizes.length ? ` | Sizes: ${p.sizes.join('/')}` : ''
       }${p.colors.length ? ` | Colors: ${p.colors.join('/')}` : ''}${imageText}`;
     })
@@ -978,7 +1280,7 @@ export function buildGroundedSystemInstruction(params: {
       ? 'Pricing Display: State exact verified product prices accurately.'
       : 'Pricing Display: Do NOT include unsolicited prices unless the customer explicitly asks for the price.',
     showProductImages
-      ? 'Product Photos: You may mention whether a verified product photo exists, but NEVER fabricate image URLs.'
+      ? 'Product Photos: When the customer asks for a product photo or image, reply briefly that you are sending it and name the exact product (name or SKU). The system attaches the real product photo automatically. Never say you cannot send images and NEVER fabricate image URLs.'
       : 'Product Photos: Do NOT offer or reference product images unless specifically requested.',
   ]
     .filter(Boolean)
@@ -1024,6 +1326,8 @@ export function buildGroundedSystemInstruction(params: {
       aiSettings?.maxResponseLength || 450
     } characters.`,
     recommendationRules,
+    PRODUCT_MEASUREMENT_AI_RULE,
+    conversationMemoryContext ? conversationMemoryContext : '',
     visualSearchContext ? visualSearchContext : '',
     `Business Description: ${knowledge.description}`,
     `Working Hours: ${knowledge.workingHours}`,
@@ -1054,6 +1358,8 @@ export async function runPlatformAiChat(params: {
   conversationHistory?: { role: 'user' | 'model'; text: string }[];
   requestType?: AiUsageRequestType;
   source?: string;
+  onlyProviderId?: string;
+  maxRetries?: number;
 }): Promise<{
   ok: boolean;
   text?: string;
@@ -1066,7 +1372,8 @@ export async function runPlatformAiChat(params: {
 }> {
   const requestType = params.requestType ?? 'auto_reply';
   const source = params.source ?? 'platform_ai';
-  const quota = await checkBusinessQuota(params.businessId);
+  const isTestRequest = requestType === 'activation_test' || requestType === 'test_panel';
+  const quota = await checkBusinessQuota(params.businessId, { testRequest: isTestRequest });
   if (!quota.allowed) {
     await recordAiUsageEvent({
       businessId: params.businessId,
@@ -1106,7 +1413,7 @@ export async function runPlatformAiChat(params: {
       error:
         route.reasonCode === 'NO_CONFIGURED_PROVIDERS'
           ? 'No platform free AI provider is configured yet.'
-          : 'Platform AI service is temporarily paused due to exhausted free limits.',
+          : `Platform AI service is temporarily paused due to exhausted free limits.${describeUnavailableProviders(providers)}`,
       serviceStatus: await getStorePlatformAiStatus(params.businessId),
     };
   }
@@ -1115,7 +1422,12 @@ export async function runPlatformAiChat(params: {
   const nowIso = new Date().toISOString();
   await setLastGlobalHealthCheckAt(nowIso);
 
-  for (const candidate of route.eligible) {
+  const eligibleCandidates = params.onlyProviderId
+    ? route.eligible.filter((c) => c.id === params.onlyProviderId)
+    : route.eligible;
+
+  const failures: string[] = [];
+  for (const candidate of eligibleCandidates) {
     const stored = providers.find((p) => p.id === candidate.id);
     if (!stored) continue;
 
@@ -1133,6 +1445,7 @@ export async function runPlatformAiChat(params: {
       conversationHistory: params.conversationHistory,
       ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
+      maxRetries: typeof params.maxRetries === 'number' ? params.maxRetries : undefined,
     });
 
     const latencyMs = Date.now() - startedAt;
@@ -1148,7 +1461,7 @@ export async function runPlatformAiChat(params: {
       stored.cooldownUntil = undefined;
       await Promise.all([
         savePlatformProvider(stored),
-        recordBusinessUsage(params.businessId, result.totalTokens || 0),
+        recordBusinessUsage(params.businessId, result.totalTokens || 0, isTestRequest),
         recordAiLatencyMetric({
           providerId: stored.providerId,
           model: result.model,
@@ -1181,6 +1494,7 @@ export async function runPlatformAiChat(params: {
 
     stored.totalErrors += 1;
     stored.lastError = result.errorMessage;
+    failures.push(`${stored.providerId}: ${result.errorMessage || result.errorClass || 'failed'}`);
     if (result.errorClass === 'RATE_LIMIT_OR_QUOTA') {
       stored.status = 'rate_limited';
       stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
@@ -1214,7 +1528,7 @@ export async function runPlatformAiChat(params: {
   return {
     ok: false,
     reasonCode: 'FREE_QUOTA_EXHAUSTED',
-    error: 'All configured free platform providers are unavailable right now. Automatic replies paused safely.',
+    error: `All configured free platform providers are unavailable right now. Automatic replies paused safely.${failures.length > 0 ? ` (${failures.join('; ')})` : ''}`,
     serviceStatus: await getStorePlatformAiStatus(params.businessId),
   };
 }
@@ -1242,7 +1556,8 @@ export async function* runPlatformAiChatStream(params: {
 }): AsyncGenerator<PlatformAiStreamEvent> {
   const requestType = params.requestType ?? 'auto_reply';
   const source = params.source ?? 'platform_ai_stream';
-  const quota = await checkBusinessQuota(params.businessId);
+  const isTestRequest = requestType === 'activation_test' || requestType === 'test_panel';
+  const quota = await checkBusinessQuota(params.businessId, { testRequest: isTestRequest });
   if (!quota.allowed) {
     await recordAiUsageEvent({
       businessId: params.businessId,
@@ -1282,7 +1597,7 @@ export async function* runPlatformAiChatStream(params: {
       error:
         route.reasonCode === 'NO_CONFIGURED_PROVIDERS'
           ? 'No platform free AI provider is configured yet.'
-          : 'Platform AI service is temporarily paused due to exhausted free limits.',
+          : `Platform AI service is temporarily paused due to exhausted free limits.${describeUnavailableProviders(providers)}`,
     };
     return;
   }
@@ -1291,6 +1606,7 @@ export async function* runPlatformAiChatStream(params: {
   const nowIso = new Date().toISOString();
   await setLastGlobalHealthCheckAt(nowIso);
 
+  const failures: string[] = [];
   for (const candidate of route.eligible) {
     const stored = providers.find((p) => p.id === candidate.id);
     if (!stored) continue;
@@ -1331,7 +1647,7 @@ export async function* runPlatformAiChatStream(params: {
         stored.updatedAt = nowIso;
         await Promise.all([
           savePlatformProvider(stored),
-          recordBusinessUsage(params.businessId, evt.totalTokens || 0),
+          recordBusinessUsage(params.businessId, evt.totalTokens || 0, isTestRequest),
           recordAiLatencyMetric({
             providerId: stored.providerId,
             model: evt.model,
@@ -1365,6 +1681,7 @@ export async function* runPlatformAiChatStream(params: {
         const latencyMs = Date.now() - startedAt;
         stored.totalErrors += 1;
         stored.lastError = evt.errorMessage;
+        failures.push(`${stored.providerId}: ${evt.errorMessage || evt.errorClass || 'failed'}`);
         stored.status = evt.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
         if (evt.errorClass === 'RATE_LIMIT_OR_QUOTA') {
           stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
@@ -1414,7 +1731,7 @@ export async function* runPlatformAiChatStream(params: {
   yield {
     type: 'error',
     reasonCode: 'FREE_QUOTA_EXHAUSTED',
-    error: 'All configured free platform providers are unavailable right now.',
+    error: `All configured free platform providers are unavailable right now.${failures.length > 0 ? ` (${failures.join('; ')})` : ''}`,
   };
 }
 
@@ -1427,10 +1744,12 @@ export async function runPlatformActivationFlow(params: {
   knowledge: BusinessKnowledge;
   aiSettings?: AiSettings;
   deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+  skipTestConversations?: boolean;
 }): Promise<{
   ok: boolean;
   steps: ActivationStepLog[];
   testTranscripts: ActivationTestTranscript[];
+  autoTestPrompts: { id: string; title: string; prompt: string }[];
   generatedInstructionPreview: string;
   serviceStatus: PlatformAiStatusSummary;
   error?: string;
@@ -1438,6 +1757,38 @@ export async function runPlatformActivationFlow(params: {
   const { businessId, language, products, knowledge, aiSettings, deliveryAreas } = params;
   const steps: ActivationStepLog[] = [];
   const testTranscripts: ActivationTestTranscript[] = [];
+
+  const sampleName = products[0]?.name || (language === 'ar' ? 'المنتج الأول' : 'your first product');
+  const autoPrompts: { id: string; title: string; prompt: string }[] = [
+    {
+      id: 'price',
+      title:
+        language === 'ar'
+          ? 'اختبار السعر والتوفر'
+          : language === 'fr'
+          ? 'Test prix & stock'
+          : 'Price & Stock Check',
+      prompt:
+        language === 'ar'
+          ? `السلام عليكم، شحال سعر ${sampleName} وهل متوفر؟`
+          : language === 'fr'
+          ? `Bonjour, quel est le prix de ${sampleName} ?`
+          : `Hello, how much is ${sampleName} and is it in stock?`,
+    },
+    {
+      id: 'honesty',
+      title:
+        language === 'ar'
+          ? 'اختبار الصدق ومنع الاختلاق'
+          : language === 'fr'
+          ? 'Test anti-hallucination'
+          : 'Missing-Info Honesty Check',
+      prompt:
+        language === 'ar'
+          ? 'هل عندكم تخفيض سري 80% وفرع في طوكيو؟'
+          : 'Do you have a secret 80% discount and a branch in Tokyo?',
+    },
+  ];
 
   const providers = await loadPlatformProviders();
 
@@ -1459,6 +1810,7 @@ export async function runPlatformActivationFlow(params: {
       ok: false,
       steps,
       testTranscripts,
+      autoTestPrompts: autoPrompts,
       generatedInstructionPreview: '',
       serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[0].detail,
@@ -1489,6 +1841,7 @@ export async function runPlatformActivationFlow(params: {
       ok: false,
       steps,
       testTranscripts,
+      autoTestPrompts: autoPrompts,
       generatedInstructionPreview: '',
       serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[1].detail,
@@ -1525,6 +1878,7 @@ export async function runPlatformActivationFlow(params: {
       ok: false,
       steps,
       testTranscripts,
+      autoTestPrompts: autoPrompts,
       generatedInstructionPreview: '',
       serviceStatus: await getStorePlatformAiStatus(businessId),
       error: quota.reason,
@@ -1551,6 +1905,8 @@ export async function runPlatformActivationFlow(params: {
       userPrompt: 'Verify live connection.',
       ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
+      // No retries here: keeps the activation request well under the Worker subrequest limit.
+      maxRetries: 0,
     });
 
     stored.remainingQuota = ping.remainingQuota;
@@ -1598,6 +1954,7 @@ export async function runPlatformActivationFlow(params: {
       ok: false,
       steps,
       testTranscripts,
+      autoTestPrompts: autoPrompts,
       generatedInstructionPreview: '',
       serviceStatus: await getStorePlatformAiStatus(businessId),
       error: steps[steps.length - 1].detail,
@@ -1641,38 +1998,19 @@ export async function runPlatformActivationFlow(params: {
         : 'Generated catalog-grounded AI instructions and safety guardrails.',
   });
 
-  // 7. Run genuine automatic test conversations against the live verified provider
-  const sampleName = products[0]?.name || (language === 'ar' ? 'المنتج الأول' : 'your first product');
-  const autoPrompts: { id: string; title: string; prompt: string }[] = [
-    {
-      id: 'price',
-      title:
-        language === 'ar'
-          ? 'اختبار السعر والتوفر'
-          : language === 'fr'
-          ? 'Test prix & stock'
-          : 'Price & Stock Check',
-      prompt:
-        language === 'ar'
-          ? `السلام عليكم، شحال سعر ${sampleName} وهل متوفر؟`
-          : language === 'fr'
-          ? `Bonjour, quel est le prix de ${sampleName} ?`
-          : `Hello, how much is ${sampleName} and is it in stock?`,
-    },
-    {
-      id: 'honesty',
-      title:
-        language === 'ar'
-          ? 'اختبار الصدق ومنع الاختلاق'
-          : language === 'fr'
-          ? 'Test anti-hallucination'
-          : 'Missing-Info Honesty Check',
-      prompt:
-        language === 'ar'
-          ? 'هل عندكم تخفيض سري 80% وفرع في طوكيو؟'
-          : 'Do you have a secret 80% discount and a branch in Tokyo?',
-    },
-  ];
+  // 7. Run genuine automatic test conversations against the live verified provider.
+  // When the client runs them one request at a time, each conversation becomes
+  // its own Worker invocation, so no single request approaches the subrequest limit.
+  if (params.skipTestConversations) {
+    return {
+      ok: true,
+      steps,
+      testTranscripts: [],
+      autoTestPrompts: autoPrompts,
+      generatedInstructionPreview: systemInstruction.slice(0, 320),
+      serviceStatus: await getStorePlatformAiStatus(businessId),
+    };
+  }
 
   for (const tc of autoPrompts) {
     const res = await runPlatformAiChat({
@@ -1681,6 +2019,10 @@ export async function runPlatformActivationFlow(params: {
       userPrompt: tc.prompt,
       requestType: 'activation_test',
       source: 'activation_flow',
+      // Use only the provider that just passed the live check, with no retries,
+      // so one activation request stays far below the Worker subrequest limit.
+      onlyProviderId: verifiedCandidate.id,
+      maxRetries: 0,
     });
     testTranscripts.push({
       id: tc.id,
@@ -1708,6 +2050,7 @@ export async function runPlatformActivationFlow(params: {
     ok: allTestsPassed,
     steps,
     testTranscripts,
+    autoTestPrompts: autoPrompts,
     generatedInstructionPreview: systemInstruction.slice(0, 320),
     serviceStatus: await getStorePlatformAiStatus(businessId),
     error: allTestsPassed ? undefined : 'Live test conversations did not pass completely.',

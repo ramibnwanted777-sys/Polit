@@ -100,13 +100,6 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   );
   const [liveSub, setLiveSub] = useState<BusinessSubscriptionRecord | null>(null);
   const [daysRemaining, setDaysRemaining] = useState<number | null>(null);
-  const [hoursRemaining, setHoursRemaining] = useState<number | null>(null);
-  const [trialExpiringSoon, setTrialExpiringSoon] = useState(false);
-  const [trialSettings, setTrialSettings] = useState<PlatformSubscriptionSettings>({
-    trialDurationDays: 7,
-    allowFreeTrial: true,
-    updatedAt: new Date(0).toISOString(),
-  });
   const [usageCounters, setUsageCounters] = useState<SubscriptionUsageCounters>({
     dailyUsed: workspace.aiUsageRecords.length,
     dailyLimit: workspace.aiSettings.dailyMessageLimit || 15,
@@ -139,15 +132,12 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     try {
       const currentUser = auth.currentUser;
       const authHeaders = await getFirebaseAuthHeaders();
-      const [apiPlansRes, fsPlans, instrRes, settingsRes, apiSubRes] = await Promise.all([
+      const [apiPlansRes, fsPlans, instrRes, apiSubRes] = await Promise.all([
         fetch('/api/plans')
           .then((r) => (r.ok ? r.json().catch(() => null) : null))
           .catch(() => null),
         currentUser ? loadSubscriptionPlansFromFirestore(true).catch(() => []) : Promise.resolve([]),
         fetch('/api/payment-instructions', { headers: authHeaders })
-          .then((r) => (r.ok ? r.json().catch(() => null) : null))
-          .catch(() => null),
-        fetch('/api/subscription-settings')
           .then((r) => (r.ok ? r.json().catch(() => null) : null))
           .catch(() => null),
         authHeaders.Authorization
@@ -162,13 +152,6 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       if (instrRes?.instructions) {
         setPaymentInstructions(instrRes.instructions as PaymentInstructionsConfig);
       }
-      if (settingsRes?.settings) {
-        setTrialSettings(settingsRes.settings as PlatformSubscriptionSettings);
-      } else if (currentUser) {
-        const fsTrial = await loadPlatformSubscriptionSettingsFromFirestore().catch(() => null);
-        if (fsTrial) setTrialSettings(fsTrial);
-      }
-
       const serverPlans = Array.isArray(apiPlansRes?.plans)
         ? (apiPlansRes.plans as SubscriptionPlan[])
         : [];
@@ -186,10 +169,6 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           monthlyLimit: Number(apiSubRes.usage.monthlyLimit ?? 100),
         });
       }
-      if (apiSubRes?.trialSettings) {
-        setTrialSettings(apiSubRes.trialSettings as PlatformSubscriptionSettings);
-      }
-
       if (currentUser && isCloudAuth) {
         const [subState, reqsList, fsHistory] = await Promise.all([
           loadBusinessSubscriptionFromFirestore(workspace.business.id, {
@@ -205,13 +184,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         if (subState?.subscription) {
           setLiveSub(subState.subscription);
           setDaysRemaining(subState.daysRemaining);
-          setHoursRemaining(subState.hoursRemaining);
-          setTrialExpiringSoon(subState.trialExpiringSoon);
         } else if (apiSubRes?.subscription) {
           setLiveSub(apiSubRes.subscription);
           setDaysRemaining(apiSubRes.daysRemaining ?? null);
-          setHoursRemaining(apiSubRes.hoursRemaining ?? null);
-          setTrialExpiringSoon(Boolean(apiSubRes.trialExpiringSoon));
         }
         setPaymentRequests(reqsList);
         const serverHist = Array.isArray(apiSubRes?.history)
@@ -222,8 +197,6 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         if (apiSubRes?.subscription) {
           setLiveSub(apiSubRes.subscription);
           setDaysRemaining(apiSubRes.daysRemaining ?? null);
-          setHoursRemaining(apiSubRes.hoursRemaining ?? null);
-          setTrialExpiringSoon(Boolean(apiSubRes.trialExpiringSoon));
         }
         if (Array.isArray(apiSubRes?.history)) {
           setSubscriptionHistory(apiSubRes.history);
@@ -507,7 +480,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   };
 
   const currentPlanId = liveSub?.planId || workspace.subscription.plan;
-  const subStatus = (liveSub?.status || workspace.subscription.status || 'trialing').toLowerCase();
+  const subStatus = (liveSub?.status || workspace.subscription.status || 'pending_payment').toLowerCase();
   const isExpired = liveSub
     ? Date.now() > new Date(liveSub.expiresAt).getTime() ||
       subStatus === 'expired' ||
@@ -584,8 +557,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
             </h1>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
               {language === 'ar'
-                ? `إدارة باقة متجرك (فترة تجريبية ${trialSettings.trialDurationDays} أيام)، الحدود، وطلبات التجديد`
-                : `Manage your store plan (${trialSettings.trialDurationDays}-day free trial), usage quotas, and manual renewals`}
+                ? 'إدارة باقة متجرك، الحدود، وطلبات التجديد'
+                : 'Manage your plan, usage limits, and renewal requests'}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -612,55 +585,19 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         </div>
       )}
 
-      {/* Trial Expiring Soon Warning Banner (<= 48h) */}
-      {trialExpiringSoon && (
-        <div className="p-4 rounded-2xl border border-[#F5A623] bg-[#FFFBEB] dark:bg-[#2A1F0B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Clock className="w-5 h-5 text-[#D97706] shrink-0" />
-            <div className="text-xs">
-              <div className="font-bold text-[#92400E] dark:text-[#FCD34D]">
-                {language === 'ar'
-                  ? `تنبيه: الفترة التجريبية المجانية تنتهي خلال ${hoursRemaining ?? 48} ساعة`
-                  : `Trial Expiring Soon: ${hoursRemaining ?? 48} hours remaining`}
-              </div>
-              <div className="text-[#B45309] dark:text-[#FDE68A] mt-0.5">
-                {language === 'ar'
-                  ? 'اختر باقة مدفوعة وأرسل وصل التحويل قبل انتهاء المهلة لضمان استمرار الرد التلقائي دون انقطاع.'
-                  : 'Select a paid plan and submit payment proof before expiration to avoid pausing automated AI replies.'}
-              </div>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => {
-              const defaultPlan =
-                livePlans.find((p) => p.priceMonthly > 0) || livePlans[0] || null;
-              setSelectedPlanForPayment(defaultPlan);
-              setPaymentCycle(displayCycle);
-              setPaymentModalOpen(true);
-            }}
-          >
-            {language === 'ar' ? 'الترقية الآن' : 'Upgrade Now'}
-          </Button>
-        </div>
-      )}
-
-      {/* Prior Trial Already Claimed Notice */}
+      {/* Pending Payment Notice */}
       {subStatus === 'pending_payment' && (
-        <div className="p-4 rounded-2xl border border-[#E5484D]/50 bg-[#FEF2F2] dark:bg-[#2A1215] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div className="p-4 rounded-2xl border border-[#3485E4]/40 bg-[#F5F3FF] dark:bg-[#12233B] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-3">
-            <AlertTriangle className="w-5 h-5 text-[#E5484D] shrink-0" />
+            <Clock className="w-5 h-5 text-[#3485E4] shrink-0" />
             <div>
-              <div className="font-bold text-[#B91C1C] dark:text-[#FCA5A5]">
-                {language === 'ar'
-                  ? 'تم استهلاك الفترة التجريبية المجانية مسبقاً لهذا الحساب'
-                  : 'Free Trial Already Used on This Account'}
+              <div className="font-bold text-[#6D28D9] dark:text-[#93C5FD]">
+                {language === 'ar' ? 'الاشتراك بانتظار الدفع' : 'Subscription Pending Payment'}
               </div>
-              <div className="text-[#7F1D1D] dark:text-[#FECACA] mt-0.5">
+              <div className="text-[#1E40AF] dark:text-[#BFDBFE] mt-0.5">
                 {language === 'ar'
-                  ? 'التجربة المجانية متاحة مرة واحدة لكل مستخدم/بريد إلكتروني. يرجى اختيار باقة لتفعيل هذا المتجر.'
-                  : 'Each user account and email is limited to one free trial. Select a subscription plan to activate this store.'}
+                  ? 'اختر الباقة المناسبة أدناه وأرسل إثبات التحويل لتفعيل متجرك.'
+                  : 'Choose a plan below and submit your payment proof to activate your store.'}
               </div>
             </div>
           </div>
@@ -671,13 +608,13 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       <Card padding="md" data-tour-id="subscription-status">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#FF7A36]/10 text-[#FF7A36] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#7C3AED]/10 text-[#7C3AED] flex items-center justify-center shrink-0">
               <CreditCard className="w-5 h-5" />
             </div>
             <div>
               <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'الباقة الحالية:' : 'Current Plan:'}{' '}
-                <span className="text-[#FF7A36]">
+                <span className="text-[#7C3AED]">
                   {liveSub?.planName || workspace.subscription.plan.toUpperCase()}
                 </span>
               </div>
@@ -701,8 +638,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 ) : (
                   <span>
                     {language === 'ar'
-                      ? `فترة تجربة ${trialSettings.trialDurationDays} أيام مجانية، وبعدها اختر الباقة المناسبة وأرسل إثبات التحويل.`
-                      : `${trialSettings.trialDurationDays}-day free trial included. Choose a paid plan below when ready to upgrade.`}
+                      ? 'لم يتم تفعيل باقة بعد. اختر الباقة المناسبة وأرسل إثبات التحويل.'
+                      : 'No active plan yet. Choose a plan below and submit payment proof.'}
                   </span>
                 )}
               </div>
@@ -833,7 +770,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     m.eval.level === 'critical_95'
                       ? 'bg-[#E5484D]'
                       : m.eval.level === 'high_85'
-                      ? 'bg-[#FF7A36]'
+                      ? 'bg-[#7C3AED]'
                       : m.eval.level === 'warning_70'
                       ? 'bg-[#F5A623]'
                       : 'bg-[#16A36A]'
@@ -850,7 +787,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     : `${m.eval.percent}%`}
                 </span>
                 {m.eval.level !== 'ok' && (
-                  <span className="font-semibold text-[#FF7A36]">
+                  <span className="font-semibold text-[#7C3AED]">
                     {m.eval.level === 'critical_95'
                       ? '≥95%'
                       : m.eval.level === 'high_85'
@@ -884,7 +821,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               onClick={() => setDisplayCycle('monthly')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                 displayCycle === 'monthly'
-                  ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                  ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                   : 'text-[#667085] dark:text-[#A8B3C7]'
               }`}
             >
@@ -895,7 +832,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               onClick={() => setDisplayCycle('yearly')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                 displayCycle === 'yearly'
-                  ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                  ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                   : 'text-[#667085] dark:text-[#A8B3C7]'
               }`}
             >
@@ -922,7 +859,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 key={p.id}
                 padding="md"
                 className={`flex flex-col justify-between space-y-4 ${
-                  p.isPopular ? 'border-[#FF7A36]' : ''
+                  p.isPopular ? 'border-[#7C3AED]' : ''
                 }`}
               >
                 <div className="space-y-3">
@@ -931,14 +868,14 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                       {p.name}
                     </span>
                     {p.isPopular && (
-                      <span className="text-[11px] font-bold text-[#FF7A36]">
+                      <span className="text-[11px] font-bold text-[#7C3AED]">
                         {language === 'ar' ? 'الأكثر طلباً' : 'Popular'}
                       </span>
                     )}
                   </div>
 
                   <div>
-                    <div className="font-mono-num text-2xl font-bold text-[#FF7A36]">
+                    <div className="font-mono-num text-2xl font-bold text-[#7C3AED]">
                       {amount.toLocaleString()}{' '}
                       <span className="text-xs font-semibold text-[#667085] dark:text-[#A8B3C7]">
                         {p.currency || 'DZD'} / {periodLabel}
@@ -1047,7 +984,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
                       {req.planName} ({req.billingCycle})
                     </span>
-                    <span className="font-mono-num text-[#FF7A36] font-bold">
+                    <span className="font-mono-num text-[#7C3AED] font-bold">
                       {req.amount.toLocaleString()} {req.currency}
                     </span>
                   </div>
@@ -1103,7 +1040,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 <div>
                   <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
                     {item.planName} —{' '}
-                    <span className="uppercase text-[11px] text-[#FF7A36]">
+                    <span className="uppercase text-[11px] text-[#7C3AED]">
                       {item.eventType.replace(/_/g, ' ')}
                     </span>
                   </div>
@@ -1213,7 +1150,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 <span className="text-[#667085] dark:text-[#A8B3C7]">
                   {language === 'ar' ? 'المبلغ المستحق للدفع:' : 'Total Payable Amount:'}
                 </span>
-                <div className="text-lg font-bold font-mono-num text-[#FF7A36]">
+                <div className="text-lg font-bold font-mono-num text-[#7C3AED]">
                   {(paymentCycle === 'yearly'
                     ? selectedPlanForPayment?.priceYearly ?? 0
                     : selectedPlanForPayment?.priceMonthly ?? 0

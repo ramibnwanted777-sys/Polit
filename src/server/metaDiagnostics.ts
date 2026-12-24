@@ -53,7 +53,7 @@ export interface MessengerStoreSummary {
 }
 
 export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaDiagnosticsReport> {
-  const credentials = await getEffectiveMetaCredentials();
+  const credentials = await getEffectiveMetaCredentials(businessId);
   const graphVersion = credentials.graphApiVersion || 'v21.0';
   const checks: DiagnosticCheckResult[] = [];
   const now = new Date().toISOString();
@@ -255,6 +255,25 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
       };
 
       if (!pageRes.ok || pageData.error) {
+        // Older Page tokens may not include pages_read_engagement. A Page token can still
+        // identify itself through /me, so use that to confirm the token is valid.
+        try {
+          const meRes = await fetch(`https://graph.facebook.com/${graphVersion}/me?fields=id,name`, {
+            headers: { Authorization: `Bearer ${channelCreds.accessToken.trim()}` },
+          });
+          const meData = (await meRes.json().catch(() => ({}))) as { name?: string };
+          if (meRes.ok && meData.name) {
+            checks.push({
+              code: 'D',
+              name: 'Page Access Token Validation',
+              status: 'passed',
+              category: 'Connected',
+              message: `Page Token is active and authorized for \"${meData.name}\".`,
+            });
+          } else {
+            throw new Error('fallback failed');
+          }
+        } catch {
         const errCode = pageData.error?.code || pageRes.status;
         const errSub = pageData.error?.error_subcode;
         const errMsg = pageData.error?.message || `HTTP ${pageRes.status}`;
@@ -274,6 +293,7 @@ export async function runMetaFullDiagnostics(businessId?: string): Promise<MetaD
             ? 'The Page Access Token expired or was revoked. Reconnect your Page using Facebook OAuth.'
             : 'Verify that your Facebook User account remains an Admin of the connected Page.',
         });
+        }
       } else {
         checks.push({
           code: 'D',

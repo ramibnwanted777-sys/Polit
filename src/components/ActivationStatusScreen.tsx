@@ -260,7 +260,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
             ) : status === 'REJECTED' || status === 'SUSPENDED' ? (
               <AlertTriangle className="w-5 h-5 text-[#E5484D] shrink-0" />
             ) : (
-              <Clock className="w-5 h-5 text-[#FF7A36] shrink-0" />
+              <Clock className="w-5 h-5 text-[#7C3AED] shrink-0" />
             )}
             <h1 className="text-lg font-bold">
               {status === 'APPROVED'
@@ -333,7 +333,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
           <div className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-xs font-bold flex items-center gap-1.5">
-                <MessageSquare className="w-4 h-4 text-[#FF7A36]" />
+                <MessageSquare className="w-4 h-4 text-[#7C3AED]" />
                 <span>{isAr ? 'مراسلة الدعم الفني' : 'Direct Support Desk'}</span>
               </div>
               <button
@@ -363,7 +363,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
                       onClick={() => setSelectedTicketId(tItem.id)}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
                         selectedTicketId === tItem.id
-                          ? 'bg-[#FF7A36] text-white border-[#FF7A36]'
+                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
                           : 'bg-white dark:bg-[#162032] border-[#E5E7EB] dark:border-[#263247]'
                       }`}
                     >

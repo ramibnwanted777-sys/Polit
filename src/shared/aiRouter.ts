@@ -194,13 +194,11 @@ export function selectPlatformProviderRoute(
 
   const eligible: PlatformProviderCandidate[] = [];
   for (const p of sorted) {
+    // A rate_limited / quota_exhausted provider is blocked only during its
+    // cooldown. After the cooldown ends it must be tried again, otherwise the
+    // saved status would block it forever.
     const cooldownActive = p.cooldownUntil ? Date.parse(p.cooldownUntil) > nowMs : false;
-    if (
-      cooldownActive ||
-      p.status === 'quota_exhausted' ||
-      p.status === 'rate_limited' ||
-      p.status === 'paused'
-    ) {
+    if (cooldownActive || p.status === 'paused') {
       continue;
     }
     if (!isModelAllowedFree(p.providerId, p.selectedModel)) {

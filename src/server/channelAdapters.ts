@@ -8,9 +8,11 @@ import {
   createServerDocIfAbsent,
   deleteServerDoc,
   getServerDoc,
+  getServerDocWithUpdateTime,
   listServerCollection,
   resetInMemoryServerStoreForTest,
   setServerDoc,
+  setServerDocWithPrecondition,
 } from './firestoreRest';
 import { getEffectiveMetaCredentials } from './metaConfigManager';
 
@@ -58,6 +60,73 @@ export interface SanitizedChannelStatus {
 
 const CHANNEL_CONNECTIONS_COLLECTION = 'channelConnections';
 const WEBHOOK_EVENTS_COLLECTION = 'webhookEvents';
+const WEBHOOK_DIAG_COLLECTION = 'webhookDiagnostics';
+const MESSENGER_WEBHOOK_DIAG_DOC_ID = 'messenger';
+const WEBHOOK_DIAG_MAX_ENTRIES = 12;
+
+export type MessengerWebhookDiagStage =
+  | 'verify_ok'
+  | 'verify_failed'
+  | 'app_secret_missing'
+  | 'invalid_signature'
+  | 'unmapped_page'
+  | 'duplicate_event'
+  | 'ignored_no_message'
+  | 'message_stored_and_replied'
+  | 'message_stored_ai_skipped'
+  | 'message_stored_error'
+  | 'processing_exception';
+
+export interface MessengerWebhookDiagEntry {
+  at: string;
+  stage: MessengerWebhookDiagStage;
+  signatureValid: boolean;
+  pageIds: string[];
+  events?: number;
+  processedMessages?: number;
+  aiRepliesSent?: number;
+  aiRepliesSkipped?: number;
+  error?: string;
+}
+
+// Stores the last few webhook deliveries for the Messenger channel so a store
+// owner can see whether Meta reached the server and where processing stopped.
+// Customer message text is never stored here.
+export async function appendMessengerWebhookDiag(
+  entry: Omit<MessengerWebhookDiagEntry, 'at'>
+): Promise<void> {
+  try {
+    const existing = await getServerDoc<{ events?: MessengerWebhookDiagEntry[] }>(
+      WEBHOOK_DIAG_COLLECTION,
+      MESSENGER_WEBHOOK_DIAG_DOC_ID
+    );
+    const next: MessengerWebhookDiagEntry = {
+      ...entry,
+      at: new Date().toISOString(),
+      pageIds: Array.isArray(entry.pageIds) ? entry.pageIds.slice(0, 5) : [],
+      error: entry.error ? entry.error.slice(0, 300) : undefined,
+    };
+    const events = [next, ...(Array.isArray(existing?.events) ? existing!.events : [])].slice(
+      0,
+      WEBHOOK_DIAG_MAX_ENTRIES
+    );
+    await setServerDoc(WEBHOOK_DIAG_COLLECTION, MESSENGER_WEBHOOK_DIAG_DOC_ID, { events });
+  } catch {
+    // Diagnostics must never break webhook processing.
+  }
+}
+
+export async function getMessengerWebhookDiag(): Promise<MessengerWebhookDiagEntry[]> {
+  try {
+    const doc = await getServerDoc<{ events?: MessengerWebhookDiagEntry[] }>(
+      WEBHOOK_DIAG_COLLECTION,
+      MESSENGER_WEBHOOK_DIAG_DOC_ID
+    );
+    return Array.isArray(doc?.events) ? doc!.events : [];
+  } catch {
+    return [];
+  }
+}
 
 function connectionDocId(businessId: string, channel: ChannelType): string {
   return `${businessId.trim()}:${channel}`;
@@ -86,6 +155,13 @@ export function classifyMetaApiError(
   const metaMsg = errObj?.message ? String(errObj.message) : '';
 
   if (code === 190 || status === 401) {
+    if (/postcard|between the .* and the payload|\bjwt\b/i.test(metaMsg)) {
+      return {
+        tokenStatus: 'expired',
+        message:
+          'The pasted Facebook Page Access Token is incomplete or contains extra characters. Copy the full access_token value from the me/accounts response and try again.',
+      };
+    }
     return {
       tokenStatus: 'expired',
       message:
@@ -360,17 +436,162 @@ export async function verifyMetaWebhookSignature(
   return diff === 0;
 }
 
-export async function registerWebhookEventId(eventId: string): Promise<boolean> {
-  if (!eventId) return false;
+async function hashWebhookEventId(eventId: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(eventId));
   const bytes = new Uint8Array(digest);
   let hashHex = '';
   for (let i = 0; i < bytes.length; i += 1) {
     hashHex += bytes[i].toString(16).padStart(2, '0');
   }
+  return hashHex;
+}
+
+export type WebhookEventStatus = 'claimed' | 'done' | 'failed';
+
+export interface WebhookEventRecord {
+  eventId: string;
+  status: WebhookEventStatus;
+  claimedAt?: string;
+  updatedAt?: string;
+  completedAt?: string;
+  createdAt?: string;
+  attempts?: number;
+  replyDelivery?: 'sent' | 'failed' | 'skipped' | 'none';
+  note?: string;
+}
+
+export interface WebhookClaimResult {
+  claimed: boolean;
+  reason?: 'duplicate' | 'in_flight' | 'invalid';
+  record?: WebhookEventRecord;
+}
+
+const WEBHOOK_CLAIM_STALE_MS = 90_000;
+
+/**
+ * Atomically claims an incoming webhook event before any processing starts.
+ * Uses a Firestore CREATE (HTTP 409 on conflict) as the lock, so concurrent
+ * Worker executions and Meta retries cannot both process the same event.
+ * A claim left behind by a crashed execution becomes retryable after the stale window.
+ * Terminal states ('done' / 'failed') are never reclaimed automatically by a Meta retry.
+ */
+export async function claimWebhookEvent(
+  eventId: string,
+  opts?: { staleMs?: number }
+): Promise<WebhookClaimResult> {
+  if (!eventId) return { claimed: false, reason: 'invalid' };
+  const hashHex = await hashWebhookEventId(eventId);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const staleMs = typeof opts?.staleMs === 'number' ? opts.staleMs : WEBHOOK_CLAIM_STALE_MS;
+
+  const created = await createServerDocIfAbsent<WebhookEventRecord>(
+    WEBHOOK_EVENTS_COLLECTION,
+    hashHex,
+    {
+      eventId,
+      status: 'claimed',
+      claimedAt: nowIso,
+      updatedAt: nowIso,
+      attempts: 1,
+    }
+  );
+  if (created) return { claimed: true };
+
+  const existing = await getServerDocWithUpdateTime<WebhookEventRecord>(
+    WEBHOOK_EVENTS_COLLECTION,
+    hashHex
+  );
+  if (!existing) {
+    // The doc vanished between CREATE and GET; try one more atomic CREATE.
+    const retry = await createServerDocIfAbsent<WebhookEventRecord>(
+      WEBHOOK_EVENTS_COLLECTION,
+      hashHex,
+      { eventId, status: 'claimed', claimedAt: nowIso, updatedAt: nowIso, attempts: 1 }
+    );
+    return retry ? { claimed: true } : { claimed: false, reason: 'in_flight' };
+  }
+
+  const record = existing.data || ({} as WebhookEventRecord);
+  // Legacy markers (no status) and finished events are terminal duplicates.
+  if (record.status === 'done' || !record.status) {
+    return { claimed: false, reason: 'duplicate', record };
+  }
+
+  const claimedAtMs = Date.parse(record.claimedAt || record.updatedAt || record.createdAt || '');
+  const isStale = !Number.isFinite(claimedAtMs) || now - claimedAtMs > staleMs;
+  // A 'failed' event (no send happened) can be claimed again immediately.
+  if (record.status === 'claimed' && !isStale) {
+    return { claimed: false, reason: 'in_flight', record };
+  }
+
+  const takeover: WebhookEventRecord = {
+    eventId,
+    status: 'claimed',
+    claimedAt: nowIso,
+    updatedAt: nowIso,
+    createdAt:
+      record.createdAt ||
+      (Number.isFinite(claimedAtMs) ? new Date(claimedAtMs).toISOString() : nowIso),
+    attempts: (Number(record.attempts) || 1) + 1,
+  };
+  const tookOver = await setServerDocWithPrecondition(
+    WEBHOOK_EVENTS_COLLECTION,
+    hashHex,
+    takeover,
+    existing.updateTime
+  );
+  if (!tookOver) return { claimed: false, reason: 'in_flight', record };
+  return { claimed: true, record: takeover };
+}
+
+/** Records the terminal result of a claimed webhook event. */
+export async function completeWebhookEvent(
+  eventId: string,
+  result: {
+    status: 'done' | 'failed';
+    replyDelivery?: 'sent' | 'failed' | 'skipped' | 'none';
+    note?: string;
+  }
+): Promise<void> {
+  if (!eventId) return;
+  const hashHex = await hashWebhookEventId(eventId);
+  const existing = await getServerDoc<WebhookEventRecord>(WEBHOOK_EVENTS_COLLECTION, hashHex).catch(
+    () => null
+  );
+  const nowIso = new Date().toISOString();
+  await setServerDoc<WebhookEventRecord>(WEBHOOK_EVENTS_COLLECTION, hashHex, {
+    eventId,
+    status: result.status,
+    claimedAt: existing?.claimedAt || nowIso,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+    completedAt: nowIso,
+    attempts: existing?.attempts || 1,
+    replyDelivery: result.replyDelivery,
+    note: result.note ? result.note.slice(0, 300) : undefined,
+  });
+}
+
+export async function isWebhookEventHandled(eventId: string): Promise<boolean> {
+  if (!eventId) return false;
+  const hashHex = await hashWebhookEventId(eventId);
+  const doc = await getServerDoc<WebhookEventRecord>(WEBHOOK_EVENTS_COLLECTION, hashHex);
+  return Boolean(doc && (doc.status === 'done' || doc.status === 'failed' || !doc.status));
+}
+
+export async function registerWebhookEventId(eventId: string): Promise<boolean> {
+  if (!eventId) return false;
+  const hashHex = await hashWebhookEventId(eventId);
+  const nowIso = new Date().toISOString();
   return createServerDocIfAbsent(WEBHOOK_EVENTS_COLLECTION, hashHex, {
     eventId,
-    createdAt: new Date().toISOString(),
+    status: 'done',
+    claimedAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    completedAt: nowIso,
+    attempts: 1,
   });
 }
 
@@ -388,12 +609,13 @@ async function subscribePageWebhookFields(params: {
       )}/subscribed_apps`
     );
     url.searchParams.set('subscribed_fields', params.fields);
+    // Pass the Page token as the documented access_token parameter. Some Graph
+    // versions answer POST /{page-id}/subscribed_apps with (#210) "A page access
+    // token is required" when the token is sent only in the Authorization header.
+    url.searchParams.set('access_token', params.pageAccessToken.trim());
 
     const res = await fetch(url.toString(), {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.pageAccessToken.trim()}`,
-      },
     });
 
     const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: unknown };
@@ -425,6 +647,61 @@ export async function subscribePageToMessengerWebhooks(params: {
     fields: 'messages,messaging_postbacks',
     label: 'Facebook Page',
   });
+}
+
+export interface PageWebhookSubscriptionApp {
+  appId: string;
+  name?: string;
+  subscribedFields: string[];
+}
+
+// Reads the live Page→App webhook subscription from Meta Graph so the merchant
+// can see whether the Page is actually subscribed to the app and to which fields.
+export async function getPageWebhookSubscription(params: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<{
+  ok: boolean;
+  apps: PageWebhookSubscriptionApp[];
+  tokenStatus: ChannelTokenStatus;
+  error?: string;
+}> {
+  try {
+    const graphVersion = await getMetaGraphVersion();
+    const url = new URL(
+      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(
+        params.pageId.trim()
+      )}/subscribed_apps`
+    );
+    url.searchParams.set('access_token', params.pageAccessToken.trim());
+    const res = await fetch(url.toString(), { method: 'GET' });
+    const data = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string; name?: string; subscribed_fields?: string[] }>;
+      error?: unknown;
+    };
+    if (!res.ok || data.error) {
+      const classified = classifyMetaApiError(res.status, data);
+      return { ok: false, apps: [], tokenStatus: classified.tokenStatus, error: classified.message };
+    }
+    const rows = Array.isArray(data.data) ? data.data : [];
+    const apps: PageWebhookSubscriptionApp[] = rows
+      .filter((row) => row && String(row.id || '').trim())
+      .map((row) => ({
+        appId: String(row.id),
+        name: row.name ? String(row.name) : undefined,
+        subscribedFields: Array.isArray(row.subscribed_fields)
+          ? row.subscribed_fields.map((f) => String(f))
+          : [],
+      }));
+    return { ok: true, apps, tokenStatus: 'valid' };
+  } catch (err) {
+    return {
+      ok: false,
+      apps: [],
+      tokenStatus: 'error',
+      error: err instanceof Error ? err.message : 'Unable to read the Page webhook subscription.',
+    };
+  }
 }
 
 export async function subscribePageToInstagramWebhooks(params: {
@@ -540,7 +817,25 @@ export async function testOfficialChannelConnection(
       display_phone_number?: string;
       error?: unknown;
     };
-    if (!res.ok) {
+    let fallbackAccountName: string | undefined;
+    if (!res.ok && channel !== 'whatsapp') {
+      // Older Page tokens may not include pages_read_engagement. A Page token can still
+      // identify itself through /me, so use that to confirm the token is valid.
+      try {
+        const meRes = await fetch(
+          `https://graph.facebook.com/${graphVersion}/me?fields=id,name`,
+          { headers: { Authorization: `Bearer ${creds.accessToken.trim()}` } }
+        );
+        const meData = (await meRes.json().catch(() => ({}))) as { name?: string };
+        if (meRes.ok && meData.name) {
+          fallbackAccountName = meData.name;
+        }
+      } catch {
+        // Ignore fallback errors and report the original Meta error.
+      }
+    }
+
+    if (!res.ok && !fallbackAccountName) {
       const classified = classifyMetaApiError(res.status, data);
       await updateChannelHealth(businessId, channel, {
         tokenStatus: classified.tokenStatus,
@@ -558,6 +853,7 @@ export async function testOfficialChannelConnection(
       data.name ||
       data.username ||
       data.display_phone_number ||
+      fallbackAccountName ||
       creds.pageOrPhoneId;
 
     await updateChannelHealth(businessId, channel, {
@@ -582,6 +878,55 @@ export async function testOfficialChannelConnection(
       tokenStatus: 'error',
       error: message,
     };
+  }
+}
+
+export async function sendMessengerImageMessage(params: {
+  businessId: string;
+  recipientId: string;
+  imageUrl: string;
+}): Promise<{ ok: boolean; externalMessageId?: string; error?: string }> {
+  const creds = await getChannelCredentials(params.businessId, 'messenger');
+  if (!creds) {
+    return { ok: false, error: 'Channel messenger is not connected with verified credentials.' };
+  }
+  if (!/^https:\/\//i.test(params.imageUrl.trim())) {
+    return { ok: false, error: 'Product image must be a public HTTPS URL.' };
+  }
+  try {
+    const graphVersion = await getMetaGraphVersion();
+    const cleanId = encodeURIComponent(creds.pageOrPhoneId.trim());
+    const res = await fetch(
+      `https://graph.facebook.com/${graphVersion}/${cleanId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${creds.accessToken.trim()}`,
+        },
+        body: JSON.stringify({
+          recipient: { id: params.recipientId },
+          messaging_type: 'RESPONSE',
+          message: {
+            attachment: {
+              type: 'image',
+              payload: { url: params.imageUrl.trim(), is_reusable: true },
+            },
+          },
+        }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      message_id?: string;
+      error?: unknown;
+    };
+    if (!res.ok) {
+      const classified = classifyMetaApiError(res.status, data);
+      return { ok: false, error: classified.message };
+    }
+    return { ok: true, externalMessageId: data.message_id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error sending image.' };
   }
 }
 

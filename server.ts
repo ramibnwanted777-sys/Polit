@@ -31,6 +31,7 @@ import type {
   SubscriptionStatus,
 } from './src/shared/types';
 import {
+  decryptSecret,
   encryptSecret,
   getBusinessProviderKey,
   hasBusinessProviderKey,
@@ -54,6 +55,16 @@ import {
   requirePlatformAdmin,
   requireSuperAdmin,
 } from './src/server/expressAuth';
+import {
+  SERVER_SESSION_COOKIE_NAME,
+  SERVER_SESSION_TTL_SECONDS,
+  createFirebaseCustomToken,
+  createServerSession,
+  deleteServerSession,
+  getServerSession,
+  getUserPreferences,
+  saveUserPreferences,
+} from './src/server/authSession';
 import {
   activateSubscriptionManual,
   bootstrapSuperAdmin,
@@ -116,9 +127,13 @@ import {
   upsertAdminPlatformProvider,
 } from './src/server/platformAiManager';
 import {
+  appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
   findConnectionByPageId,
+  getChannelConnectionRecord,
+  getMessengerWebhookDiag,
+  getPageWebhookSubscription,
   getSanitizedChannelStatus,
   listSanitizedChannelStatuses,
   saveChannelCredentials,
@@ -127,6 +142,7 @@ import {
   subscribePageToMessengerWebhooks,
   testOfficialChannelConnection,
   verifyMetaWebhookSignature,
+  type MessengerWebhookDiagStage,
 } from './src/server/channelAdapters';
 import {
   completeMetaOAuthCallback,
@@ -156,16 +172,27 @@ import {
 } from './src/server/metaOAuth';
 import {
   getBusinessMessengerInbox,
+  getStoreContext,
   markMessengerConversationRead,
   processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
+  retryMessengerAiReply,
   setMessengerConversationAiPaused,
   upsertStoreContext,
 } from './src/server/messengerService';
 import {
+  deleteBusinessAiAssignment,
+  isBusinessAiProviderId,
+  listBusinessAiAssignments,
+  runAssignedBusinessAiChat,
+  saveBusinessAiAssignment,
+} from './src/server/businessAiAssignment';
+import {
   getEffectiveMetaCredentials,
   getSanitizedMetaConfig,
+  listConfiguredMetaAppSecrets,
+  listConfiguredMetaWebhookVerifyTokens,
   saveMetaPlatformConfig,
   testMetaPlatformConnection,
 } from './src/server/metaConfigManager';
@@ -336,7 +363,7 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 
-app.get('/api/diagnostics/firebase', (req, res) => {
+app.get('/api/diagnostics/firebase', requirePlatformAdmin, (req, res) => {
   res.json({
     ok: true,
     hostname: req.hostname,
@@ -364,13 +391,14 @@ app.get('/api/ai/service-status/:businessId', requireAuthenticatedUser, async (r
 });
 
 app.post('/api/ai/activate', requireAuthenticatedUser, async (req, res) => {
-  const { businessId, language, products, knowledge, aiSettings, deliveryAreas } = req.body as {
+  const { businessId, language, products, knowledge, aiSettings, deliveryAreas, skipTestConversations } = req.body as {
     businessId?: string;
     language?: Language;
     products?: Product[];
     knowledge?: BusinessKnowledge;
     aiSettings?: AiSettings;
     deliveryAreas?: { name: string; fee: number; estimatedDays: string }[];
+    skipTestConversations?: boolean;
   };
 
   if (!businessId || !knowledge) {
@@ -396,6 +424,7 @@ app.post('/api/ai/activate', requireAuthenticatedUser, async (req, res) => {
     knowledge,
     aiSettings,
     deliveryAreas,
+    skipTestConversations: skipTestConversations === true,
   });
 
   return res.status(result.ok ? 200 : 503).json(result);
@@ -685,6 +714,39 @@ app.post('/api/admin/ai/providers/priority', requirePlatformAdmin, async (req, r
   return res.json({ ok: true, providers });
 });
 
+app.get('/api/admin/ai/business-assignments', requirePlatformAdmin, async (_req, res) => {
+  return res.json({ ok: true, assignments: await listBusinessAiAssignments() });
+});
+
+app.post('/api/admin/ai/business-assignments', requirePlatformAdmin, async (req, res) => {
+  const body = (req.body || {}) as {
+    businessId?: string;
+    providerId?: string;
+    model?: string;
+    apiKey?: string;
+    enabled?: boolean;
+  };
+  if (!body.businessId?.trim()) {
+    return res.status(400).json({ ok: false, error: 'businessId is required.' });
+  }
+  if (!isBusinessAiProviderId(body.providerId)) {
+    return res.status(400).json({ ok: false, error: 'Provider must be openrouter, groq, or deepseek.' });
+  }
+  const result = await saveBusinessAiAssignment({
+    businessId: body.businessId,
+    providerId: body.providerId,
+    model: body.model,
+    apiKey: body.apiKey,
+    enabled: body.enabled,
+  });
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.delete('/api/admin/ai/business-assignments/:businessId', requirePlatformAdmin, async (req, res) => {
+  const deleted = await deleteBusinessAiAssignment(req.params.businessId);
+  return res.status(deleted ? 200 : 404).json({ ok: deleted });
+});
+
 // ── Super Admin Dashboard Stats ─────────────────────────────────────────────
 app.get('/api/admin/stats', requirePlatformAdmin, async (_req, res) => {
   const stats = await getAdminDashboardStats();
@@ -740,6 +802,74 @@ app.post('/api/admin/businesses/status', requirePlatformAdmin, async (req, res) 
     adminUid: admin?.uid || 'admin',
   });
   return res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ── Persistent server session (cookie) & saved user preferences ─────────────
+function serverSessionCookieOptions(req: Request) {
+  const oauthOptions = getOAuthCookieOptions(req, '/');
+  return {
+    httpOnly: true,
+    secure: oauthOptions.secure,
+    sameSite: 'lax' as const,
+    path: '/',
+  };
+}
+
+app.post('/api/auth/session', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const { displayName } = (req.body || {}) as { displayName?: string };
+  const session = await createServerSession({
+    uid: authUser.uid,
+    email: authUser.email,
+    displayName,
+  });
+  res.cookie(SERVER_SESSION_COOKIE_NAME, session.sessionId, {
+    ...serverSessionCookieOptions(req),
+    maxAge: SERVER_SESSION_TTL_SECONDS * 1000,
+  });
+  return res.json({ ok: true, expiresAt: session.expiresAt });
+});
+
+app.get('/api/auth/session', async (req, res) => {
+  const cookies = parseCookieHeader(req.header('cookie'));
+  const sid = cookies[SERVER_SESSION_COOKIE_NAME];
+  const session = await getServerSession(sid);
+  if (!session) {
+    if (sid) res.clearCookie(SERVER_SESSION_COOKIE_NAME, serverSessionCookieOptions(req));
+    return res.json({ ok: true, authenticated: false });
+  }
+  const firebaseCustomToken = await createFirebaseCustomToken(session.uid);
+  return res.json({
+    ok: true,
+    authenticated: true,
+    user: {
+      uid: session.uid,
+      email: session.email,
+      ...(session.displayName ? { displayName: session.displayName } : {}),
+    },
+    firebaseCustomToken,
+    expiresAt: session.expiresAt,
+  });
+});
+
+app.delete('/api/auth/session', async (req, res) => {
+  const cookies = parseCookieHeader(req.header('cookie'));
+  await deleteServerSession(cookies[SERVER_SESSION_COOKIE_NAME]);
+  res.clearCookie(SERVER_SESSION_COOKIE_NAME, serverSessionCookieOptions(req));
+  return res.json({ ok: true });
+});
+
+app.get('/api/user/preferences', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const preferences = await getUserPreferences(authUser.uid);
+  return res.json({ ok: true, preferences });
+});
+
+app.put('/api/user/preferences', requireAuthenticatedUser, async (req, res) => {
+  const authUser = (req as Request & { authUser: AuthenticatedUserContext }).authUser;
+  const { language, theme } = (req.body || {}) as { language?: unknown; theme?: unknown };
+  const preferences = await saveUserPreferences(authUser.uid, { language, theme });
+  return res.json({ ok: true, preferences });
 });
 
 // ── Registry Synchronization (User & Store Creation) ───────────────────────
@@ -1425,19 +1555,9 @@ app.post('/api/admin/meta/test', requireSuperAdmin, async (req, res) => {
 });
 
 // ── Meta Graph API 7-Check Comprehensive Diagnostic Service ─────────────────
-app.get('/api/meta/diagnostics', requireAuthenticatedUser, async (req, res) => {
-  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
-  if (businessId) {
-    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
-    if (!verified) return;
-    const report = await runMetaFullDiagnostics(verified.businessId);
-    return res.json(report);
-  }
-  const adminCheck = await verifyAdminBearerToken(req.header('authorization') || req.header('Authorization'));
-  if (!adminCheck.ok) {
-    return res.status(adminCheck.status).json({ ok: false, error: adminCheck.error });
-  }
-  const report = await runMetaFullDiagnostics(undefined);
+app.get('/api/meta/diagnostics', requirePlatformAdmin, async (req, res) => {
+  const businessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : undefined;
+  const report = await runMetaFullDiagnostics(businessId || undefined);
   return res.json(report);
 });
 
@@ -1463,7 +1583,7 @@ app.post('/api/admin/system-health/firestore-test', requirePlatformAdmin, async 
 });
 
 // ── Supabase Configuration Status & Guided Setup ─────────────────────────────
-app.get('/api/config/supabase-status', (_req, res) => {
+app.get('/api/config/supabase-status', requirePlatformAdmin, (_req, res) => {
   const configured = isSupabaseAdminConfigured();
   return res.json({
     ok: true,
@@ -1606,7 +1726,13 @@ app.post('/api/ai/reply', requireAuthenticatedUser, async (req, res) => {
   const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
   if (!verified) return;
 
-  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+  const enforcement = await enforceBusinessSubscription(
+    verified.businessId,
+    'ai_reply',
+    requestType === 'activation_test' || requestType === 'test_panel'
+      ? { skipAiQuotaGate: true }
+      : undefined
+  );
   if (!enforcement.allowed) {
     return res.status(enforcement.httpStatus || 403).json({
       ok: false,
@@ -1790,7 +1916,13 @@ app.post('/api/ai/reply/stream', requireAuthenticatedUser, async (req, res) => {
   const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
   if (!verified) return;
 
-  const enforcement = await enforceBusinessSubscription(verified.businessId, 'ai_reply');
+  const enforcement = await enforceBusinessSubscription(
+    verified.businessId,
+    'ai_reply',
+    requestType === 'activation_test' || requestType === 'test_panel'
+      ? { skipAiQuotaGate: true }
+      : undefined
+  );
   if (!enforcement.allowed) {
     return res.status(enforcement.httpStatus || 403).json({
       ok: false,
@@ -2067,6 +2199,83 @@ async function assertAiSubscriptionAllowedFromRequest(
   return { rateKey: `user_${authUser.uid}` };
 }
 
+// ── Merchant: own Meta App settings for this store ───────────────────────────
+app.get('/api/meta/config', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(
+    req,
+    res,
+    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+  );
+  if (!verified) return;
+  const baseConfig = await getSanitizedMetaConfig(verified.businessId);
+  return res.json({
+    ok: true,
+    config: {
+      ...baseConfig,
+      oauthRedirectUri: getRedirectUri('/auth/callback', req),
+      webhookCallbackUrl: `${getAppUrl(req)}/api/webhooks/messenger`,
+    },
+  });
+});
+
+app.get('/api/meta/config/verify-token', requireAuthenticatedUser, async (req, res) => {
+  const verified = await assertOwnedBusinessFromRequest(
+    req,
+    res,
+    typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+  );
+  if (!verified) return;
+  const creds = await getEffectiveMetaCredentials(verified.businessId);
+  return res.json({
+    ok: true,
+    webhookVerifyToken: creds.webhookVerifyToken || '',
+  });
+});
+
+app.post('/api/meta/config', requireAuthenticatedUser, async (req, res) => {
+  const body = (req.body || {}) as {
+    businessId?: string;
+    appId?: string;
+    appSecret?: string;
+    webhookVerifyToken?: string;
+    graphApiVersion?: string;
+    clearAppSecret?: boolean;
+    clearWebhookVerifyToken?: boolean;
+  };
+  const verified = await assertOwnedBusinessFromRequest(req, res, body.businessId);
+  if (!verified) return;
+  const result = await saveMetaPlatformConfig({
+    businessId: verified.businessId,
+    appId: body.appId,
+    appSecret: body.appSecret,
+    webhookVerifyToken: body.webhookVerifyToken,
+    graphApiVersion: body.graphApiVersion,
+    clearAppSecret: Boolean(body.clearAppSecret),
+    clearWebhookVerifyToken: Boolean(body.clearWebhookVerifyToken),
+    adminEmail: verified.authUser.email || verified.authUser.uid || 'store_owner',
+    adminUid: verified.authUser.uid || 'store_owner',
+  });
+  if (result.config) {
+    result.config.oauthRedirectUri = getRedirectUri('/auth/callback', req);
+    result.config.webhookCallbackUrl = `${getAppUrl(req)}/api/webhooks/messenger`;
+  }
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/meta/config/test', requireAuthenticatedUser, async (req, res) => {
+  const body = (req.body || {}) as { businessId?: string };
+  const verified = await assertOwnedBusinessFromRequest(req, res, body.businessId);
+  if (!verified) return;
+  const result = await testMetaPlatformConnection({
+    businessId: verified.businessId,
+    adminEmail: verified.authUser.email || verified.authUser.uid || 'store_owner',
+    adminUid: verified.authUser.uid || 'store_owner',
+  });
+  result.config.oauthRedirectUri = getRedirectUri('/auth/callback', req);
+  result.config.webhookCallbackUrl = `${getAppUrl(req)}/api/webhooks/messenger`;
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
 const buildMetaOAuthUrl = async (req: Request, res: Response) => {
   const verified = await assertOwnedBusinessFromRequest(
     req,
@@ -2082,7 +2291,7 @@ const buildMetaOAuthUrl = async (req: Request, res: Response) => {
   const channel = requestedChannel;
 
   const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-    await getEffectiveMetaCredentials();
+    await getEffectiveMetaCredentials(verified.businessId);
   if (!metaAppId || !metaAppSecret) {
     return res.status(400).json({
       ok: false,
@@ -2100,7 +2309,7 @@ const buildMetaOAuthUrl = async (req: Request, res: Response) => {
 
   res.cookie(STATE_COOKIE_NAME, nonce, {
     ...getOAuthCookieOptions(req, '/auth/callback'),
-    maxAge: 10 * 60 * 1000,
+    maxAge: 30 * 60 * 1000,
   });
 
   const params = new URLSearchParams({
@@ -2114,6 +2323,7 @@ const buildMetaOAuthUrl = async (req: Request, res: Response) => {
   return res.json({
     ok: true,
     channel,
+    state,
     scopes: spec.scopes,
     requiredPermissions: spec.requiredPermissions,
     url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
@@ -2159,6 +2369,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       channel: stateCheck.channel,
       businessId: stateCheck.businessId,
       ownerUid: stateCheck.ownerUid,
+      sessionKey: state,
     });
     if (!result.ok) {
       return res.status(400).type('html').send(renderOAuthCallbackHtml(false, result.error));
@@ -2166,9 +2377,9 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
     res.cookie(OAUTH_SESSION_COOKIE_NAME, result.sessionId, {
       ...getOAuthCookieOptions(req, '/'),
-      maxAge: 15 * 60 * 1000,
+      maxAge: 60 * 60 * 1000,
     });
-    return res.type('html').send(renderOAuthCallbackHtml(true));
+    return res.type('html').send(renderOAuthCallbackHtml(true, undefined, result.sessionId));
   } catch (err) {
     const safeMsg = err instanceof Error ? err.message : 'Meta OAuth failed';
     console.error('[Meta OAuth] Callback failed:', safeMsg);
@@ -2192,7 +2403,10 @@ app.get(
         ? req.query['channel']
         : undefined;
     const cookies = parseCookieHeader(req.header('cookie'));
-    const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
+    const sid =
+      cookies[OAUTH_SESSION_COOKIE_NAME] ||
+      (typeof req.query['sessionId'] === 'string' ? req.query['sessionId'] : undefined) ||
+      (typeof req.query['state'] === 'string' ? req.query['state'] : undefined);
     const session = await getPendingPageSession(sid);
     const sessionChannel = session?.channel || 'messenger';
     if (
@@ -2231,6 +2445,7 @@ async function selectMetaOAuthAccount(params: {
   businessId?: string;
   channel: string;
   accountId?: string;
+  sessionId?: string;
 }) {
   const { req, res } = params;
   if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin, req)) {
@@ -2247,7 +2462,7 @@ async function selectMetaOAuthAccount(params: {
   }
 
   const cookies = parseCookieHeader(req.header('cookie'));
-  const sid = cookies[OAUTH_SESSION_COOKIE_NAME];
+  const sid = cookies[OAUTH_SESSION_COOKIE_NAME] || params.sessionId;
   const session = await getPendingPageSession(sid);
   if (
     !session ||
@@ -2327,17 +2542,36 @@ async function selectMetaOAuthAccount(params: {
 }
 
 app.post('/api/integrations/messenger/oauth/select-page', requireAuthenticatedUser, async (req, res) => {
-  const { businessId, pageId } = req.body as { businessId?: string; pageId?: string };
-  return selectMetaOAuthAccount({ req, res, businessId, channel: 'messenger', accountId: pageId });
+  const { businessId, pageId, sessionId } = req.body as {
+    businessId?: string;
+    pageId?: string;
+    sessionId?: string;
+  };
+  return selectMetaOAuthAccount({
+    req,
+    res,
+    businessId,
+    channel: 'messenger',
+    accountId: pageId,
+    sessionId,
+  });
 });
 
 app.post('/api/integrations/meta/oauth/select-account', requireAuthenticatedUser, async (req, res) => {
-  const { businessId, channel, accountId } = req.body as {
+  const { businessId, channel, accountId, sessionId } = req.body as {
     businessId?: string;
     channel?: string;
     accountId?: string;
+    sessionId?: string;
   };
-  return selectMetaOAuthAccount({ req, res, businessId, channel: channel || '', accountId });
+  return selectMetaOAuthAccount({
+    req,
+    res,
+    businessId,
+    channel: channel || '',
+    accountId,
+    sessionId,
+  });
 });
 
 app.get('/api/integrations/channels/:businessId', requireAuthenticatedUser, async (req, res) => {
@@ -2402,6 +2636,56 @@ app.post(
 );
 
 app.get(
+  '/api/integrations/messenger/ai-readiness',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const verified = await assertOwnedBusinessFromRequest(
+      req,
+      res,
+      typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+    );
+    if (!verified) return;
+    const businessId = verified.businessId;
+    const [conn, storeCtx, inbox, enforcement, platformAi] = await Promise.all([
+      getChannelConnectionRecord(businessId, 'messenger'),
+      getStoreContext(businessId),
+      getBusinessMessengerInbox(businessId),
+      enforceBusinessSubscription(businessId, 'ai_reply'),
+      getStorePlatformAiStatus(businessId),
+    ]);
+    const lastConv = [...inbox.conversations].sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    )[0];
+    const lastCustomerMessage = lastConv
+      ? [...(lastConv.messages || [])].reverse().find((m) => m.senderType === 'customer')
+      : undefined;
+    return res.json({
+      ok: true,
+      channelConnected: Boolean(conn),
+      channelAiEnabled: conn ? conn.aiAutoReplyEnabled !== false : false,
+      aiEmployeeEnabled: storeCtx?.aiSettings ? storeCtx.aiSettings.enabled !== false : true,
+      subscription: {
+        allowed: enforcement.allowed,
+        message: enforcement.errorMessage,
+      },
+      platformAi: {
+        aiAvailable: platformAi.aiAvailable,
+        businessDailyUsed: platformAi.businessDailyUsed,
+        businessDailyLimit: platformAi.businessDailyLimit,
+        interruptionReason: platformAi.interruptionReason,
+      },
+      lastConversation: lastConv
+        ? {
+            aiPaused: Boolean(lastConv.aiPaused),
+            lastError: lastConv.lastError,
+            lastCustomerText: lastCustomerMessage?.text,
+          }
+        : null,
+    });
+  }
+);
+
+app.get(
   '/api/integrations/messenger/conversations',
   requireAuthenticatedUser,
   async (req, res) => {
@@ -2418,6 +2702,109 @@ app.get(
       customers: inbox.customers,
       conversations: inbox.conversations,
       updatedAt: inbox.updatedAt,
+    });
+  }
+);
+
+app.get(
+  '/api/integrations/messenger/webhook-diagnostics',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const verified = await assertOwnedBusinessFromRequest(
+      req,
+      res,
+      typeof req.query['businessId'] === 'string' ? req.query['businessId'] : undefined
+    );
+    if (!verified) return;
+
+    const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
+    const pageId = conn?.pageOrPhoneId || '';
+    const all = await getMessengerWebhookDiag();
+    // Return every recent delivery, including events for a different Page ID, so a
+    // mismatch between Meta's Page ID and the linked Page is visible instead of hidden.
+    const events = all.map((e) => ({
+      ...e,
+      matchesStorePage:
+        e.stage === 'verify_ok' || e.stage === 'verify_failed'
+          ? true
+          : pageId
+          ? Array.isArray(e.pageIds) && e.pageIds.includes(pageId)
+          : false,
+    }));
+    return res.json({ ok: true, pageId, events });
+  }
+);
+
+// Checks (and optionally repairs) the live Page→App webhook subscription in Meta.
+app.post(
+  '/api/integrations/messenger/subscription-check',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const { businessId, resubscribe } = req.body as {
+      businessId?: string;
+      resubscribe?: boolean;
+    };
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+    const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
+    if (!conn) {
+      return res.status(404).json({ ok: false, error: 'Connect a Facebook Page first.' });
+    }
+    let token = '';
+    try {
+      token = await decryptSecret(conn.encryptedAccessToken);
+    } catch {
+      return res.status(400).json({
+        ok: false,
+        error: 'Stored Page token cannot be read. Reconnect the Page.',
+      });
+    }
+    let resubscribed = false;
+    if (resubscribe === true) {
+      const sub = await subscribePageToMessengerWebhooks({
+        pageId: conn.pageOrPhoneId,
+        pageAccessToken: token,
+      });
+      if (!sub.ok) {
+        return res.status(400).json({
+          ok: false,
+          pageId: conn.pageOrPhoneId,
+          error: sub.error || 'Meta refused the Page webhook subscription.',
+        });
+      }
+      resubscribed = true;
+      await saveChannelCredentials(verified.businessId, 'messenger', {
+        ownerUid: conn.ownerUid,
+        pageOrPhoneId: conn.pageOrPhoneId,
+        accountName: conn.accountName,
+        accessToken: token,
+        tokenStatus: 'valid',
+        webhookVerified: true,
+        webhookSubscribedFields: ['messages', 'messaging_postbacks'],
+      });
+    }
+    const subscription = await getPageWebhookSubscription({
+      pageId: conn.pageOrPhoneId,
+      pageAccessToken: token,
+    });
+    if (!subscription.ok) {
+      return res.status(400).json({
+        ok: false,
+        pageId: conn.pageOrPhoneId,
+        resubscribed,
+        error: subscription.error || 'Could not read the Page webhook subscription.',
+      });
+    }
+    const hasMessagesField = subscription.apps.some((a) =>
+      a.subscribedFields.includes('messages')
+    );
+    return res.json({
+      ok: true,
+      pageId: conn.pageOrPhoneId,
+      resubscribed,
+      apps: subscription.apps,
+      hasMessagesField,
+      integration: await getSanitizedChannelStatus(verified.businessId, 'messenger'),
     });
   }
 );
@@ -2446,6 +2833,23 @@ app.post(
       return res.status(404).json({ ok: false, error: 'Conversation not found.' });
     }
     return res.json({ ok: true, conversation: conv });
+  }
+);
+
+app.post(
+  '/api/integrations/messenger/conversations/:convId/retry-ai',
+  requireAuthenticatedUser,
+  async (req, res) => {
+    const { businessId } = req.body as { businessId?: string };
+    const verified = await assertOwnedBusinessFromRequest(req, res, businessId);
+    if (!verified) return;
+    const result = await retryMessengerAiReply({
+      businessId: verified.businessId,
+      conversationId: req.params.convId,
+    });
+    return res
+      .status(result.ok ? 200 : result.error === 'Conversation not found.' ? 404 : 400)
+      .json(result);
   }
 );
 
@@ -2734,6 +3138,33 @@ app.post(
   }
 );
 
+// Public product image endpoint so Meta can fetch product photos (including device-imported data URLs).
+app.get('/api/media/product-image/:businessId/:productId', async (req, res) => {
+  const businessId = typeof req.params['businessId'] === 'string' ? req.params['businessId'].trim() : '';
+  const productId = typeof req.params['productId'] === 'string' ? req.params['productId'].trim() : '';
+  if (!businessId || !productId) {
+    return res.status(404).json({ ok: false, error: 'Image not found.' });
+  }
+  try {
+    const ctx = await getStoreContext(businessId);
+    const product = ctx?.products?.find((p) => p.id === productId);
+    const raw = (product?.imageUrl || product?.images?.[0] || '').trim();
+    if (raw && /^https:\/\//i.test(raw)) {
+      return res.redirect(302, raw);
+    }
+    const match = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+    if (!match) {
+      return res.status(404).json({ ok: false, error: 'Image not found.' });
+    }
+    const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    res.set('Content-Type', mime);
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.send(Buffer.from(match[2], 'base64'));
+  } catch {
+    return res.status(404).json({ ok: false, error: 'Image not available.' });
+  }
+});
+
 // Meta Webhook Verification Handshake
 app.get('/api/webhooks/:channel', async (req, res) => {
   const channel = req.params.channel;
@@ -2743,8 +3174,18 @@ app.get('/api/webhooks/:channel', async (req, res) => {
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
-  const expectedToken = (await getEffectiveMetaCredentials()).webhookVerifyToken;
-  if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+  const configuredTokens = await listConfiguredMetaWebhookVerifyTokens();
+  const tokenMatched = Boolean(
+    mode === 'subscribe' && typeof token === 'string' && configuredTokens.includes(token)
+  );
+  if (channel === 'messenger') {
+    await appendMessengerWebhookDiag({
+      stage: tokenMatched ? 'verify_ok' : 'verify_failed',
+      signatureValid: false,
+      pageIds: [],
+    });
+  }
+  if (tokenMatched) {
     return res.status(200).send(String(challenge ?? ''));
   }
   return res.status(403).json({ error: 'Webhook verification failed.' });
@@ -2757,24 +3198,91 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
     return res.status(404).json({ ok: false, error: 'Unsupported webhook channel.' });
   }
   const signature = req.header('x-hub-signature-256');
-  const appSecret = (await getEffectiveMetaCredentials()).appSecret;
-  if (!appSecret) {
+  const appSecrets = await listConfiguredMetaAppSecrets();
+  const rawBody = req.rawBody ?? JSON.stringify(req.body);
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    object?: string;
+    entry?: { id?: string; time?: number; messaging?: unknown[] }[];
+  };
+  const pageIds = Array.isArray(body.entry)
+    ? Array.from(new Set(body.entry.map((e) => String(e?.id || '').trim()).filter(Boolean)))
+    : [];
+  const eventCount = Array.isArray(body.entry)
+    ? body.entry.reduce(
+        (sum, e) => sum + (Array.isArray(e?.messaging) ? e!.messaging!.length : 0),
+        0
+      )
+    : 0;
+
+  if (appSecrets.length === 0) {
+    if (channel === 'messenger') {
+      await appendMessengerWebhookDiag({
+        stage: 'app_secret_missing',
+        signatureValid: false,
+        pageIds,
+        events: eventCount,
+      });
+    }
     return res.status(500).json({ error: 'Meta App Secret is not configured on the server.' });
   }
-  if (!(await verifyMetaWebhookSignature(req.rawBody ?? JSON.stringify(req.body), signature, appSecret))) {
+  let signatureValid = false;
+  for (const secret of appSecrets) {
+    if (await verifyMetaWebhookSignature(rawBody, signature, secret)) {
+      signatureValid = true;
+      break;
+    }
+  }
+  if (!signatureValid) {
+    if (channel === 'messenger') {
+      await appendMessengerWebhookDiag({
+        stage: 'invalid_signature',
+        signatureValid: false,
+        pageIds,
+        events: eventCount,
+      });
+    }
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
 
   if (channel === 'messenger') {
-    const summary = await processMetaMessengerWebhookPayload(req.body);
-    return res.status(200).json({
-      ok: true,
-      processed: true,
-      ...summary,
-    });
+    try {
+      const summary = await processMetaMessengerWebhookPayload(body);
+      let stage: MessengerWebhookDiagStage = 'ignored_no_message';
+      if (summary.processedMessages > 0) {
+        if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
+        else if (summary.errors.length > 0) stage = 'message_stored_error';
+        else stage = 'message_stored_ai_skipped';
+      } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
+      else if (summary.deduplicatedEvents > 0) stage = 'duplicate_event';
+      await appendMessengerWebhookDiag({
+        stage,
+        signatureValid: true,
+        pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+        events: eventCount,
+        processedMessages: summary.processedMessages,
+        aiRepliesSent: summary.aiRepliesSent,
+        aiRepliesSkipped: summary.aiRepliesSkipped,
+        error: summary.errors[0] || summary.skipReason,
+      });
+      return res.status(200).json({
+        ok: true,
+        processed: true,
+        ...summary,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Webhook processing failed.';
+      await appendMessengerWebhookDiag({
+        stage: 'processing_exception',
+        signatureValid: true,
+        pageIds,
+        events: eventCount,
+        error: message,
+      });
+      return res.status(500).json({ ok: false, error: message });
+    }
   }
 
-  const result = await processMetaChannelWebhookPayload(channel, req.body);
+  const result = await processMetaChannelWebhookPayload(channel, body);
   return res.status(200).json(result);
 });
 

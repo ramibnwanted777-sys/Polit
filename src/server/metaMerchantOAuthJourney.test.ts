@@ -138,6 +138,7 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
         return json({
           data: [
             { permission: 'pages_show_list', status: 'granted' },
+            { permission: 'pages_read_engagement', status: 'granted' },
             { permission: 'instagram_basic', status: 'granted' },
             { permission: 'instagram_manage_messages', status: 'declined' },
             { permission: 'pages_manage_metadata', status: 'granted' },
@@ -149,6 +150,7 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
           'pages_show_list',
           'pages_messaging',
           'pages_manage_metadata',
+          'pages_read_engagement',
           'instagram_basic',
           'instagram_manage_messages',
           'business_management',
@@ -370,8 +372,8 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
     assert.equal(before.status, 400);
     const beforeJson = (await before.json()) as { ok: boolean; blockerCode?: string; error: string };
     assert.equal(beforeJson.blockerCode, 'platform_meta_not_configured');
-    assert.match(beforeJson.error, /platform owner/i);
-    assert.match(beforeJson.error, /Super Admin/i);
+    assert.match(beforeJson.error, /Meta App setup is incomplete/i);
+    assert.match(beforeJson.error, /Store Meta App Settings/i);
 
     const merchantCannotSaveConfig = await workerApp.request('http://localhost/api/admin/meta/config', {
       method: 'POST',
@@ -736,7 +738,7 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
         headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': 'sha256=deadbeef' },
         body: payload,
       });
-      assert.equal(bad.status, 401);
+      assert.equal(bad.status, 401, await bad.clone().text());
       const good = await workerApp.request(`http://localhost/api/webhooks/${channel}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': `sha256=${sig}` },

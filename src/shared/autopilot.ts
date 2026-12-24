@@ -809,7 +809,8 @@ export type ImportColumnField =
   | 'stockQuantity'
   | 'sizes'
   | 'colors'
-  | 'description';
+  | 'description'
+  | 'imageUrl';
 
 export type ImportColumnMap = Partial<Record<ImportColumnField, number>>;
 
@@ -824,6 +825,7 @@ export interface ParsedImportRow {
   sizes: string[];
   colors: string[];
   description: string;
+  imageUrl?: string;
   warnings: string[];
   errors: string[];
   isDuplicate: boolean;
@@ -910,6 +912,15 @@ export function autoDetectImportColumns(headers: string[]): ImportColumnMap {
       map.colors = idx;
     } else if (map.description === undefined && (h.includes('desc') || h.includes('وصف'))) {
       map.description = idx;
+    } else if (
+      map.imageUrl === undefined &&
+      (h.includes('image') ||
+        h.includes('photo') ||
+        h.includes('img') ||
+        h.includes('صورة') ||
+        h.includes('صور'))
+    ) {
+      map.imageUrl = idx;
     }
   });
   return map;
@@ -991,6 +1002,7 @@ export function parseProductImportText(
       .map((c) => c.trim())
       .filter(Boolean);
     const description = get('description');
+    const imageUrl = get('imageUrl') || undefined;
 
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -1027,6 +1039,7 @@ export function parseProductImportText(
       sizes,
       colors,
       description,
+      ...(imageUrl ? { imageUrl } : {}),
       warnings,
       errors,
       isDuplicate,

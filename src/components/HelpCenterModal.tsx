@@ -161,7 +161,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
     >
       <div className="space-y-4">
         {/* Quick "Show me how" + Search */}
-        <div className="flex flex-col sm:flex-row gap-2 sm:items-center justify-between p-3.5 rounded-xl bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/10 border border-[#FF7A36]/30">
+        <div className="flex flex-col sm:flex-row gap-2 sm:items-center justify-between p-3.5 rounded-xl bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10 border border-[#7C3AED]/30">
           <div className="text-xs text-[#172033] dark:text-[#F8FAFC]">
             <div className="font-bold">
               {language === 'ar'
@@ -218,7 +218,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
               onClick={() => setTab(item.id)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                 tab === item.id
-                  ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                  ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                   : 'text-[#667085] dark:text-[#A8B3C7]'
               }`}
             >
@@ -248,7 +248,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                         onClose();
                         onNavigate(faq.targetSection);
                       }}
-                      className="text-[11px] font-semibold text-[#FF7A36] hover:underline shrink-0 cursor-pointer"
+                      className="text-[11px] font-semibold text-[#7C3AED] hover:underline shrink-0 cursor-pointer"
                     >
                       {language === 'ar' ? 'افتح القسم' : 'Open'}
                     </button>
@@ -313,7 +313,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
-                      <BookOpen className="w-3.5 h-3.5 text-[#FF7A36] shrink-0" />
+                      <BookOpen className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
                       <span className="truncate">{lesson.title[language]}</span>
                     </div>
                     <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-1">
@@ -387,7 +387,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                 <Button
                   size="sm"
                   variant="outline"
-                  icon={<Sparkles className="w-3.5 h-3.5 text-[#FF7A36]" />}
+                  icon={<Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />}
                   onClick={() => {
                     onClose();
                     onNavigate('setup_assistant');

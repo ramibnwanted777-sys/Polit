@@ -11,20 +11,45 @@ import type {
 } from '../shared/types';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import {
+  claimWebhookEvent,
+  completeWebhookEvent,
   fetchFacebookSenderProfile,
   findConnectionByPageId,
   getChannelConnectionRecord,
   registerWebhookEventId,
+  sendMessengerImageMessage,
   sendOfficialChannelMessage,
 } from './channelAdapters';
+import {
+  buildConversationMemoryPrompt,
+  describeOrderDraft,
+  orderDraftSignature,
+  refreshConversationMemory,
+  saveConversationMemory,
+  type ConversationMemory,
+} from './conversationMemory';
+import {
+  BUSINESS_AI_DEFAULT_MODELS,
+  runAssignedBusinessAiChat,
+  type BusinessAiProviderId,
+} from './businessAiAssignment';
+import { getBusinessProviderKeys } from './cryptoVault';
+import { getAppUrl } from './metaOAuth';
 import {
   getServerDoc,
   resetInMemoryServerStoreForTest,
   setServerDoc,
 } from './firestoreRest';
-import { buildGroundedSystemInstruction, runPlatformAiChat } from './platformAiManager';
-import { analyzeProductImageWithGemini, fetchSafeRemoteAttachment } from './providers';
-import { enforceBusinessSubscription } from './superAdminSystem';
+import {
+  analyzeCustomerImage,
+  buildGroundedSystemInstruction,
+  runPlatformAiChat,
+} from './platformAiManager';
+import {
+  fetchSafeRemoteAttachment,
+  invokeProviderChat,
+} from './providers';
+import { createStoreNotification, enforceBusinessSubscription } from './superAdminSystem';
 import { transcribeVoiceAudio } from './voiceService';
 
 const STORE_CONTEXTS_COLLECTION = 'storeContexts';
@@ -257,10 +282,12 @@ export async function recordAndSendMessengerReply(params: {
   senderType: 'human' | 'ai';
   providerUsed?: string;
   explanation?: string;
+  imageUrl?: string;
 }): Promise<{
   ok: boolean;
   message?: Message;
   conversation?: Conversation;
+  inbox?: BusinessMessengerInbox;
   error?: string;
 }> {
   const sendRes = await sendOfficialChannelMessage({
@@ -296,6 +323,7 @@ export async function recordAndSendMessengerReply(params: {
     idempotencyKey: sendRes.externalMessageId,
     providerUsed: params.providerUsed,
     explanation: params.explanation,
+    ...(params.imageUrl ? { imageUrl: params.imageUrl } : {}),
     createdAt: now,
   };
 
@@ -315,6 +343,7 @@ export async function recordAndSendMessengerReply(params: {
     ok: sendRes.ok,
     message: msg,
     conversation: conv,
+    inbox,
     error: sendRes.error,
   };
 }
@@ -361,6 +390,336 @@ export interface WebhookProcessingSummary {
   aiRepliesSent: number;
   aiRepliesSkipped: number;
   errors: string[];
+  skipReason?: string;
+}
+
+function foldForMatch(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي');
+}
+
+function compactForMatch(input: string): string {
+  return foldForMatch(input).replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function matchProductsInText(text: string | undefined, products: Product[] | undefined): Product[] {
+  const folded = foldForMatch(text || '');
+  const compact = compactForMatch(text || '');
+  if (!folded.trim()) return [];
+  return (products ?? []).filter((p) => {
+    const name = foldForMatch((p.name || '').trim());
+    const compactName = compactForMatch(p.name || '');
+    const sku = foldForMatch((p.sku || '').trim());
+    const compactSku = compactForMatch(p.sku || '');
+    if (name.length >= 3 && folded.includes(name)) return true;
+    if (compactName.length >= 3 && compact.includes(compactName)) return true;
+    if (sku.length >= 3 && folded.includes(sku)) return true;
+    if (compactSku.length >= 3 && compact.includes(compactSku)) return true;
+    return false;
+  });
+}
+
+/** Detects when the customer explicitly asks for a product photo/image. */
+export function customerAskedForImage(text: string | undefined): boolean {
+  const raw = (text || '').trim().toLowerCase();
+  if (!raw) return false;
+  if (/[\u0600-\u06ff]/.test(raw)) {
+    return /(صورة|صوره|صورلي|صورني|صورتها|صورتهم|تصويرة|تصويره|وريني|ورينى|وريه|وريهم|الصور|صور|نشوف|نشوفو|نشوفها|شوفلي|شوف|نبغي\s+نشوف|نحب\s+نشوف|ابعثلي|ابعثها)/.test(
+      raw
+    );
+  }
+  return /\b(photo|photos|image|images|picture|pictures|pic|pics|show\s+me|show\s+us|show\s+it|show\s+the\s+product|see\s+the\s+product|montre|montrez|je\s+veux\s+voir|voir\s+le\s+produit|envoie[z]?(?:-|\s)?moi\s+(?:la\s+|une\s+)?(?:photo|image)|send\s+me\s+(?:the\s+|a\s+)?(?:photo|image|picture))\b/i.test(
+    raw
+  );
+}
+
+/** Uses the public request origin when present, so image links never point at localhost. */
+function resolvePublicBaseUrl(origin?: string): string {
+  const clean = (origin || '').trim();
+  if (/^https:\/\//i.test(clean)) return clean.replace(/\/+$/, '');
+  return getAppUrl().replace(/\/+$/, '');
+}
+
+/** Builds a public HTTPS image URL that Messenger can fetch (device images are stored as data URLs). */
+function productImagePublicUrl(
+  businessId: string,
+  product: Product | undefined,
+  baseUrl?: string,
+  imageIndex = 0
+): string | undefined {
+  if (!product) return undefined;
+  const gallery = [product.imageUrl, ...(product.images ?? [])]
+    .map((u) => (u || '').trim())
+    .filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+  const raw = (gallery[imageIndex] || '').trim();
+  if (!raw) return undefined;
+  if (/^https:\/\//i.test(raw)) return raw;
+  if (/^data:image\//i.test(raw)) {
+    const base = (baseUrl || getAppUrl()).replace(/\/+$/, '');
+    const suffix = imageIndex > 0 ? `?i=${imageIndex}` : '';
+    return `${base}/api/media/product-image/${encodeURIComponent(
+      businessId
+    )}/${encodeURIComponent(product.id)}${suffix}`;
+  }
+  return undefined;
+}
+
+/** All sendable catalog image URLs for a product (up to maxImages), in gallery order. */
+function productImagePublicUrls(
+  businessId: string,
+  product: Product | undefined,
+  baseUrl?: string,
+  maxImages = 3
+): string[] {
+  if (!product) return [];
+  const urls: string[] = [];
+  for (let i = 0; i < maxImages; i += 1) {
+    const url = productImagePublicUrl(businessId, product, baseUrl, i);
+    if (!url) break;
+    if (!urls.includes(url)) urls.push(url);
+  }
+  return urls;
+}
+
+function findImageForReply(
+  replyText: string,
+  products: Product[] | undefined,
+  businessId: string,
+  baseUrl?: string
+): string | undefined {
+  return productImagePublicUrl(businessId, matchProductsInText(replyText, products)[0], baseUrl);
+}
+
+async function sendRecommendedMessengerImages(params: {
+  businessId: string;
+  recipientPsid: string;
+  replyText: string;
+  customerMessage?: string;
+  products: Product[] | undefined;
+  showProductImages?: boolean;
+  inbox?: BusinessMessengerInbox;
+  conversation?: Conversation;
+  baseUrl?: string;
+}): Promise<{ sent: number; errors: string[] }> {
+  const result = { sent: 0, errors: [] as string[] };
+  if (params.showProductImages === false) return result;
+  const askedForImage = customerAskedForImage(params.customerMessage);
+
+  // Match products named by the customer first, then products named in the AI reply.
+  const selected: Product[] = [];
+  const seen = new Set<string>();
+  for (const p of [
+    ...matchProductsInText(params.customerMessage, params.products),
+    ...matchProductsInText(params.replyText, params.products),
+  ]) {
+    if (!seen.has(p.id)) {
+      seen.add(p.id);
+      selected.push(p);
+    }
+  }
+
+  // Customer asked for a photo without naming a product: use the only product if the store has one.
+  if (askedForImage && selected.length === 0) {
+    const withImage = (params.products ?? []).filter((p) =>
+      productImagePublicUrl(params.businessId, p, params.baseUrl)
+    );
+    if (withImage.length === 1) selected.push(withImage[0]);
+  }
+
+  // Send the full gallery of the primary match (up to 3 photos), then extra matched products.
+  const matched: string[] = [];
+  const pushUrl = (url: string | undefined) => {
+    if (url && !matched.includes(url) && matched.length < 3) matched.push(url);
+  };
+  if (selected.length > 0) {
+    const primaryUrls = productImagePublicUrls(params.businessId, selected[0], params.baseUrl, 3);
+    if (primaryUrls.length > 1) {
+      primaryUrls.forEach(pushUrl);
+      selected.slice(1).forEach((p) => pushUrl(productImagePublicUrl(params.businessId, p, params.baseUrl)));
+    } else {
+      selected.forEach((p) => {
+        productImagePublicUrls(params.businessId, p, params.baseUrl, 1).forEach(pushUrl);
+      });
+    }
+  }
+
+  const inbox = params.inbox ?? (await getBusinessMessengerInbox(params.businessId));
+  const conv =
+    params.conversation ??
+    inbox.conversations.find(
+      (c) => c.channel === 'messenger' && c.externalParticipantId === params.recipientPsid
+    );
+  if (!conv) return result;
+
+  if (matched.length === 0) {
+    if (askedForImage) {
+      const reason =
+        'Customer asked for a product photo, but no matching product with a photo was found in the catalog.';
+      conv.lastError = reason;
+      inbox.updatedAt = new Date().toISOString();
+      await saveBusinessMessengerInbox(inbox);
+      result.errors.push(reason);
+    }
+    return result;
+  }
+
+  let changed = false;
+  for (const imageUrl of matched) {
+    const sent = await sendMessengerImageMessage({
+      businessId: params.businessId,
+      recipientId: params.recipientPsid,
+      imageUrl,
+    });
+    const now = new Date().toISOString();
+    if (!sent.ok) {
+      const reason = `Product photo could not be sent to Messenger: ${sent.error || 'unknown error'}`;
+      result.errors.push(reason);
+      conv.lastError = reason;
+      conv.messages.push({
+        id: `msg_${Date.now()}_${randomHex(3)}`,
+        businessId: params.businessId,
+        conversationId: conv.id,
+        senderType: 'ai',
+        text: 'Product photo',
+        imageUrl,
+        deliveryStatus: 'failed',
+        deliveryError: sent.error,
+        providerUsed: 'platform_ai',
+        createdAt: now,
+      });
+      conv.updatedAt = now;
+      inbox.updatedAt = now;
+      changed = true;
+      continue;
+    }
+    conv.messages.push({
+      id: `msg_${Date.now()}_${randomHex(3)}`,
+      businessId: params.businessId,
+      conversationId: conv.id,
+      senderType: 'ai',
+      text: 'Product photo',
+      imageUrl,
+      deliveryStatus: 'sent',
+      idempotencyKey: sent.externalMessageId,
+      providerUsed: 'platform_ai',
+      createdAt: now,
+    });
+    conv.lastMessage = 'Product photo';
+    conv.updatedAt = now;
+    inbox.updatedAt = now;
+    result.sent += 1;
+    changed = true;
+  }
+  if (changed) {
+    await saveBusinessMessengerInbox(inbox);
+  }
+  return result;
+}
+
+async function generateMessengerAiReply(params: {
+  businessId: string;
+  systemInstruction: string;
+  userPrompt: string;
+  conversationHistory: { role: 'user' | 'model'; text: string }[];
+  source: string;
+}): Promise<{ ok: boolean; text?: string; providerUsed: string; error?: string }> {
+  const assigned = await runAssignedBusinessAiChat({
+    businessId: params.businessId,
+    systemInstruction: params.systemInstruction,
+    userPrompt: params.userPrompt,
+    conversationHistory: params.conversationHistory,
+  }).catch(
+    (): { configured: boolean; ok: false; text?: string; providerId?: BusinessAiProviderId; error?: string } => ({
+      configured: false,
+      ok: false,
+    })
+  );
+  if (assigned.ok && assigned.text) {
+    return {
+      ok: true,
+      text: assigned.text,
+      providerUsed: assigned.providerId || 'business_ai',
+    };
+  }
+
+  // Store owner's own AI provider keys (saved from the AI Providers page).
+  // One batch read finds all saved keys; stores without keys spend no provider call.
+  const providerIds = Object.keys(BUSINESS_AI_DEFAULT_MODELS);
+  const ownKeys = await getBusinessProviderKeys(params.businessId, providerIds).catch(
+    () => ({}) as Record<string, string | null>
+  );
+  for (const providerId of providerIds) {
+    const apiKey = ownKeys[providerId];
+    if (!apiKey) continue;
+    const ownResult = await invokeProviderChat({
+      businessId: params.businessId,
+      providerId: providerId as BusinessAiProviderId,
+      model: BUSINESS_AI_DEFAULT_MODELS[providerId as BusinessAiProviderId],
+      systemInstruction: params.systemInstruction,
+      userPrompt: params.userPrompt,
+      conversationHistory: params.conversationHistory,
+      overrideApiKey: apiKey,
+      // No retries: one failed free provider must not burn the Worker subrequest budget.
+      maxRetries: 0,
+    }).catch(() => null);
+    if (ownResult?.ok && ownResult.text) {
+      return { ok: true, text: ownResult.text, providerUsed: providerId };
+    }
+  }
+
+  const aiResult = await runPlatformAiChat({
+    businessId: params.businessId,
+    systemInstruction: params.systemInstruction,
+    userPrompt: params.userPrompt,
+    conversationHistory: params.conversationHistory,
+    requestType: 'auto_reply',
+    source: params.source,
+    maxRetries: 0,
+  });
+  if (aiResult.ok && aiResult.text) {
+    return { ok: true, text: aiResult.text, providerUsed: 'platform_ai' };
+  }
+  return {
+    ok: false,
+    providerUsed: 'platform_ai',
+    error:
+      aiResult.error || assigned.error || 'AI service unavailable for auto-reply.',
+  };
+}
+
+async function maybeNotifyOrderDraft(params: {
+  businessId: string;
+  conv: Conversation;
+  memory: ConversationMemory;
+  draftBecameReady: boolean;
+  language: Language;
+}): Promise<void> {
+  const draft = params.memory.orderDraft;
+  if (!draft || !draft.readyForApproval) return;
+  const sig = orderDraftSignature(draft);
+  if (params.memory.lastNotifiedDraftSignature === sig) return;
+  params.memory.lastNotifiedDraftSignature = sig;
+  await saveConversationMemory(params.memory).catch(() => {});
+  const title =
+    params.language === 'ar'
+      ? 'مسودة طلب جديدة جاهزة للمراجعة'
+      : params.language === 'fr'
+      ? 'Nouveau brouillon de commande prêt à vérifier'
+      : 'New order draft ready for review';
+  const body = `${params.conv.customerName}${draft.phone ? ` · ${draft.phone}` : ''} — ${describeOrderDraft(
+    draft,
+    params.language
+  )}`;
+  await createStoreNotification({
+    businessId: params.businessId,
+    category: 'order_draft',
+    title,
+    body,
+  }).catch(() => {});
 }
 
 function buildFallbackKnowledge(businessId: string, pageName: string): BusinessKnowledge {
@@ -383,8 +742,10 @@ function buildFallbackKnowledge(businessId: string, pageName: string): BusinessK
 }
 
 export async function processMetaMessengerWebhookPayload(
-  payload: MetaWebhookPayload
+  payload: MetaWebhookPayload,
+  options?: { origin?: string }
 ): Promise<WebhookProcessingSummary> {
+  const publicBaseUrl = resolvePublicBaseUrl(options?.origin);
   const summary: WebhookProcessingSummary = {
     processedMessages: 0,
     deduplicatedEvents: 0,
@@ -444,7 +805,10 @@ export async function processMetaMessengerWebhookPayload(
       );
       const eventKey = mid ? `messenger:mid:${mid}` : `messenger:evt:${fallbackHash}`;
 
-      if (!(await registerWebhookEventId(eventKey))) {
+      // Atomic claim before any work: concurrent Worker executions and Meta retries
+      // for the same event cannot both process it. Terminal events stay deduplicated.
+      const claim = await claimWebhookEvent(eventKey);
+      if (!claim.claimed) {
         summary.deduplicatedEvents += 1;
         continue;
       }
@@ -455,6 +819,8 @@ export async function processMetaMessengerWebhookPayload(
         getStoreContext(businessId),
       ]);
 
+      let voiceTranscription: string | undefined;
+      let transcriptionStatus: 'transcribed' | 'failed' | 'unavailable' | undefined;
       // Transcribe incoming audio attachment before saving customer message
       if (firstAudio?.payload?.url) {
         const downloadedAudio = await fetchSafeRemoteAttachment(firstAudio.payload.url, {
@@ -471,13 +837,22 @@ export async function processMetaMessengerWebhookPayload(
           });
           if (sttRes.ok && (sttRes.result?.normalizedText || sttRes.result?.text)) {
             const transcriptText = sttRes.result.normalizedText || sttRes.result.text || '';
+            voiceTranscription = transcriptText;
+            transcriptionStatus = 'transcribed';
             rawText = evt.message?.text?.trim()
               ? `${evt.message.text.trim()}\n[Voice Note]: ${transcriptText}`
               : `[Voice Note]: ${transcriptText}`;
           } else {
+            if (sttRes.error) summary.errors.push(`Voice note transcription failed: ${sttRes.error}`);
+            transcriptionStatus = sttRes.error ? 'failed' : 'unavailable';
             rawText = evt.message?.text?.trim()
               ? `${evt.message.text.trim()}\n[Voice Note could not be transcribed automatically]`
               : '[Customer sent audio — automatic transcription unavailable]';
+          }
+        } else {
+          transcriptionStatus = 'unavailable';
+          if (downloadedAudio.error) {
+            summary.errors.push(`Voice note download failed: ${downloadedAudio.error}`);
           }
         }
       }
@@ -506,28 +881,79 @@ export async function processMetaMessengerWebhookPayload(
         text: rawText,
         deliveryStatus: 'delivered',
         idempotencyKey: eventKey,
+        ...(firstAudio
+          ? {
+              mediaType: 'audio' as const,
+              mediaUrl: firstAudio.payload?.url,
+              transcription: voiceTranscription,
+              transcriptionStatus: transcriptionStatus || 'unavailable',
+            }
+          : !firstAudio && firstImage
+          ? { mediaType: 'image' as const, mediaUrl: firstImage.payload?.url }
+          : {}),
         createdAt: nowIso,
       };
 
-      conv.messages.push(customerMsg);
-      conv.lastMessage = customerMsg.text;
-      conv.unreadCount += 1;
-      conv.status = 'open';
-      conv.updatedAt = new Date().toISOString();
-      inbox.updatedAt = conv.updatedAt;
-      inbox.conversations.sort(
-        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      );
-      await saveBusinessMessengerInbox(inbox);
+      const alreadyStored = conv.messages.some((m) => m.idempotencyKey === eventKey);
+      if (!alreadyStored) {
+        conv.messages.push(customerMsg);
+        conv.lastMessage = customerMsg.text;
+        conv.unreadCount += 1;
+        conv.status = 'open';
+        conv.updatedAt = new Date().toISOString();
+        inbox.updatedAt = conv.updatedAt;
+        inbox.conversations.sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+        await saveBusinessMessengerInbox(inbox);
+      }
       summary.processedMessages += 1;
+      // Record the terminal result at every exit below. A crash leaves the claim
+      // 'claimed' so Meta can retry after the stale window; a completed event is
+      // never processed twice (no duplicate replies or duplicate orders).
+      let eventFinalized = false;
+      const markEventHandled = async (result: {
+        status: 'done' | 'failed';
+        replyDelivery?: 'sent' | 'failed' | 'skipped' | 'none';
+        note?: string;
+      }) => {
+        if (eventFinalized) return;
+        eventFinalized = true;
+        await completeWebhookEvent(eventKey, result).catch(() => {});
+      };
+      const customerMessageIndex = conv.messages.findIndex((m) => m.idempotencyKey === eventKey);
+      const alreadyReplied =
+        alreadyStored &&
+        customerMessageIndex >= 0 &&
+        conv.messages
+          .slice(customerMessageIndex + 1)
+          .some(
+            (m) =>
+              (m.senderType === 'ai' || m.senderType === 'human') &&
+              m.deliveryStatus !== 'failed'
+          );
+      if (alreadyReplied) {
+        await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: 'already_replied' });
+        continue;
+      }
 
+      // The per-channel switch (Integrations → Messenger / Inbox) is the consent for
+      // Messenger auto-replies. The AI Employee "autoReply" default must not silently
+      // block a channel the store owner explicitly switched on.
       const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
-      const aiSettingsEnabled =
-        !storeCtx?.aiSettings ||
-        (storeCtx.aiSettings.enabled !== false && storeCtx.aiSettings.autoReply !== false);
+      const aiSettingsEnabled = !storeCtx?.aiSettings || storeCtx.aiSettings.enabled !== false;
 
       if (!aiEnabledGlobal || conv.aiPaused || !aiSettingsEnabled) {
+        const skipReason = !aiEnabledGlobal
+          ? 'AI auto-reply is OFF for the Messenger channel.'
+          : conv.aiPaused
+          ? 'AI is paused for this conversation.'
+          : 'AI Employee is disabled in AI settings.';
+        conv.lastError = skipReason;
+        await saveBusinessMessengerInbox(inbox);
+        summary.skipReason = skipReason;
         summary.aiRepliesSkipped += 1;
+        await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: skipReason });
         continue;
       }
 
@@ -536,6 +962,11 @@ export async function processMetaMessengerWebhookPayload(
         conv.lastError = subscriptionCheck.errorMessage;
         await saveBusinessMessengerInbox(inbox);
         summary.aiRepliesSkipped += 1;
+        summary.errors.push(
+          subscriptionCheck.errorMessage ||
+            `AI reply blocked by subscription (${subscriptionCheck.reasonCode}).`
+        );
+        await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: 'subscription_blocked' });
         continue;
       }
 
@@ -550,7 +981,8 @@ export async function processMetaMessengerWebhookPayload(
           const categories = Array.from(
             new Set((storeCtx?.products ?? []).map((p) => p.category).filter(Boolean))
           );
-          const visionRes = await analyzeProductImageWithGemini({
+          const visionRes = await analyzeCustomerImage({
+            businessId,
             imageBase64: downloadedImage.base64,
             mimeType: downloadedImage.mimeType,
             catalogCategories: categories,
@@ -565,24 +997,60 @@ export async function processMetaMessengerWebhookPayload(
                 showPrices: storeCtx?.aiSettings?.showProductPrices !== false,
               }
             );
-            visualSearchContext = visualMatch.promptContext;
+            const attrs = visionRes.attributes;
+            const imageSummaryLines = [
+              `Visual Product Search: Customer sent a photo. Analyzed image: category="${
+                attrs.category || 'unknown'
+              }", colors=[${attrs.colors.join(', ')}]${
+                attrs.description ? `, description="${attrs.description}"` : ''
+              }.`,
+              visualMatch.promptContext,
+            ];
+            visualSearchContext = imageSummaryLines.join('\n');
           } else {
+            if (visionRes.error) summary.errors.push(`Image recognition failed: ${visionRes.error}`);
             visualSearchContext =
-              'Visual Product Search: Customer sent an image, but automatic visual matching failed or is unavailable. Do NOT guess the product; ask politely for the product name or code.';
+              'Visual Product Search: Customer sent an image, but automatic image recognition is unavailable right now. Do NOT guess the product; politely ask the customer for the product name or code.';
           }
+        } else {
+          if (downloadedImage.error) summary.errors.push(`Customer image download failed: ${downloadedImage.error}`);
         }
       }
 
       const knowledge =
         storeCtx?.knowledge || buildFallbackKnowledge(businessId, connection.accountName);
+      const conversationLanguage: Language =
+        storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
+      // Persistent conversation memory + server-priced order draft survive restarts.
+      let conversationMemoryContext = '';
+      try {
+        const memResult = await refreshConversationMemory({
+          businessId,
+          conversation: conv,
+          products: storeCtx?.products,
+          deliveryAreas: storeCtx?.deliveryAreas,
+        });
+        conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+        await saveBusinessMessengerInbox(inbox);
+        await maybeNotifyOrderDraft({
+          businessId,
+          conv,
+          memory: memResult.memory,
+          draftBecameReady: memResult.draftBecameReady,
+          language: conversationLanguage,
+        });
+      } catch {
+        // Memory is best-effort and must never block the reply.
+      }
       const systemInstruction = buildGroundedSystemInstruction({
-        language: storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar',
+        language: conversationLanguage,
         products: storeCtx?.products ?? [],
         knowledge,
         aiSettings: storeCtx?.aiSettings,
         deliveryAreas: storeCtx?.deliveryAreas,
         customerMessage: rawText,
         visualSearchContext,
+        conversationMemoryContext,
       });
 
       const recentHistory = conv.messages
@@ -594,12 +1062,11 @@ export async function processMetaMessengerWebhookPayload(
           text: m.text,
         }));
 
-      const aiResult = await runPlatformAiChat({
+      const aiResult = await generateMessengerAiReply({
         businessId,
         systemInstruction,
         userPrompt: rawText,
         conversationHistory: recentHistory,
-        requestType: 'auto_reply',
         source: 'messenger_webhook',
       });
 
@@ -608,16 +1075,22 @@ export async function processMetaMessengerWebhookPayload(
         await saveBusinessMessengerInbox(inbox);
         summary.aiRepliesSkipped += 1;
         if (aiResult.error) summary.errors.push(aiResult.error);
+        // 'failed' lets a later Meta retry try the reply again (no send happened).
+        await markEventHandled({ status: 'failed', replyDelivery: 'none', note: aiResult.error });
         continue;
       }
 
+      const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
       const sendOutcome = await recordAndSendMessengerReply({
         businessId,
         recipientPsid: senderPsid,
         conversationId: conv.id,
         text: aiResult.text,
         senderType: 'ai',
-        providerUsed: 'platform_ai',
+        providerUsed: aiResult.providerUsed,
+        imageUrl: showProductImages
+          ? findImageForReply(aiResult.text, storeCtx?.products, businessId, publicBaseUrl)
+          : undefined,
         explanation: visualSearchContext
           ? 'Automated Messenger reply grounded in visual catalog matching, store prices, and policies.'
           : 'Automated Messenger reply grounded in store products, prices, and policies.',
@@ -625,13 +1098,194 @@ export async function processMetaMessengerWebhookPayload(
 
       if (sendOutcome.ok) {
         summary.aiRepliesSent += 1;
+        const imageOutcome = await sendRecommendedMessengerImages({
+          businessId,
+          recipientPsid: senderPsid,
+          replyText: aiResult.text,
+          customerMessage: rawText,
+          products: storeCtx?.products,
+          showProductImages,
+          inbox: sendOutcome.inbox,
+          conversation: sendOutcome.conversation,
+          baseUrl: publicBaseUrl,
+        });
+        summary.errors.push(...imageOutcome.errors);
       } else if (sendOutcome.error) {
         summary.errors.push(sendOutcome.error);
       }
+      // A sent reply (or a definite Meta send failure) is terminal so a webhook
+      // retry never sends the same AI response twice. Merchants can retry manually.
+      await markEventHandled({
+        status: 'done',
+        replyDelivery: sendOutcome.ok ? 'sent' : 'failed',
+        note: sendOutcome.ok ? undefined : sendOutcome.error,
+      });
     }
   }
 
   return summary;
+}
+
+export async function retryMessengerAiReply(params: {
+  businessId: string;
+  conversationId: string;
+  origin?: string;
+}): Promise<{
+  ok: boolean;
+  alreadyReplied?: boolean;
+  text?: string;
+  providerUsed?: string;
+  error?: string;
+  conversation?: Conversation;
+}> {
+  const inbox = await getBusinessMessengerInbox(params.businessId);
+  const conv = inbox.conversations.find((c) => c.id === params.conversationId);
+  if (!conv) return { ok: false, error: 'Conversation not found.' };
+
+  let lastCustomerIndex = -1;
+  for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
+    if (conv.messages[i].senderType === 'customer') {
+      lastCustomerIndex = i;
+      break;
+    }
+  }
+  if (lastCustomerIndex < 0) {
+    return { ok: false, error: 'No customer message found in this conversation.' };
+  }
+  const alreadyReplied = conv.messages
+    .slice(lastCustomerIndex + 1)
+    .some(
+      (m) =>
+        (m.senderType === 'ai' || m.senderType === 'human') &&
+        m.deliveryStatus !== 'failed'
+    );
+  if (alreadyReplied) {
+    if (conv.lastError) {
+      conv.lastError = undefined;
+      await saveBusinessMessengerInbox(inbox);
+    }
+    return { ok: true, alreadyReplied: true, conversation: conv };
+  }
+
+  const [latestConn, storeCtx] = await Promise.all([
+    getChannelConnectionRecord(params.businessId, 'messenger'),
+    getStoreContext(params.businessId),
+  ]);
+  const aiEnabled = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
+  const aiSettingsEnabled = !storeCtx?.aiSettings || storeCtx.aiSettings.enabled !== false;
+  if (!aiEnabled || conv.aiPaused || !aiSettingsEnabled) {
+    const skipReason = !aiEnabled
+      ? 'AI auto-reply is OFF for the Messenger channel.'
+      : conv.aiPaused
+      ? 'AI is paused for this conversation.'
+      : 'AI Employee is disabled in AI settings.';
+    conv.lastError = skipReason;
+    await saveBusinessMessengerInbox(inbox);
+    return { ok: false, error: skipReason, conversation: conv };
+  }
+
+  const subscriptionCheck = await enforceBusinessSubscription(params.businessId, 'ai_reply');
+  if (!subscriptionCheck.allowed) {
+    const message = subscriptionCheck.errorMessage || 'AI reply blocked by subscription.';
+    conv.lastError = message;
+    await saveBusinessMessengerInbox(inbox);
+    return { ok: false, error: message, conversation: conv };
+  }
+
+  const customerMsg = conv.messages[lastCustomerIndex];
+  const knowledge =
+    storeCtx?.knowledge || buildFallbackKnowledge(params.businessId, latestConn?.accountName || '');
+  const conversationLanguage: Language =
+    storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
+  let conversationMemoryContext = '';
+  try {
+    const memResult = await refreshConversationMemory({
+      businessId: params.businessId,
+      conversation: conv,
+      products: storeCtx?.products,
+      deliveryAreas: storeCtx?.deliveryAreas,
+    });
+    conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+    await saveBusinessMessengerInbox(inbox);
+    await maybeNotifyOrderDraft({
+      businessId: params.businessId,
+      conv,
+      memory: memResult.memory,
+      draftBecameReady: memResult.draftBecameReady,
+      language: conversationLanguage,
+    });
+  } catch {
+    // Memory is best-effort and must never block the reply.
+  }
+  const systemInstruction = buildGroundedSystemInstruction({
+    language: conversationLanguage,
+    products: storeCtx?.products ?? [],
+    knowledge,
+    aiSettings: storeCtx?.aiSettings,
+    deliveryAreas: storeCtx?.deliveryAreas,
+    customerMessage: customerMsg.text,
+    conversationMemoryContext,
+  });
+  const recentHistory = conv.messages
+    .slice(0, lastCustomerIndex)
+    .filter((m) => m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
+    .slice(-8)
+    .map((m) => ({
+      role: (m.senderType === 'customer' ? 'user' : 'model') as 'user' | 'model',
+      text: m.text,
+    }));
+
+  const aiResult = await generateMessengerAiReply({
+    businessId: params.businessId,
+    systemInstruction,
+    userPrompt: customerMsg.text,
+    conversationHistory: recentHistory,
+    source: 'messenger_retry',
+  });
+  if (!aiResult.ok || !aiResult.text) {
+    const err = aiResult.error || 'AI service unavailable for auto-reply.';
+    conv.lastError = err;
+    await saveBusinessMessengerInbox(inbox);
+    return { ok: false, error: err, conversation: conv };
+  }
+
+  const recipientPsid = conv.externalParticipantId || '';
+  const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
+  const publicBaseUrl = resolvePublicBaseUrl(params.origin);
+  const sendOutcome = await recordAndSendMessengerReply({
+    businessId: params.businessId,
+    recipientPsid,
+    conversationId: conv.id,
+    text: aiResult.text,
+    senderType: 'ai',
+    providerUsed: aiResult.providerUsed,
+    imageUrl: showProductImages
+      ? findImageForReply(aiResult.text, storeCtx?.products, params.businessId, publicBaseUrl)
+      : undefined,
+    explanation: 'Automated Messenger reply regenerated for the latest customer message.',
+  });
+  let imageErrors: string[] = [];
+  if (sendOutcome.ok && recipientPsid) {
+    const imageOutcome = await sendRecommendedMessengerImages({
+      businessId: params.businessId,
+      recipientPsid,
+      replyText: aiResult.text,
+      customerMessage: customerMsg.text,
+      products: storeCtx?.products,
+      showProductImages,
+      inbox: sendOutcome.inbox,
+      conversation: sendOutcome.conversation,
+      baseUrl: publicBaseUrl,
+    });
+    imageErrors = imageOutcome.errors;
+  }
+  return {
+    ok: sendOutcome.ok,
+    text: aiResult.text,
+    providerUsed: aiResult.providerUsed,
+    error: sendOutcome.error || imageErrors[0],
+    conversation: sendOutcome.conversation,
+  };
 }
 
 export type IncomingMetaChannel = 'instagram' | 'whatsapp';

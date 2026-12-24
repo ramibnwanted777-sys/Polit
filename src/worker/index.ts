@@ -7,7 +7,17 @@ export default {
     env: WorkerEnv,
     ctx: WorkerExecutionContext
   ): Promise<Response> {
-    setWorkerEnv(env);
-    return workerApp.fetch(request, env, ctx);
+    // Freebuff Sites does not inject APP_URL vars, so derive the public origin
+    // from the incoming request when the variable is missing.
+    let resolvedEnv = env;
+    if (!env.APP_URL) {
+      try {
+        resolvedEnv = { ...env, APP_URL: new URL(request.url).origin };
+      } catch {
+        resolvedEnv = env;
+      }
+    }
+    setWorkerEnv(resolvedEnv);
+    return workerApp.fetch(request, resolvedEnv, ctx);
   },
 };

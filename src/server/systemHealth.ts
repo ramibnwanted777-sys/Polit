@@ -169,25 +169,30 @@ function buildEnvPresenceList(): {
   const encVal = (getEnvVar('API_KEY_ENCRYPTION_SECRET') || '').trim();
 
   const wifActive = fsDiag.hasWifBinding && fsDiag.mode === 'wif_federated_credentials';
+  const saActive = fsDiag.mode === 'service_account';
   const saNote = wifActive
     ? 'Not required: Direct WIF (FIRESTORE_GCP) is the active Firestore auth method.'
+    : saActive
+    ? 'Active Firestore auth method on this runtime (Google service account JWT).'
     : 'Legacy: not used by the Firestore REST client. Direct WIF is the supported auth method.';
 
   const variables: EnvVariablePresence[] = [
     {
       name: 'FIRESTORE_GCP',
       category: 'firestore',
-      classification: 'core_required',
-      required: true,
+      classification: saActive ? 'not_required_active_auth' : 'core_required',
+      required: !saActive,
       configured: fsDiag.hasWifBinding,
       note: fsDiag.hasWifBinding
         ? `Direct WIF binding active (${fsDiag.wifBindingDetails.pool}/${fsDiag.wifBindingDetails.provider})`
+        : saActive
+        ? 'Not required on this runtime: service account auth is active.'
         : 'Cloudflare Direct WIF federated_credentials binding required for live Firestore REST auth',
     },
     {
       name: 'FIREBASE_SERVICE_ACCOUNT_EMAIL',
       category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      classification: wifActive ? 'not_required_active_auth' : saActive ? 'core_required' : 'legacy',
       required: false,
       configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_EMAIL'),
       note: saNote,
@@ -195,7 +200,7 @@ function buildEnvPresenceList(): {
     {
       name: 'FIREBASE_PRIVATE_KEY',
       category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      classification: wifActive ? 'not_required_active_auth' : saActive ? 'core_required' : 'legacy',
       required: false,
       configured: isEnvPresent('FIREBASE_PRIVATE_KEY'),
       note: saNote,
@@ -203,7 +208,7 @@ function buildEnvPresenceList(): {
     {
       name: 'FIREBASE_SERVICE_ACCOUNT_JSON',
       category: 'firestore',
-      classification: wifActive ? 'not_required_active_auth' : 'legacy',
+      classification: wifActive ? 'not_required_active_auth' : saActive ? 'core_required' : 'legacy',
       required: false,
       configured: isEnvPresent('FIREBASE_SERVICE_ACCOUNT_JSON'),
       note: saNote,
@@ -498,13 +503,16 @@ export async function getAdminSystemHealth(params: {
         const persistenceMode: AdminSystemHealthReport['subscriptionSystem']['persistenceMode'] =
           fsDiag.mode === 'wif_federated_credentials'
             ? 'wif_federated_credentials'
+            : fsDiag.mode === 'service_account'
+            ? 'service_account'
             : memoryFallbackActive
             ? 'memory_dev'
             : 'unavailable';
 
         return {
           status:
-            persistenceMode === 'wif_federated_credentials' && enabledPlansCount > 0
+            (persistenceMode === 'wif_federated_credentials' || persistenceMode === 'service_account') &&
+            enabledPlansCount > 0
               ? 'healthy'
               : persistenceMode === 'memory_dev'
               ? 'degraded'

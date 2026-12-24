@@ -264,7 +264,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <Button
             size="sm"
             variant="outline"
-            icon={<Wand2 className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<Wand2 className="w-4 h-4 text-[#7C3AED]" />}
             onClick={onOpenOnboarding}
           >
             {labels.quickSetupWizard}
@@ -283,11 +283,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       {/* CENTRAL HERO CARD: SMART AUTO-PILOT */}
       <Card
         padding="lg"
-        className="border-[#FF7A36]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#FFF0E8] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539]"
+        className="border-[#7C3AED]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#F5F3FF] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539]"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-3 flex-1">
-            <div className="text-xs font-bold tracking-wide text-[#FF7A36]">
+            <div className="text-xs font-bold tracking-wide text-[#7C3AED]">
               {labels.autoPilotBadge}
             </div>
             <h2 className="text-xl sm:text-2xl font-bold text-[#172033] dark:text-[#F8FAFC]">
@@ -301,7 +301,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2">
               <div className="p-2.5 rounded-xl bg-white/80 dark:bg-[#0B1220]/70 border border-[#E5E7EB] dark:border-[#263247]">
                 <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">{labels.readiness}</div>
-                <div className="font-mono-num text-base font-bold text-[#FF7A36] mt-0.5">
+                <div className="font-mono-num text-base font-bold text-[#7C3AED] mt-0.5">
                   {checklist.percentage}%
                 </div>
               </div>
@@ -397,7 +397,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'حصة الذكاء اليومية:' : 'Daily AI Quota:'}
               </span>
-              <span className="font-mono-num font-bold text-[#FF7A36]">
+              <span className="font-mono-num font-bold text-[#7C3AED]">
                 {platformStatus.businessDailyUsed} / {platformStatus.businessDailyLimit}
               </span>
             </div>
@@ -492,7 +492,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             size="lg"
             variant="outline"
             className="justify-start"
-            icon={<PackagePlus className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<PackagePlus className="w-4 h-4 text-[#7C3AED]" />}
             onClick={() => onNavigate('products')}
           >
             {labels.addProductsAction}
@@ -501,7 +501,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             size="lg"
             variant="outline"
             className="justify-start"
-            icon={<Bot className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<Bot className="w-4 h-4 text-[#7C3AED]" />}
             onClick={() => onNavigate('ai_employee')}
           >
             {labels.testAiAction}
@@ -510,7 +510,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             size="lg"
             variant="outline"
             className="justify-start"
-            icon={<Link2 className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<Link2 className="w-4 h-4 text-[#7C3AED]" />}
             onClick={() => onNavigate('setup_assistant')}
           >
             {labels.connectChannelsAction}
@@ -519,7 +519,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             size="lg"
             variant="outline"
             className="justify-start"
-            icon={<ShoppingBag className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<ShoppingBag className="w-4 h-4 text-[#7C3AED]" />}
             onClick={() => onNavigate('orders')}
           >
             {labels.reviewOrdersAction}
@@ -534,7 +534,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
               {labels.assistantTitle}
             </h2>
-            <span className="text-xs font-semibold text-[#FF7A36]">
+            <span className="text-xs font-semibold text-[#7C3AED]">
               {language === 'ar' ? 'توصيات مباشرة' : 'Live Insights'}
             </span>
           </div>
@@ -575,7 +575,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
               {labels.checklistTitle}
             </h2>
-            <span dir="ltr" className="font-mono-num text-sm font-bold text-[#FF7A36]">
+            <span dir="ltr" className="font-mono-num text-sm font-bold text-[#7C3AED]">
               {checklist.completedCount}/{checklist.totalCount} · {checklist.percentage}%
             </span>
           </div>
@@ -700,7 +700,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <div key={c.id} className="py-2.5 flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
-                        <MessageSquare className="w-3.5 h-3.5 text-[#FF7A36] shrink-0" />
+                        <MessageSquare className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
                         <span className="truncate">{c.customerName}</span>
                         <span className="text-[11px] font-normal text-[#667085] dark:text-[#A8B3C7]">
                           · {t.channels[c.channel]}
@@ -765,7 +765,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             {autoPilotResult.pendingItems.length > 0 && (
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-1">
-                <div className="font-bold text-[#FF7A36]">
+                <div className="font-bold text-[#7C3AED]">
                   {language === 'ar' ? 'خطوات متبقية تتطلب تدخلك:' : 'Next items for your review:'}
                 </div>
                 <ul className="space-y-1 text-[#667085] dark:text-[#A8B3C7]">

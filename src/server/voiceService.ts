@@ -1,7 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
 import { detectCustomerDialect } from '../shared/darijaEngine';
 import type { Language, VoiceTranscriptionResult } from '../shared/types';
+import { getProviderEnvKey } from './providers';
 import { getEnvVar } from './runtimeEnv';
+import { resolveProviderKeysForBusiness } from './platformAiManager';
 
 export const ALLOWED_VOICE_MIME_TYPES = new Set([
   'audio/webm',
@@ -123,6 +125,77 @@ function getServerGeminiKey(): string | null {
   return key;
 }
 
+function voiceFileExtension(mimeType: string): string {
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.includes('mp4') || mime.includes('m4a')) return 'mp4';
+  if (mime.includes('ogg')) return 'ogg';
+  if (mime.includes('webm')) return 'webm';
+  if (mime.includes('wav')) return 'wav';
+  if (mime.includes('flac')) return 'flac';
+  if (mime.includes('aac')) return 'aac';
+  return 'mp3';
+}
+
+/** Transcribes audio with Groq's free Whisper endpoint (OpenAI-compatible). */
+async function transcribeWithGroqWhisper(params: {
+  apiKey: string;
+  audioBase64: string;
+  mimeType: string;
+  languageHint?: Language;
+  startedAt: number;
+}): Promise<{ ok: boolean; result?: VoiceTranscriptionResult; error?: string }> {
+  const binary = atob(params.audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  const buffer = new ArrayBuffer(bytes.length);
+  new Uint8Array(buffer).set(bytes);
+  const models = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+  let lastError = 'Groq transcription failed.';
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const form = new FormData();
+      form.append(
+        'file',
+        new Blob([buffer], { type: params.mimeType }),
+        `voice.${voiceFileExtension(params.mimeType)}`
+      );
+      form.append('model', model);
+      form.append('response_format', 'json');
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${params.apiKey}` },
+        body: form,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        lastError = `groq returned HTTP ${res.status}`;
+        if (res.status === 401 || res.status === 403) break;
+        continue;
+      }
+      const data = (await res.json().catch(() => ({}))) as { text?: string };
+      const structured = buildVoiceTranscriptionResult({
+        rawTranscript: data.text || '',
+        model,
+        durationMs: Date.now() - params.startedAt,
+        languageHint: params.languageHint,
+      });
+      if (!structured.ok) {
+        return { ok: false, error: structured.error || 'No speech could be transcribed.' };
+      }
+      return { ok: true, result: structured };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Groq transcription error.';
+      lastError = /abort/i.test(msg) ? 'Voice transcription timed out.' : msg;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
 export async function transcribeVoiceAudio(params: {
   businessId: string;
   audioBase64: string;
@@ -138,14 +211,10 @@ export async function transcribeVoiceAudio(params: {
   }
 
   const apiKey = getServerGeminiKey();
-  if (!apiKey) {
-    return {
-      ok: false,
-      status: 503,
-      error: 'GEMINI_API_KEY is not configured on the server for real voice transcription.',
-    };
-  }
+  let lastError = 'Voice transcription failed.';
+  const startedAt = Date.now();
 
+  if (apiKey) {
   const audioAi = new GoogleGenAI({
     apiKey,
     apiVersion: 'v1beta',
@@ -175,13 +244,10 @@ export async function transcribeVoiceAudio(params: {
     'Preserve product names, quantities, wilaya names, and phone numbers accurately. Output ONLY the clean transcript text without commentary.',
   ].join(' ');
 
-  const startedAt = Date.now();
   const attempts: { client: GoogleGenAI; model: string }[] = [
     { client: audioAi, model: 'gemini-3.5-transcribe' },
     { client: standardAi, model: 'gemini-4-hydrogen' },
   ];
-
-  let lastError = 'Voice transcription failed.';
 
   for (const attempt of attempts) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -231,11 +297,38 @@ export async function transcribeVoiceAudio(params: {
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Voice transcription error.';
       if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(lastError)) {
-        return { ok: false, status: 403, error: lastError };
+        break;
       }
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+  }
+
+  // Fallback: Groq Whisper (free tier). Uses the store's own Groq key or the platform Groq key.
+  const keys = await resolveProviderKeysForBusiness(params.businessId, ['groq']).catch(
+    () => ({}) as Partial<Record<'groq', string>>
+  );
+  const groqKey = keys.groq?.trim() || getProviderEnvKey('groq')?.trim();
+  if (groqKey) {
+    const groqOutcome = await transcribeWithGroqWhisper({
+      apiKey: groqKey,
+      audioBase64: validation.cleanBase64,
+      mimeType: validation.mimeType,
+      languageHint: params.languageHint,
+      startedAt,
+    });
+    if (groqOutcome.ok && groqOutcome.result) {
+      return { ok: true, status: 200, result: groqOutcome.result };
+    }
+    if (groqOutcome.error) lastError = groqOutcome.error;
+  } else if (!apiKey) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'No voice transcription AI key is configured on the server (GEMINI_API_KEY or a free Groq key).',
+    };
   }
 
   return {

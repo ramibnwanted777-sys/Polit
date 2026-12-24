@@ -154,25 +154,31 @@ export async function buildConfigurationChecklist(
     )
   );
 
-  // ── Cloudflare Worker Direct WIF ──────────────────────────────────────────
+  // ── Firestore server auth: Direct WIF or service account ──────────────────
+  const serviceAccountActive = fsDiag.mode === 'service_account';
+  const liveFirestoreActive = fsDiag.hasWifBinding || serviceAccountActive;
   items.push(
     item(
       'firestore_wif_binding',
       'cloudflare_wif',
-      'Direct WIF binding (FIRESTORE_GCP)',
-      fsDiag.hasWifBinding ? 'configured' : fsDiag.mode === 'in_memory' ? 'invalid' : 'missing',
+      serviceAccountActive ? 'Firestore auth (Google service account)' : 'Direct WIF binding (FIRESTORE_GCP)',
+      liveFirestoreActive ? 'configured' : fsDiag.mode === 'in_memory' ? 'invalid' : 'missing',
       true,
       fsDiag.hasWifBinding
         ? `${fsDiag.wifBindingDetails.binding} → ${fsDiag.wifBindingDetails.workloadIdentityProvider} (pool ${fsDiag.wifBindingDetails.pool}/${fsDiag.wifBindingDetails.provider}).`
+        : serviceAccountActive
+        ? 'Service account JWT auth is active (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_SERVICE_ACCOUNT_EMAIL + FIREBASE_PRIVATE_KEY).'
         : fsDiag.mode === 'in_memory'
         ? 'Using the local in-memory test store, not production Firestore.'
         : fsDiag.error || 'FIRESTORE_GCP federated credential binding is missing.',
-      ['FIRESTORE_GCP'],
+      serviceAccountActive
+        ? ['FIREBASE_SERVICE_ACCOUNT_JSON', 'FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY']
+        : ['FIRESTORE_GCP'],
       {
         connectionTested: false,
-        fix: fsDiag.hasWifBinding
+        fix: liveFirestoreActive
           ? undefined
-          : 'Deploy wrangler.jsonc with the federated_credentials block. Do not replace Direct WIF with a service-account private key.',
+          : 'On Cloudflare Workers deploy wrangler.jsonc with the federated_credentials block. On Freebuff Sites add the FIREBASE_SERVICE_ACCOUNT_JSON secret (Google service account key).',
       }
     )
   );
@@ -180,8 +186,8 @@ export async function buildConfigurationChecklist(
     item(
       'firestore_wif_connection',
       'cloudflare_wif',
-      'Direct WIF live read/write connection',
-      !fsDiag.hasWifBinding
+      'Firestore live read/write connection',
+      !liveFirestoreActive
         ? 'missing'
         : !lastProbe
         ? 'configured'
@@ -189,18 +195,20 @@ export async function buildConfigurationChecklist(
         ? 'verified'
         : 'connection_failed',
       true,
-      !fsDiag.hasWifBinding
-        ? 'Cannot test: WIF binding is absent.'
+      !liveFirestoreActive
+        ? 'Cannot test: no Firestore server auth is configured.'
         : !lastProbe
-        ? 'WIF binding is configured, but no live write/read/delete probe has run in this Worker isolate yet.'
+        ? 'Firestore auth is configured, but no live write/read/delete probe has run in this Worker isolate yet.'
         : lastProbe.ok
         ? `Verified live Firestore write/read/delete in ${lastProbe.latencyMs}ms at ${lastProbe.checkedAt}.`
         : lastProbe.error || 'Firestore live probe failed.',
-      ['FIRESTORE_GCP'],
+      serviceAccountActive
+        ? ['FIREBASE_SERVICE_ACCOUNT_JSON', 'FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY']
+        : ['FIRESTORE_GCP'],
       {
         connectionTested: Boolean(lastProbe),
         fix:
-          fsDiag.hasWifBinding && !lastProbe
+          liveFirestoreActive && !lastProbe
             ? 'Open System Health and run the live Firestore test. A binding alone is not proof of connection.'
             : undefined,
       }
@@ -463,7 +471,7 @@ export async function buildConfigurationChecklist(
     )
   );
 
-  // ── Legacy service-account variables: never required with Direct WIF ───────
+  // ── Service-account variables: active on runtimes without WIF bindings ────
   const legacyPresent = [
     'FIREBASE_SERVICE_ACCOUNT_EMAIL',
     'FIREBASE_PRIVATE_KEY',
@@ -473,12 +481,14 @@ export async function buildConfigurationChecklist(
     item(
       'legacy_service_account',
       'private_backend',
-      'Legacy Firebase service-account keys',
-      'not_required',
+      'Firebase service-account keys',
+      serviceAccountActive ? 'configured' : 'not_required',
       false,
-      legacyPresent.length > 0
-        ? `Legacy variable(s) present but unused: ${legacyPresent.join(', ')}. Direct WIF is the active Firestore auth method.`
-        : 'Not present and not required. Direct WIF (FIRESTORE_GCP) is the active Firestore auth method.',
+      serviceAccountActive
+        ? `Service account auth is active via ${legacyPresent.join(', ')}.`
+        : legacyPresent.length > 0
+        ? `Variable(s) present but unused: ${legacyPresent.join(', ')}. Direct WIF is the active Firestore auth method.`
+        : 'Not present. Direct WIF (FIRESTORE_GCP) is the active Firestore auth method on Cloudflare Workers; service account keys are used on Freebuff Sites.',
       ['FIREBASE_SERVICE_ACCOUNT_EMAIL', 'FIREBASE_PRIVATE_KEY', 'FIREBASE_SERVICE_ACCOUNT_JSON'],
       { connectionTested: false }
     )

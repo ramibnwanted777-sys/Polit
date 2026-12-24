@@ -69,6 +69,7 @@ export type NavSectionId =
   | 'notifications'
   | 'settings'
   | 'setup_assistant'
+  | 'privacy_policy'
   | 'super_admin';
 
 export interface EditableLayerDesign {
@@ -155,6 +156,14 @@ export interface Product {
   colors: string[];
   imageUrl?: string;
   images?: string[];
+  /** Physical product measurements. Never derived from image resolution. */
+  length?: number;
+  width?: number;
+  height?: number;
+  depth?: number;
+  weight?: number;
+  dimensionUnit?: 'mm' | 'cm' | 'm' | 'in';
+  weightUnit?: 'g' | 'kg';
   createdAt: string;
   updatedAt: string;
 }
@@ -186,7 +195,36 @@ export interface Message {
   providerUsed?: string;
   modelUsed?: string;
   explanation?: string;
+  imageUrl?: string;
+  /** Set when the customer message arrived as a voice note or image. */
+  mediaType?: 'image' | 'audio';
+  /** Original customer attachment URL (Meta CDN), kept for merchant review. */
+  mediaUrl?: string;
+  transcription?: string;
+  transcriptionStatus?: 'transcribed' | 'failed' | 'unavailable';
   createdAt: string;
+}
+
+export interface ConversationOrderDraft {
+  draftId: string;
+  status: 'collecting' | 'ready_for_approval';
+  productId: string;
+  productName: string;
+  sku: string;
+  variant?: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  customerName?: string;
+  phone?: string;
+  wilaya?: string;
+  municipality?: string;
+  address?: string;
+  missingFields: ('product' | 'name' | 'phone' | 'wilaya' | 'address')[];
+  readyForApproval: boolean;
+  updatedAt: string;
 }
 
 export interface Conversation {
@@ -206,6 +244,8 @@ export interface Conversation {
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];
+  /** Server-maintained structured order draft (prices from the real catalog). */
+  orderDraft?: ConversationOrderDraft;
   createdAt: string;
   updatedAt: string;
 }
@@ -663,6 +703,7 @@ export interface SubscriptionHistoryEntry {
   id: string;
   businessId: string;
   eventType:
+    | 'created'
     | 'trial_started'
     | 'trial_denied_duplicate'
     | 'trial_expiring_notified'
@@ -958,10 +999,10 @@ export interface AdminSystemHealthReport {
     persistenceVerified: boolean;
     lastSuccessfulProbeAt?: string;
     configured: boolean;
-    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
-    configSource: 'wif_federated_credentials' | 'in_memory' | 'none';
-    authMethod: 'direct_wif' | 'in_memory' | 'none';
-    provider: 'cloudflare_federated_credentials' | null;
+    mode: 'wif_federated_credentials' | 'service_account' | 'in_memory' | 'unconfigured';
+    configSource: 'wif_federated_credentials' | 'service_account' | 'in_memory' | 'none';
+    authMethod: 'direct_wif' | 'service_account' | 'in_memory' | 'none';
+    provider: 'cloudflare_federated_credentials' | 'google_service_account' | null;
     projectId: string;
     databaseId: string;
     hasWifBinding: boolean;
@@ -980,7 +1021,7 @@ export interface AdminSystemHealthReport {
     tested: boolean;
     ok: boolean;
     configured: boolean;
-    mode: 'wif_federated_credentials' | 'in_memory' | 'unconfigured';
+    mode: 'wif_federated_credentials' | 'service_account' | 'in_memory' | 'unconfigured';
     authOk: boolean;
     writeOk: boolean;
     readOk: boolean;
@@ -1019,7 +1060,7 @@ export interface AdminSystemHealthReport {
   };
   subscriptionSystem: {
     status: 'healthy' | 'degraded' | 'unavailable';
-    persistenceMode: 'wif_federated_credentials' | 'memory_dev' | 'unavailable';
+    persistenceMode: 'wif_federated_credentials' | 'service_account' | 'memory_dev' | 'unavailable';
     plansCount: number;
     enabledPlansCount: number;
     trialDurationDays?: number;

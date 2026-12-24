@@ -151,6 +151,30 @@ test('selectPlatformProviderRoute enforces priority order, paused state, cooldow
   );
 });
 
+test('selectPlatformProviderRoute retries a rate_limited provider after its cooldown ends', () => {
+  const now = Date.parse('2026-12-10T10:10:00Z');
+  const candidates: PlatformProviderCandidate[] = [
+    {
+      id: 'p1',
+      providerId: 'gemini',
+      enabled: true,
+      paused: false,
+      priority: 1,
+      selectedModel: 'gemini-3.5-flash-lite',
+      hasCredentials: true,
+      status: 'rate_limited',
+      cooldownUntil: '2026-12-10T10:05:00Z', // cooldown ended before now
+    },
+  ];
+
+  const decision = selectPlatformProviderRoute(candidates, now);
+  assert.equal(decision.reasonCode, 'OK');
+  assert.deepEqual(
+    decision.eligible.map((c) => c.id),
+    ['p1']
+  );
+});
+
 test('buildToneInstruction maps all 4 core AI Employee personalities accurately', () => {
   assert.ok(buildToneInstruction('professional').toLowerCase().includes('professional'));
   assert.ok(buildToneInstruction('friendly').toLowerCase().includes('friendly'));

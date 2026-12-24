@@ -25,6 +25,7 @@ import {
   type ImportColumnMap,
 } from '../shared/autopilot';
 import { getTranslations } from '../shared/i18n';
+import { validateProductMeasurements } from '../shared/productMeasurements';
 import {
   saveProductToFirestore,
   deleteProductFromFirestore,
@@ -132,6 +133,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   const [stockQuantity, setStockQuantity] = useState('10');
   const [sizes, setSizes] = useState('');
   const [colors, setColors] = useState('');
+  const [lengthValue, setLengthValue] = useState('');
+  const [widthValue, setWidthValue] = useState('');
+  const [heightValue, setHeightValue] = useState('');
+  const [depthValue, setDepthValue] = useState('');
+  const [weightValue, setWeightValue] = useState('');
+  const [dimensionUnit, setDimensionUnit] = useState<'mm' | 'cm' | 'm' | 'in'>('cm');
+  const [weightUnit, setWeightUnit] = useState<'g' | 'kg'>('g');
   const [productImages, setProductImages] = useState<string[]>([]);
   const [available, setAvailable] = useState(true);
 
@@ -139,6 +147,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   const [importOpen, setImportOpen] = useState(false);
   const [rawImportText, setRawImportText] = useState('');
   const [customColumnMap, setCustomColumnMap] = useState<ImportColumnMap | undefined>(undefined);
+  const [importImages, setImportImages] = useState<Record<string, string>>({});
 
   const parsedImport = useMemo(() => {
     if (!rawImportText.trim()) return null;
@@ -176,6 +185,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       setStockQuantity(String(p.stockQuantity));
       setSizes(p.sizes.join(', '));
       setColors(p.colors.join(', '));
+      setLengthValue(typeof p.length === 'number' ? String(p.length) : '');
+      setWidthValue(typeof p.width === 'number' ? String(p.width) : '');
+      setHeightValue(typeof p.height === 'number' ? String(p.height) : '');
+      setDepthValue(typeof p.depth === 'number' ? String(p.depth) : '');
+      setWeightValue(typeof p.weight === 'number' ? String(p.weight) : '');
+      setDimensionUnit((p.dimensionUnit as 'mm' | 'cm' | 'm' | 'in') || 'cm');
+      setWeightUnit((p.weightUnit as 'g' | 'kg') || 'g');
       const initialImgs = [
         ...(p.imageUrl ? [p.imageUrl] : []),
         ...(Array.isArray(p.images) ? p.images : []),
@@ -213,6 +229,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       setStockQuantity('10');
       setSizes('');
       setColors('');
+      setLengthValue('');
+      setWidthValue('');
+      setHeightValue('');
+      setDepthValue('');
+      setWeightValue('');
+      setDimensionUnit('cm');
+      setWeightUnit('g');
       setProductImages([]);
       setAvailable(true);
     }
@@ -335,6 +358,26 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       const allowed = await checkProductQuota(workspace.products.length + 1);
       if (!allowed) return;
     }
+    const parseOptionalNumber = (raw: string): number | undefined => {
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      const n = Number(trimmed);
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
+    const measurementInput = {
+      length: parseOptionalNumber(lengthValue),
+      width: parseOptionalNumber(widthValue),
+      height: parseOptionalNumber(heightValue),
+      depth: parseOptionalNumber(depthValue),
+      weight: parseOptionalNumber(weightValue),
+      dimensionUnit,
+      weightUnit,
+    };
+    const measurementCheck = validateProductMeasurements(measurementInput);
+    if (!measurementCheck.valid) {
+      onToast(measurementCheck.errors[0] || 'Invalid product measurements.', 'error');
+      return;
+    }
     const sanitizedGallery = productImages
       .map((u) => sanitizeProductImageUrl(u))
       .filter((u): u is string => Boolean(u))
@@ -353,6 +396,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       available,
       sizes: sizes.split(',').map((s) => s.trim()).filter(Boolean),
       colors: colors.split(',').map((c) => c.trim()).filter(Boolean),
+      ...measurementInput,
       imageUrl: safeImage,
       images: sanitizedGallery,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
@@ -467,6 +511,33 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     reader.readAsText(file);
   };
 
+  const handleImportImagesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    const next: Record<string, string> = {};
+    for (const file of files) {
+      try {
+        const dataUrl = await resizeImageToDataUrl(file);
+        const safe = sanitizeProductImageUrl(dataUrl);
+        if (!safe) continue;
+        const base = file.name.replace(/\.[^.]+$/, '').trim().toLowerCase();
+        if (base) next[base] = safe;
+      } catch {
+        // Skip unreadable files
+      }
+    }
+    setImportImages((prev) => ({ ...prev, ...next }));
+    if (Object.keys(next).length > 0) {
+      onToast(
+        language === 'ar'
+          ? `تم تجهيز ${Object.keys(next).length} صورة من جهازك. سمِّ الملف باسم SKU أو اسم المنتج لربطها تلقائياً.`
+          : `${Object.keys(next).length} device photos prepared. Name each file with the SKU or product name to link it.`,
+        'success'
+      );
+    }
+  };
+
   const handleConfirmImport = async () => {
     if (!parsedImport) return;
     const validRows = parsedImport.rows.filter((r) => r.valid && r.price !== null);
@@ -490,22 +561,29 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     if (!allowed) return;
 
     const now = new Date().toISOString();
-    const newProducts: Product[] = validRows.map((r, idx) => ({
-      id: `prod_imp_${Date.now()}_${idx}`,
-      businessId: workspace.business.id,
-      name: r.name,
-      description: r.description,
-      sku: r.sku,
-      category: r.category,
-      price: r.price!,
-      salePrice: r.salePrice,
-      stockQuantity: r.stockQuantity ?? 0,
-      available: (r.stockQuantity ?? 0) > 0 || r.stockQuantity === null,
-      sizes: r.sizes,
-      colors: r.colors,
-      createdAt: now,
-      updatedAt: now,
-    }));
+    const newProducts: Product[] = validRows.map((r, idx) => {
+      const matchedImage =
+        sanitizeProductImageUrl(r.imageUrl) ||
+        importImages[r.sku.trim().toLowerCase()] ||
+        importImages[r.name.trim().toLowerCase()];
+      return {
+        id: `prod_imp_${Date.now()}_${idx}`,
+        businessId: workspace.business.id,
+        name: r.name,
+        description: r.description,
+        sku: r.sku,
+        category: r.category,
+        price: r.price!,
+        salePrice: r.salePrice,
+        stockQuantity: r.stockQuantity ?? 0,
+        available: (r.stockQuantity ?? 0) > 0 || r.stockQuantity === null,
+        sizes: r.sizes,
+        colors: r.colors,
+        ...(matchedImage ? { imageUrl: matchedImage, images: [matchedImage] } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
 
     onUpdateWorkspace((prev) => ({
       ...prev,
@@ -525,6 +603,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     setImportOpen(false);
     setRawImportText('');
     setCustomColumnMap(undefined);
+    setImportImages({});
     onToast(
       language === 'ar'
         ? `تم استيراد ${newProducts.length} منتج بنجاح!`
@@ -550,7 +629,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           <Button
             size="sm"
             variant="secondary"
-            icon={<FileSpreadsheet className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<FileSpreadsheet className="w-4 h-4 text-[#7C3AED]" />}
             onClick={() => setImportOpen(true)}
           >
             {language === 'ar' ? 'استيراد CSV / جدول' : 'Import CSV / Sheet'}
@@ -585,7 +664,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             type="button"
             onClick={() => setCategoryFilter('all')}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-              categoryFilter === 'all' ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+              categoryFilter === 'all' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
             }`}
           >
             {t.common.all}
@@ -596,7 +675,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               type="button"
               onClick={() => setCategoryFilter(cat)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                categoryFilter === cat ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+                categoryFilter === cat ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
               }`}
             >
               {cat}
@@ -664,7 +743,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                 <div className="font-mono-num text-sm flex flex-wrap items-baseline gap-2">
                   {p.salePrice && p.salePrice > 0 ? (
                     <>
-                      <span className="font-bold text-[#FF7A36]">
+                      <span className="font-bold text-[#7C3AED]">
                         {p.salePrice.toLocaleString()} {workspace.business.currency}
                       </span>
                       <span className="text-xs line-through text-[#667085]">
@@ -757,7 +836,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                   <td className="py-3 px-4 font-mono-num">
                     {p.salePrice && p.salePrice > 0 ? (
                       <div>
-                        <span className="font-bold text-[#FF7A36]">
+                        <span className="font-bold text-[#7C3AED]">
                           {p.salePrice.toLocaleString()} {workspace.business.currency}
                         </span>
                         <span className="text-xs line-through text-[#667085] ms-1.5">
@@ -851,7 +930,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                 </div>
               </div>
               {productImages.length < 4 && (
-                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#FF7A36]/15 text-[#FF7A36] text-xs font-semibold cursor-pointer hover:bg-[#FF7A36]/25 transition-colors">
+                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#7C3AED]/15 text-[#7C3AED] text-xs font-semibold cursor-pointer hover:bg-[#7C3AED]/25 transition-colors">
                   <ImagePlus className="w-3.5 h-3.5" />
                   <span>{language === 'ar' ? 'إضافة صور' : 'Add Photos'}</span>
                   <input
@@ -872,7 +951,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                     key={`${idx}-${imgUrl.slice(0, 24)}`}
                     className={`relative aspect-square rounded-xl overflow-hidden border bg-white dark:bg-[#111C2E] ${
                       idx === 0
-                        ? 'border-[#FF7A36] ring-2 ring-[#FF7A36]/30'
+                        ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/30'
                         : 'border-[#E5E7EB] dark:border-[#263247]'
                     }`}
                   >
@@ -891,8 +970,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                       }
                       className={`absolute top-1 start-1 p-1 rounded-md text-[10px] cursor-pointer ${
                         idx === 0
-                          ? 'bg-[#FF7A36] text-white'
-                          : 'bg-black/60 text-white hover:bg-[#FF7A36]'
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'bg-black/60 text-white hover:bg-[#7C3AED]'
                       }`}
                     >
                       <Star className="w-3 h-3" />
@@ -965,6 +1044,80 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               onChange={(e) => setColors(e.target.value)}
             />
           </div>
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-3">
+            <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+              {language === 'ar'
+                ? 'القياسات الفيزيائية (اختياري — لا تُستنتج من دقة الصورة)'
+                : 'Physical measurements (optional — never derived from image resolution)'}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <InputField
+                label={language === 'ar' ? 'الطول' : 'Length'}
+                type="number"
+                value={lengthValue}
+                onChange={(e) => setLengthValue(e.target.value)}
+                placeholder="—"
+              />
+              <InputField
+                label={language === 'ar' ? 'العرض' : 'Width'}
+                type="number"
+                value={widthValue}
+                onChange={(e) => setWidthValue(e.target.value)}
+                placeholder="—"
+              />
+              <InputField
+                label={language === 'ar' ? 'الارتفاع' : 'Height'}
+                type="number"
+                value={heightValue}
+                onChange={(e) => setHeightValue(e.target.value)}
+                placeholder="—"
+              />
+              <InputField
+                label={language === 'ar' ? 'العمق' : 'Depth'}
+                type="number"
+                value={depthValue}
+                onChange={(e) => setDepthValue(e.target.value)}
+                placeholder="—"
+              />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1 text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'وحدة الأبعاد' : 'Dimension unit'}
+                </label>
+                <select
+                  value={dimensionUnit}
+                  onChange={(e) => setDimensionUnit(e.target.value as 'mm' | 'cm' | 'm' | 'in')}
+                  className="h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm"
+                >
+                  <option value="mm">mm</option>
+                  <option value="cm">cm</option>
+                  <option value="m">m</option>
+                  <option value="in">in</option>
+                </select>
+              </div>
+              <InputField
+                label={language === 'ar' ? 'الوزن' : 'Weight'}
+                type="number"
+                value={weightValue}
+                onChange={(e) => setWeightValue(e.target.value)}
+                placeholder="—"
+              />
+              <div>
+                <label className="block text-xs font-semibold mb-1 text-[#667085] dark:text-[#A8B3C7]">
+                  {language === 'ar' ? 'وحدة الوزن' : 'Weight unit'}
+                </label>
+                <select
+                  value={weightUnit}
+                  onChange={(e) => setWeightUnit(e.target.value as 'g' | 'kg')}
+                  className="h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm"
+                >
+                  <option value="g">g</option>
+                  <option value="kg">kg</option>
+                </select>
+              </div>
+            </div>
+          </div>
           <InputField
             label={language === 'ar' ? 'الوصف' : 'Description'}
             value={description}
@@ -1009,12 +1162,32 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             </Button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] font-semibold cursor-pointer">
-              <Upload className="w-4 h-4 text-[#FF7A36]" />
-              <span>{language === 'ar' ? 'اختر ملف CSV / TSV' : 'Choose CSV / TSV File'}</span>
+              <Upload className="w-4 h-4 text-[#7C3AED]" />
+              <span>{language === 'ar' ? 'اختر ملف CSV / TSV من جهازك' : 'Choose CSV / TSV File from Device'}</span>
               <input type="file" accept=".csv,.tsv,.txt" className="hidden" onChange={handleImportFileUpload} />
             </label>
+            <label className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] font-semibold cursor-pointer">
+              <ImagePlus className="w-4 h-4 text-[#7C3AED]" />
+              <span>
+                {language === 'ar'
+                  ? `صور المنتجات من جهازك (${Object.keys(importImages).length})`
+                  : `Product Photos from Device (${Object.keys(importImages).length})`}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => void handleImportImagesSelected(e)}
+              />
+            </label>
+          </div>
+          <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
+            {language === 'ar'
+              ? 'يمكنك اختيار عدة صور من جهازك مع ملف CSV. سمِّ كل صورة باسم SKU أو اسم المنتج نفسه (مثال: PRK-101.jpg) وسيتم ربطها بالمنتج تلقائياً. يمكن أيضاً وضع رابط صورة في عمود Image URL داخل الملف.'
+              : 'Pick several photos from your device together with the CSV file. Name each photo with the product SKU or product name (for example PRK-101.jpg) and it links automatically. You can also put an image link in an Image URL column in the file.'}
           </div>
 
           <textarea

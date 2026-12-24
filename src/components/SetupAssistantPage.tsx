@@ -333,7 +333,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 text-[#FF7A36] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 text-[#7C3AED] flex items-center justify-center shrink-0">
               <Bot className="w-5 h-5" />
             </div>
             <div>
@@ -377,7 +377,7 @@ export const SetupAssistantPage: React.FC<SetupAssistantPageProps> = ({
           </div>
           <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-1">
             <div className="font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-[#FF7A36]" />
+              <CheckCircle2 className="w-4 h-4 text-[#7C3AED]" />
               <span>{language === 'ar' ? 'تبديل مجاني تلقائي' : 'Automatic Free Fallback'}</span>
             </div>
             <p className="text-[#667085] dark:text-[#A8B3C7]">

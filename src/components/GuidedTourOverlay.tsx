@@ -166,21 +166,7 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
-  ai_providers: [
-    {
-      targetSection: 'ai_providers',
-      title: {
-        ar: 'مزود ذكاء مخصص (اختياري متقدم)',
-        fr: 'Fournisseur IA personnalisé (Avancé)',
-        en: 'Custom AI Provider (Optional Advanced)',
-      },
-      body: {
-        ar: 'للمتاجر التقنية فقط: يمكنك هنا ربط مفتاح خاص بك، بينما تعمل المنصة افتراضياً بدون أي مفتاح.',
-        fr: 'Optionnel : connectez une clé personnelle ici, bien que la plateforme fonctionne sans aucune clé par défaut.',
-        en: 'Optional for technical users: connect your own key here while the platform runs zero-config by default.',
-      },
-    },
-  ],
+  ai_providers: [],
   admin_ai_control: [
     {
       targetSection: 'admin_ai_control',
@@ -317,6 +303,7 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
+  privacy_policy: [],
   super_admin: [
     {
       targetSection: 'super_admin',
@@ -417,7 +404,7 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
       {spotlightRect && (
         <div
           aria-hidden="true"
-          className="fixed pointer-events-none rounded-2xl border-2 border-[#FF7A36] shadow-[0_0_0_9999px_rgba(16,24,40,0.35)] transition-all duration-200"
+          className="fixed pointer-events-none rounded-2xl border-2 border-[#7C3AED] shadow-[0_0_0_9999px_rgba(16,24,40,0.35)] transition-all duration-200"
           style={{
             top: `${spotlightRect.top}px`,
             left: `${spotlightRect.left}px`,
@@ -427,9 +414,9 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
         />
       )}
 
-      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#FF7A36] rounded-[18px] p-5 shadow-2xl space-y-4">
+      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#7C3AED] rounded-[18px] p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
-          <span className="font-mono-num text-xs font-bold text-[#FF7A36]">
+          <span className="font-mono-num text-xs font-bold text-[#7C3AED]">
             {language === 'ar'
               ? `الخطوة ${stepIdx + 1} من ${steps.length}`
               : `Step ${stepIdx + 1} of ${steps.length}`}
@@ -446,7 +433,7 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
 
         <div className="h-1.5 w-full rounded-full bg-[#F1F5F9] dark:bg-[#0B1220] overflow-hidden">
           <div
-            className="h-full bg-[#FF7A36] transition-all"
+            className="h-full bg-[#7C3AED] transition-all"
             style={{ width: `${Math.round(((stepIdx + 1) / steps.length) * 100)}%` }}
           />
         </div>

@@ -101,6 +101,13 @@ CREATE TABLE IF NOT EXISTS public.products (
   sizes TEXT[] NOT NULL DEFAULT '{}',
   colors TEXT[] NOT NULL DEFAULT '{}',
   image_url TEXT DEFAULT '',
+  length NUMERIC,
+  width NUMERIC,
+  height NUMERIC,
+  depth NUMERIC,
+  weight NUMERIC,
+  dimension_unit TEXT,
+  weight_unit TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

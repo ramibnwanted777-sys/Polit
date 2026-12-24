@@ -20,10 +20,10 @@ export const Button: React.FC<ButtonProps> = ({
   ...rest
 }) => {
   const base =
-    'inline-flex items-center justify-center gap-2 font-medium rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A36] focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-[0.98]';
+    'inline-flex items-center justify-center gap-2 font-medium rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-[0.98]';
 
   const variants: Record<NonNullable<ButtonProps['variant']>, string> = {
-    primary: 'bg-[#FF7A36] text-white hover:bg-[#F06425] shadow-xs',
+    primary: 'bg-[#7C3AED] text-white hover:bg-[#6D28D9] shadow-xs',
     secondary:
       'bg-[#F1F5F9] text-[#172033] hover:bg-[#E2E8F0] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:hover:bg-[#2A3950]',
     outline:
@@ -83,7 +83,7 @@ export const StatusLabel: React.FC<{
     warning: 'text-[#B45309] dark:text-[#FBBF24]',
     danger: 'text-[#E5484D] dark:text-[#F87171]',
     info: 'text-[#3485E4] dark:text-[#60A5FA]',
-    accent: 'text-[#FF7A36]',
+    accent: 'text-[#7C3AED]',
   };
   return (
     <span className={`text-xs font-semibold whitespace-nowrap ${colors[tone]}`}>
@@ -111,7 +111,7 @@ export const InputField: React.FC<
       )}
       <input
         id={generatedId}
-        className={`h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40 focus:border-[#FF7A36] transition-colors ${className}`}
+        className={`h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40 focus:border-[#7C3AED] transition-colors ${className}`}
         {...rest}
       />
       {error && <span className="text-xs text-[#E5484D]">{error}</span>}
@@ -137,7 +137,7 @@ export const SelectField: React.FC<
       )}
       <select
         id={generatedId}
-        className={`h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40 focus:border-[#FF7A36] ${className}`}
+        className={`h-11 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3 text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40 focus:border-[#7C3AED] ${className}`}
         {...rest}
       >
         {children}
@@ -216,7 +216,7 @@ export const ToggleSwitch: React.FC<{
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
-        checked ? 'bg-[#FF7A36]' : 'bg-[#D0D5DD] dark:bg-[#334155]'
+        checked ? 'bg-[#7C3AED]' : 'bg-[#D0D5DD] dark:bg-[#334155]'
       }`}
     >
       <span

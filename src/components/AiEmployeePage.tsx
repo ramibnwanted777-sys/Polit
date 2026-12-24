@@ -227,6 +227,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           knowledge,
           aiSettings: preparedAi,
           deliveryAreas: workspace.business.deliveryAreas,
+          skipTestConversations: true,
         }),
       });
       const data = await res.json();
@@ -243,6 +244,81 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             : 'Activation could not complete — AI service is temporarily unavailable. Manual replies remain available.');
         setActivationError(errText);
         onToast(errText, 'error');
+        return;
+      }
+
+      // Run the live test conversations one by one. Each call is its own request,
+      // so no single request reaches the Worker subrequest limit.
+      const autoPrompts = Array.isArray(data.autoTestPrompts)
+        ? (data.autoTestPrompts as { id: string; title: string; prompt: string }[])
+        : [];
+      const transcripts: ActivationTestTranscript[] = [];
+      for (const tc of autoPrompts) {
+        try {
+          const replyRes = await fetch('/api/ai/reply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              businessId: workspace.business.id,
+              customerMessage: tc.prompt,
+              language: aiSettings.defaultLanguage || language,
+              products: workspace.products,
+              knowledge,
+              aiSettings: preparedAi,
+              providers: workspace.aiProviders,
+              deliveryAreas: workspace.business.deliveryAreas,
+              useCustomStoreProvider: Boolean(workspace.business.customAiOverrideEnabled),
+              requestType: 'activation_test',
+            }),
+          });
+          const replyData = await replyRes.json();
+          if (replyData.serviceStatus) setServiceStatus(replyData.serviceStatus);
+          const replyText = String(
+            replyData.text ||
+              replyData.error ||
+              (language === 'ar' ? 'لم يصل رد من خدمة الذكاء.' : 'No reply returned.')
+          );
+          transcripts.push({
+            id: tc.id,
+            title: tc.title,
+            prompt: tc.prompt,
+            reply: replyText,
+            passed: Boolean(replyData.ok && replyData.text),
+          });
+        } catch {
+          transcripts.push({
+            id: tc.id,
+            title: tc.title,
+            prompt: tc.prompt,
+            reply: language === 'ar' ? 'تعذر تنفيذ الاختبار.' : 'Test request failed.',
+            passed: false,
+          });
+        }
+      }
+      const allTestsPassed = transcripts.length > 0 && transcripts.every((tr) => tr.passed);
+      setActivationTranscripts(transcripts);
+      const testStep: ActivationStepLog = {
+        id: 'auto_test_conversations',
+        status: allTestsPassed ? 'passed' : 'failed',
+        detail: allTestsPassed
+          ? language === 'ar'
+            ? 'اجتاز الموظف الذكي محادثات الاختبار بنجاح.'
+            : 'Automatic live test conversations completed successfully.'
+          : language === 'ar'
+          ? 'تعذر إكمال جميع محادثات الاختبار.'
+          : 'Some live test conversations failed.',
+      };
+      setActivationSteps((prev) => [
+        ...prev.filter((st) => st.id !== 'auto_test_conversations'),
+        testStep,
+      ]);
+      if (!allTestsPassed) {
+        const failMsg =
+          language === 'ar'
+            ? 'لم تنجح جميع محادثات الاختبار الحية. راجع النتائج أدناه وحاول مرة أخرى.'
+            : 'Live test conversations did not pass completely. Review the results below and try again.';
+        setActivationError(failMsg);
+        onToast(failMsg, 'error');
         return;
       }
 
@@ -823,7 +899,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           <Button
             size="sm"
             variant="secondary"
-            icon={<Wand2 className="w-4 h-4 text-[#FF7A36]" />}
+            icon={<Wand2 className="w-4 h-4 text-[#7C3AED]" />}
             onClick={handleAutoConfigureAi}
           >
             {labels.autoConfigure}
@@ -843,11 +919,11 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card
           padding="lg"
-          className="lg:col-span-7 border-[#FF7A36]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#FFF0E8] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539] flex flex-col justify-between space-y-4"
+          className="lg:col-span-7 border-[#7C3AED]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#F5F3FF] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539] flex flex-col justify-between space-y-4"
         >
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold tracking-wide text-[#FF7A36]">
+              <span className="text-[11px] font-bold tracking-wide text-[#7C3AED]">
                 {labels.setupBadge}
               </span>
               {isActivated && (
@@ -1089,7 +1165,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             onClick={() => setTab(item.id)}
             className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
               tab === item.id
-                ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                 : 'text-[#667085] dark:text-[#A8B3C7]'
             }`}
           >
@@ -1120,7 +1196,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                       onClick={() => updateAi({ tone: p.id })}
                       className={`p-3 rounded-xl border text-start cursor-pointer transition-colors ${
                         selected
-                          ? 'border-[#FF7A36] bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/10'
+                          ? 'border-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
                           : 'border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220]'
                       }`}
                     >
@@ -1280,25 +1356,6 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB] dark:border-[#263247] text-xs text-[#667085] dark:text-[#A8B3C7]">
-              <div className="flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5 text-[#FF7A36]" />
-                <span>
-                  {language === 'ar'
-                    ? 'إعدادات متقدمة لمزود مخصص (اختياري) متاحة في الإعدادات.'
-                    : 'Optional custom AI connection available in Settings > Advanced.'}
-                </span>
-              </div>
-              {onNavigate && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings')}
-                  className="text-[#FF7A36] font-semibold hover:underline cursor-pointer"
-                >
-                  {t.nav.settings}
-                </button>
-              )}
-            </div>
           </Card>
 
           <Card className="lg:col-span-5 space-y-4" padding="lg">
@@ -1563,7 +1620,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <Card className="lg:col-span-8 flex flex-col min-h-[380px]" padding="lg">
               <h2 className="text-base font-bold mb-3">
-                {language === 'ar' ? 'تجربة محادثة حرة مع الموظف الذكي' : 'Interactive Custom Test Chat'}
+                {language === 'ar' ? 'اختبار محادثة مع الموظف الذكي' : 'AI Conversation Test'}
               </h2>
               <div className="flex-1 space-y-3 overflow-y-auto max-h-[280px] mb-4 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
                 {testHistory.length === 0 ? (
@@ -1584,7 +1641,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                         className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
                           item.role === 'customer'
                             ? 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247]'
-                            : 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                            : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
                         }`}
                       >
                         {item.text}
@@ -1607,10 +1664,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                           <button
                             type="button"
                             onClick={() => void handlePlayTestTts(idx, item.text)}
-                            className="inline-flex items-center gap-1 text-[10px] text-[#667085] hover:text-[#FF7A36] cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[10px] text-[#667085] hover:text-[#7C3AED] cursor-pointer"
                           >
                             {playingIdx === idx ? (
-                              <Square className="w-3 h-3 text-[#FF7A36]" />
+                              <Square className="w-3 h-3 text-[#7C3AED]" />
                             ) : (
                               <Volume2 className="w-3 h-3" />
                             )}
@@ -1629,7 +1686,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                 )}
                 {testing && streamingTestReply && (
                   <div className="flex flex-col items-end">
-                    <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-[#101828]/90 dark:bg-[#FF7A36]/90 text-white">
+                    <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-[#101828]/90 dark:bg-[#7C3AED]/90 text-white">
                       {streamingTestReply}
                     </div>
                   </div>

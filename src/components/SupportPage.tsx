@@ -257,7 +257,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2.5">
-            <LifeBuoy className="w-7 h-7 text-[#FF7A36]" />
+            <LifeBuoy className="w-7 h-7 text-[#7C3AED]" />
             <span>{t.nav.support}</span>
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
@@ -290,7 +290,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
 
       {!isCloudAuth ? (
         <Card padding="lg" className="text-center space-y-2 py-10">
-          <ShieldCheck className="w-8 h-8 text-[#FF7A36] mx-auto" />
+          <ShieldCheck className="w-8 h-8 text-[#7C3AED] mx-auto" />
           <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
             {language === 'ar'
               ? 'يتطلب نظام التذاكر تسجيل الدخول السحابي'
@@ -314,7 +314,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                   onClick={() => setStatusFilter(f)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                     statusFilter === f
-                      ? 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                      ? 'bg-[#101828] dark:bg-[#7C3AED] text-white'
                       : 'bg-[#F8FAFC] dark:bg-[#0B1220] text-[#667085] dark:text-[#A8B3C7]'
                   }`}
                 >
@@ -348,7 +348,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                       onClick={() => setSelectedId(c.id)}
                       className={`w-full text-start p-3 rounded-xl border transition-colors cursor-pointer ${
                         selected
-                          ? 'border-[#FF7A36] bg-[#FFF0E8]/60 dark:bg-[#FF7A36]/10'
+                          ? 'border-[#7C3AED] bg-[#F5F3FF]/60 dark:bg-[#7C3AED]/10'
                           : 'border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                       }`}
                     >
@@ -357,7 +357,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                           {c.subject}
                         </div>
                         {c.unreadByUser > 0 && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF7A36] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
                             {c.unreadByUser}
                           </span>
                         )}
@@ -428,7 +428,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                         <div
                           className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
                             m.senderRole === 'user'
-                              ? 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                              ? 'bg-[#101828] dark:bg-[#7C3AED] text-white'
                               : 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
                           }`}
                         >

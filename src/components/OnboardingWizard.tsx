@@ -81,7 +81,7 @@ const TONES: Array<{ id: AiTone; ar: string; fr: string; en: string }> = [
 ];
 
 const inputClass =
-  'w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40';
+  'w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-sm text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40';
 
 export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   workspace,
@@ -293,7 +293,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       <Card padding="lg" className="space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-[#FF7A36]">
+            <div className="text-xs font-semibold text-[#7C3AED]">
               {tx(
                 `الخطوة ${step} من 6 · إعداد متجرك`,
                 `Étape ${step} sur 6 · Configuration de votre boutique`,
@@ -311,11 +311,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               )}
             </p>
           </div>
-          <span className="font-mono-num text-sm font-bold text-[#FF7A36]">{progressPct}%</span>
+          <span className="font-mono-num text-sm font-bold text-[#7C3AED]">{progressPct}%</span>
         </div>
 
         <div className="h-2 w-full rounded-full bg-[#F1F5F9] dark:bg-[#1E293B] overflow-hidden">
-          <div className="h-full bg-[#FF7A36] transition-all duration-200" style={{ width: `${progressPct}%` }} />
+          <div className="h-full bg-[#7C3AED] transition-all duration-200" style={{ width: `${progressPct}%` }} />
         </div>
 
         <div className="flex flex-wrap gap-1.5">
@@ -328,7 +328,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               }}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer border ${
                 step === item.id
-                  ? 'bg-[#101828] text-white border-[#101828] dark:bg-[#FF7A36] dark:border-[#FF7A36]'
+                  ? 'bg-[#101828] text-white border-[#101828] dark:bg-[#7C3AED] dark:border-[#7C3AED]'
                   : 'bg-white dark:bg-[#0B1220] text-[#667085] dark:text-[#A8B3C7] border-[#E5E7EB] dark:border-[#263247]'
               }`}
             >
@@ -411,11 +411,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       onClick={() => updateBusiness({ category: cat.id })}
                       className={`text-start p-3 rounded-xl border transition-colors cursor-pointer flex items-start gap-3 ${
                         selected
-                          ? 'border-[#FF7A36] bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/15'
+                          ? 'border-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/15'
                           : 'border-[#E5E7EB] dark:border-[#263247] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                       }`}
                     >
-                      <span className={`mt-0.5 shrink-0 ${selected ? 'text-[#FF7A36]' : 'text-[#667085]'}`}>
+                      <span className={`mt-0.5 shrink-0 ${selected ? 'text-[#7C3AED]' : 'text-[#667085]'}`}>
                         {cat.icon}
                       </span>
                       <div className="min-w-0">
@@ -474,7 +474,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       }}
                       className={`h-10 rounded-xl border text-xs font-semibold cursor-pointer ${
                         language === lng.id
-                          ? 'border-[#FF7A36] bg-[#101828] text-white dark:bg-[#FF7A36]'
+                          ? 'border-[#7C3AED] bg-[#101828] text-white dark:bg-[#7C3AED]'
                           : 'border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
                       }`}
                     >
@@ -528,7 +528,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold">
-                <Truck className="w-4 h-4 text-[#FF7A36]" />
+                <Truck className="w-4 h-4 text-[#7C3AED]" />
                 {tx('مناطق وأسعار التوصيل', 'Zones et tarifs de livraison', 'Delivery areas and fees')}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
@@ -682,7 +682,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                   <div key={product.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
                     <div>
                       <div className="text-sm font-semibold flex items-center gap-2">
-                        <Package className="w-4 h-4 text-[#FF7A36]" />
+                        <Package className="w-4 h-4 text-[#7C3AED]" />
                         {product.name}
                       </div>
                       <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -738,7 +738,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-4 space-y-2"
                   >
                     <div className="flex items-center gap-2 text-sm font-bold">
-                      <MessageCircle className="w-4 h-4 text-[#FF7A36]" />
+                      <MessageCircle className="w-4 h-4 text-[#7C3AED]" />
                       {channel.label}
                     </div>
                     <div className={`text-xs font-semibold ${isConnected ? 'text-emerald-600' : 'text-[#667085] dark:text-[#A8B3C7]'}`}>

@@ -49,9 +49,9 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
     <rect x="20" y="20" width="760" height="380" rx="20" fill="none" stroke="#263247" stroke-width="2" />
   </g>
   <g id="layer_accents" data-layer-name="الأشكال الزخرفية">
-    <circle cx="670" cy="110" r="95" fill="#FF7A36" opacity="0.22" />
+    <circle cx="670" cy="110" r="95" fill="#2563EB" opacity="0.22" />
     <circle cx="700" cy="310" r="65" fill="#3485E4" opacity="0.25" />
-    <rect x="64" y="280" width="210" height="54" rx="14" fill="#FF7A36" />
+    <rect x="64" y="280" width="210" height="54" rx="14" fill="#2563EB" />
   </g>
   <g id="layer_badge" data-layer-name="شارة العرض">
     <rect x="64" y="64" width="168" height="38" rx="19" fill="#16A36A" />
@@ -78,7 +78,7 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
     },
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
   <g id="layer_base" data-layer-name="القاعدة الدائرية">
-    <circle cx="200" cy="200" r="176" fill="#FF7A36" />
+    <circle cx="200" cy="200" r="176" fill="#2563EB" />
   </g>
   <g id="layer_ring" data-layer-name="الإطار الداخلي">
     <circle cx="200" cy="200" r="154" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-dasharray="14 10" />
@@ -86,7 +86,7 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
   <g id="layer_offer_text" data-layer-name="نص التخفيض">
     <text x="200" y="155" text-anchor="middle" font-family="Cairo, sans-serif" font-size="26" font-weight="700" fill="#FFFFFF">عرض خاص</text>
     <text x="200" y="226" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="72" font-weight="800" fill="#FFFFFF">-40%</text>
-    <text x="200" y="274" text-anchor="middle" font-family="Cairo, sans-serif" font-size="20" font-weight="600" fill="#FFF0E8">الكمية محدودة</text>
+    <text x="200" y="274" text-anchor="middle" font-family="Cairo, sans-serif" font-size="20" font-weight="600" fill="#EFF6FF">الكمية محدودة</text>
   </g>
 </svg>`,
   },
@@ -230,7 +230,7 @@ function parseLayerXml(rawOuterXml: string, fallbackIndex: number): SvgLayerNode
     id,
     label,
     visible,
-    primaryFill: fillMatch && fillMatch[1] !== 'none' ? fillMatch[1] : '#FF7A36',
+    primaryFill: fillMatch && fillMatch[1] !== 'none' ? fillMatch[1] : '#2563EB',
     primaryStroke: strokeMatch && strokeMatch[1] !== 'none' ? strokeMatch[1] : '#101828',
     texts,
     rawOuterXml,

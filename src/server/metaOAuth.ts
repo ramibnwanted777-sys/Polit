@@ -2,8 +2,8 @@ import type { EncryptedSecret } from './cryptoVault';
 import { deleteServerDoc, getServerDoc, setServerDoc } from './firestoreRest';
 import { getEnvVar } from './runtimeEnv';
 
-const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const OAUTH_SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes to select a Page
+const STATE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const OAUTH_SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes to select a Page
 const OAUTH_STATES_COLLECTION = 'metaOAuthStates';
 const OAUTH_SESSIONS_COLLECTION = 'metaOAuthSessions';
 
@@ -218,7 +218,7 @@ export async function consumeOAuthState(
   | { valid: true; businessId: string; ownerUid: string; channel: MetaOAuthChannel }
   | { valid: false }
 > {
-  if (!incomingState || !cookieNonce || !/^[a-f0-9]{32,128}$/i.test(incomingState)) {
+  if (!incomingState || !/^[a-f0-9]{32,128}$/i.test(incomingState)) {
     return { valid: false };
   }
   const entry = await getServerDoc<PendingOAuthState>(OAUTH_STATES_COLLECTION, incomingState);
@@ -226,9 +226,14 @@ export async function consumeOAuthState(
   await deleteServerDoc(OAUTH_STATES_COLLECTION, incomingState); // Single-use
   if (entry.expiresAt <= Date.now()) return { valid: false };
 
-  const actualHash = await sha256Hex(cookieNonce);
-  if (!constantTimeEqualHex(entry.nonceHash, actualHash)) {
-    return { valid: false };
+  // The state record itself is stored on the server (single-use, random, short-lived),
+  // so a lost browser cookie (in-app browser, redirect) does not break the link flow.
+  // When the cookie is present it must still match.
+  if (cookieNonce) {
+    const actualHash = await sha256Hex(cookieNonce);
+    if (!constantTimeEqualHex(entry.nonceHash, actualHash)) {
+      return { valid: false };
+    }
   }
 
   return {
@@ -247,8 +252,12 @@ export async function createPendingPageSession(params: {
   channel?: MetaOAuthChannel;
   permissions?: MetaPermissionReview[];
   requestedScopes?: string[];
+  sessionId?: string;
 }): Promise<string> {
-  const sessionId = randomHex(32);
+  const sessionId =
+    params.sessionId && /^[a-f0-9]{32,128}$/i.test(params.sessionId)
+      ? params.sessionId
+      : randomHex(32);
   const accounts = params.accounts ?? params.pages ?? [];
   const session: PendingPageSelectionSession = {
     businessId: params.businessId,
@@ -285,10 +294,13 @@ export async function deletePendingPageSession(sessionId: string | undefined): P
 
 export function renderOAuthCallbackHtml(
   success: boolean,
-  errorMessage?: string
+  errorMessage?: string,
+  sessionId?: string
 ): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? sessionId
+      ? { type: 'OAUTH_AUTH_SUCCESS', sessionId }
+      : { type: 'OAUTH_AUTH_SUCCESS' }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Meta authentication failed' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
@@ -302,9 +314,21 @@ export function renderOAuthCallbackHtml(
     <script>
       (function () {
         var msg = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
-          window.close();
+        function notify() {
+          if (!window.opener) return false;
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+            return true;
+          } catch (err) {
+            return false;
+          }
+        }
+        if (notify()) {
+          notify();
+          setTimeout(function () {
+            notify();
+            window.close();
+          }, 400);
         } else {
           window.location.href = '/';
         }

@@ -67,6 +67,7 @@ import {
   resendFirebaseVerificationEmail,
   saveBusinessKnowledgeAndAiSettingsToFirestore,
   saveProductToFirestore,
+  signInWithFirebaseCustomToken,
   signInWithGooglePopup,
   syncMessengerStateToFirestore,
   testFirestoreConnection,
@@ -84,7 +85,6 @@ import { CustomersPage } from './components/CustomersPage';
 import { AutomationsPage } from './components/AutomationsPage';
 import { AnalyticsPage } from './components/AnalyticsPage';
 import { IntegrationsPage } from './components/IntegrationsPage';
-import { AiProvidersPage } from './components/AiProvidersPage';
 import { AdminAiControlPage } from './components/AdminAiControlPage';
 import { SuperAdminPage } from './components/SuperAdminPage';
 import { SubscriptionsPage } from './components/SubscriptionsPage';
@@ -261,7 +261,7 @@ function EmailVerificationGate({
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 flex items-center justify-center text-[#FF7A36]">
+        <div className="w-12 h-12 rounded-2xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 flex items-center justify-center text-[#7C3AED]">
           <ShieldCheck className="w-6 h-6" />
         </div>
         <h1 className="text-xl font-bold text-[#172033] dark:text-[#F8FAFC]">{copy.title}</h1>
@@ -435,8 +435,8 @@ function buildCloudStarterWorkspace(
     },
     subscription: {
       businessId,
-      plan: 'free_trial',
-      status: 'trialing',
+      plan: 'free',
+      status: 'pending_payment',
       billingEmail: user.email || '',
       invoices: [],
     },
@@ -466,11 +466,11 @@ export function AppContent() {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [businessSuspended, setBusinessSuspended] = useState(false);
   const [subExpired, setSubExpired] = useState(false);
-  const [trialExpiringSoon, setTrialExpiringSoon] = useState(false);
-  const [trialHoursRemaining, setTrialHoursRemaining] = useState<number | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [firebaseAuthSettled, setFirebaseAuthSettled] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const restoreServerSessionAttemptedRef = React.useRef(false);
 
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
@@ -533,6 +533,36 @@ export function AppContent() {
 
       const task = (async () => {
         await ensureUserProfileInFirestore(user, language);
+        // Save the login session on the server (HttpOnly cookie) and load saved preferences.
+        void (async () => {
+          try {
+            const token = await user.getIdToken();
+            await fetch('/api/auth/session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              credentials: 'same-origin',
+              body: JSON.stringify({ displayName: user.displayName || user.email || '' }),
+            });
+            const prefRes = await fetch('/api/user/preferences', {
+              headers: { Authorization: `Bearer ${token}` },
+              credentials: 'same-origin',
+            });
+            if (prefRes.ok) {
+              const prefData = (await prefRes.json().catch(() => ({}))) as {
+                preferences?: { language?: string; theme?: string } | null;
+              };
+              const prefs = prefData.preferences;
+              if (prefs?.language === 'ar' || prefs?.language === 'fr' || prefs?.language === 'en') {
+                setLanguage(prefs.language);
+              }
+              if (prefs?.theme === 'dark' || prefs?.theme === 'light') {
+                setTheme(prefs.theme);
+              }
+            }
+          } catch {
+            // Server session and saved preferences are best effort.
+          }
+        })();
         const businesses = await loadUserBusinessesFromFirestore(user.uid);
         if (businesses && businesses.length > 0) {
           const b = businesses[0] as Record<string, unknown>;
@@ -569,6 +599,17 @@ export function AppContent() {
               colors: Array.isArray(p.colors) ? (p.colors as string[]) : [],
               imageUrl: primaryImg,
               images: imgs.length > 0 ? imgs : primaryImg ? [primaryImg] : [],
+              ...(typeof p.length === 'number' ? { length: p.length } : {}),
+              ...(typeof p.width === 'number' ? { width: p.width } : {}),
+              ...(typeof p.height === 'number' ? { height: p.height } : {}),
+              ...(typeof p.depth === 'number' ? { depth: p.depth } : {}),
+              ...(typeof p.weight === 'number' ? { weight: p.weight } : {}),
+              ...(typeof p.dimensionUnit === 'string'
+                ? { dimensionUnit: p.dimensionUnit as Product['dimensionUnit'] }
+                : {}),
+              ...(typeof p.weightUnit === 'string'
+                ? { weightUnit: p.weightUnit as Product['weightUnit'] }
+                : {}),
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             };
@@ -680,6 +721,17 @@ export function AppContent() {
         };
       }
       setSupabaseProfile(profile);
+
+      // Save the login session on the server (HttpOnly cookie).
+      void fetch('/api/auth/session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({ displayName: profile.fullName || '' }),
+      }).catch(() => {});
 
       // Verify backend session for role enforcement (never trust client-only role flags)
       let serverAdminOk = false;
@@ -837,8 +889,8 @@ export function AppContent() {
         },
         subscription: {
           businessId: storeId,
-          plan: 'free_trial',
-          status: 'trialing',
+          plan: 'free',
+          status: 'pending_payment',
           billingEmail: email,
           invoices: [],
         },
@@ -940,6 +992,7 @@ export function AppContent() {
 
       const unsubAuth = onAuthStateChanged(auth, async (user) => {
         if (!mounted) return;
+        setFirebaseAuthSettled(true);
         setFirebaseUser(user);
         setAuthReady(true);
         if (user) {
@@ -1007,6 +1060,7 @@ export function AppContent() {
 
       cleanups.push(unsubAuth, unsubToken);
     } else if (!supabase) {
+      setFirebaseAuthSettled(true);
       setAuthReady(true);
     }
 
@@ -1040,6 +1094,51 @@ export function AppContent() {
   }, [supabaseUser, activeSessionToken, firebaseUser, formatAuthError]);
 
   const hasCloudUser = Boolean(supabaseUser || firebaseUser);
+
+  // Restore a saved server-side login session so the account stays signed in.
+  useEffect(() => {
+    if (!authReady || !firebaseAuthSettled || supabaseUser || firebaseUser) return;
+    if (restoreServerSessionAttemptedRef.current) return;
+    if (!getFirebaseRuntimeDiagnostics().isConfigured) return;
+    restoreServerSessionAttemptedRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          authenticated?: boolean;
+          firebaseCustomToken?: string | null;
+        };
+        if (data.authenticated && data.firebaseCustomToken) {
+          await signInWithFirebaseCustomToken(data.firebaseCustomToken);
+        }
+      } catch {
+        // Non-blocking session restore
+      }
+    })();
+  }, [authReady, firebaseAuthSettled, supabaseUser, firebaseUser]);
+
+  // Keep language and theme saved on the server for this account.
+  useEffect(() => {
+    if (!hasCloudUser) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const token = await getIdToken();
+          if (!token) return;
+          await fetch('/api/user/preferences', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            credentials: 'same-origin',
+            body: JSON.stringify({ language, theme }),
+          });
+        } catch {
+          // Non-blocking preference sync
+        }
+      })();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [language, theme, hasCloudUser, getIdToken]);
 
   const syncStoreContextNow = useCallback(async (): Promise<boolean> => {
     if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return false;
@@ -1278,7 +1377,7 @@ export function AppContent() {
     return () => window.clearInterval(interval);
   }, [mode, hasCloudUser, workspace?.business?.id, refreshMessengerLiveState]);
 
-  // Check subscription, trial expiry warning (<=48h), and server notifications when signed in
+  // Check subscription status and server notifications when signed in
   useEffect(() => {
     if (
       mode !== 'cloud' ||
@@ -1291,8 +1390,6 @@ export function AppContent() {
     void (async () => {
       let nextSuspended = false;
       let nextExpired = false;
-      let nextTrialExpiringSoon = false;
-      let nextHoursRemaining: number | null = null;
       const incomingNotifs: WorkspaceState['notifications'] = [];
 
       if (firebaseUser && !supabaseUser) {
@@ -1304,8 +1401,6 @@ export function AppContent() {
           });
           nextSuspended = subState.isSuspended;
           nextExpired = subState.isExpired;
-          nextTrialExpiringSoon = subState.trialExpiringSoon;
-          nextHoursRemaining = subState.hoursRemaining;
         } catch {
           // Fall back to backend endpoint below
         }
@@ -1324,12 +1419,6 @@ export function AppContent() {
             const data = await res.json();
             nextSuspended = nextSuspended || Boolean(data.isSuspended);
             nextExpired = nextExpired || Boolean(data.isExpired);
-            if (typeof data.trialExpiringSoon === 'boolean') {
-              nextTrialExpiringSoon = nextTrialExpiringSoon || data.trialExpiringSoon;
-            }
-            if (typeof data.hoursRemaining === 'number') {
-              nextHoursRemaining = data.hoursRemaining;
-            }
             if (Array.isArray(data.notifications)) {
               for (const n of data.notifications) {
                 if (n && n.id && n.title) {
@@ -1353,37 +1442,27 @@ export function AppContent() {
 
       setBusinessSuspended(nextSuspended);
       setSubExpired(nextExpired);
-      setTrialExpiringSoon(nextTrialExpiringSoon && !nextExpired && !nextSuspended);
-      setTrialHoursRemaining(nextHoursRemaining);
-
-      if (nextTrialExpiringSoon && !nextExpired && !nextSuspended) {
-        const hrs = nextHoursRemaining ?? 48;
-        incomingNotifs.push({
-          id: `notif_trial_expiring_${workspace.business.id}`,
-          businessId: workspace.business.id,
-          title:
-            language === 'ar'
-              ? `تنتهي الفترة التجريبية خلال ${hrs} ساعة`
-              : `Free trial ends in ${hrs} hours`,
-          body:
-            language === 'ar'
-              ? 'قم بالترقية قبل انتهاء الفترة التجريبية لضمان استمرار موظف الذكاء الاصطناعي في الرد التلقائي على عملائك.'
-              : 'Upgrade before the trial expires so your AI employee continues replying automatically without interruption.',
-          category: 'trial_expiring',
-          read: false,
-          createdAt: new Date().toISOString(),
-        });
-      }
-
       if (incomingNotifs.length > 0) {
         setWorkspace((prev) => {
           if (prev.business.id !== workspace.business.id) return prev;
-          const existingIds = new Set(prev.notifications.map((n) => n.id));
+          const serverById = new Map(incomingNotifs.map((n) => [n.id, n]));
+          // Keep local read state in sync with the server so read notifications
+          // stay read after refresh or on another device.
+          let readChanged = false;
+          const merged = prev.notifications.map((n) => {
+            const server = serverById.get(n.id);
+            if (server && server.read && !n.read) {
+              readChanged = true;
+              return { ...n, read: true };
+            }
+            return n;
+          });
+          const existingIds = new Set(merged.map((n) => n.id));
           const fresh = incomingNotifs.filter((n) => !existingIds.has(n.id));
-          if (fresh.length === 0) return prev;
+          if (fresh.length === 0 && !readChanged) return prev;
           return {
             ...prev,
-            notifications: [...fresh, ...prev.notifications],
+            notifications: [...fresh, ...merged],
           };
         });
       }
@@ -1433,6 +1512,8 @@ export function AppContent() {
   };
 
   const handleLogout = async () => {
+    restoreServerSessionAttemptedRef.current = true;
+    void fetch('/api/auth/session', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
     if (supabaseUser) {
       await logoutUser();
     }
@@ -1511,7 +1592,7 @@ export function AppContent() {
       items.push({
         id: 'super_admin',
         label: t.nav.super_admin,
-        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#FF7A36]" />,
+        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#7C3AED]" />,
       });
       items.push({
         id: 'admin_ai_control',
@@ -1696,7 +1777,7 @@ export function AppContent() {
             }}
             className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               active
-                ? 'bg-[#FF7A36] text-white'
+                ? 'bg-[#7C3AED] text-white'
                 : 'text-[#A8B3C7] hover:bg-white/5 hover:text-white'
             }`}
             title={collapsed ? item.label : undefined}
@@ -1708,7 +1789,7 @@ export function AppContent() {
             {!collapsed && item.badge !== undefined && item.badge > 0 && (
               <span
                 className={`font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  active ? 'bg-white/20 text-white' : 'bg-[#FF7A36]/20 text-[#FF7A36]'
+                  active ? 'bg-white/20 text-white' : 'bg-[#7C3AED]/20 text-[#7C3AED]'
                 }`}
               >
                 {item.badge}
@@ -1721,7 +1802,7 @@ export function AppContent() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex">
+    <div className="op-app-shell min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:flex flex-col shrink-0 bg-[#101828] text-white border-e border-[#1E293B] transition-all duration-200 ${
@@ -1778,7 +1859,7 @@ export function AppContent() {
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 shrink-0 text-[#FF7A36]" />
+            <Sparkles className="w-4 h-4 shrink-0 text-[#7C3AED]" />
             {!sidebarCollapsed && <span className="truncate">{t.topbar.onboarding}</span>}
           </button>
           <button
@@ -1851,7 +1932,7 @@ export function AppContent() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4 text-[#FF7A36]" />
+                <Sparkles className="w-4 h-4 text-[#7C3AED]" />
                 <span>{t.topbar.onboarding}</span>
               </button>
               <button
@@ -1892,7 +1973,7 @@ export function AppContent() {
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
               />
               {searchResults.length > 0 && (
                 <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg overflow-hidden z-40">
@@ -1927,7 +2008,7 @@ export function AppContent() {
               aria-label={t.common.search}
               className={`sm:hidden w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
                 mobileSearchOpen
-                  ? 'border-[#FF7A36] bg-[#FFF0E8] text-[#FF7A36] dark:bg-[#FF7A36]/15'
+                  ? 'border-[#7C3AED] bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/15'
                   : 'border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
               }`}
             >
@@ -1952,7 +2033,7 @@ export function AppContent() {
                   setActiveSection('super_admin');
                   setShowOnboarding(false);
                 }}
-                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#101828] to-[#FF7A36] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
+                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#101828] to-[#7C3AED] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
                 title="Open Super Admin Control Panel"
               >
                 <ShieldCheck className="w-4 h-4 text-white" />
@@ -1965,7 +2046,7 @@ export function AppContent() {
               onClick={() => setHelpCenterOpen(true)}
               aria-label={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
               title={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
-              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#FF7A36] hover:bg-[#FFF0E8] dark:hover:bg-[#18243A] cursor-pointer"
+              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#7C3AED] hover:bg-[#F5F3FF] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <LifeBuoy className="w-4 h-4" />
             </button>
@@ -1981,7 +2062,7 @@ export function AppContent() {
             >
               <Bell className="w-4 h-4" />
               {unreadNotifications > 0 && (
-                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#FF7A36] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
                   {unreadNotifications}
                 </span>
               )}
@@ -2027,7 +2108,7 @@ export function AppContent() {
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
               />
             </div>
             {searchResults.length > 0 && (
@@ -2133,36 +2214,6 @@ export function AppContent() {
             </div>
           )}
 
-          {/* Trial Expiring Soon Notice Banner (<=48h) */}
-          {!businessSuspended && !subExpired && trialExpiringSoon && (
-            <div className="bg-[#FFFBEB] dark:bg-[#2A1F0B] text-[#92400E] dark:text-[#FCD34D] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs border border-[#F5A623]">
-              <div className="flex items-center gap-3">
-                <Clock className="w-5 h-5 shrink-0 text-[#D97706]" />
-                <div>
-                  <div className="text-sm font-bold">
-                    {language === 'ar'
-                      ? `تنبيه: الفترة التجريبية تنتهي خلال ${trialHoursRemaining ?? 48} ساعة`
-                      : `Reminder: Your free trial expires in ${trialHoursRemaining ?? 48} hours`}
-                  </div>
-                  <div className="text-xs opacity-90 mt-0.5">
-                    {language === 'ar'
-                      ? 'قم بالترقية وإرسال إثبات الدفع الآن لضمان عدم توقف الرد التلقائي.'
-                      : 'Upgrade and submit payment proof now to keep automated AI replies running.'}
-                  </div>
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setActiveSection('subscriptions');
-                  setShowOnboarding(false);
-                }}
-              >
-                {language === 'ar' ? 'ترقية الاشتراك' : 'Upgrade Plan'}
-              </Button>
-            </div>
-          )}
           {showOnboarding ? (
             <OnboardingWizard
               workspace={workspace}
@@ -2386,20 +2437,12 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   isCloudAuth={mode === 'cloud'}
+                  isPlatformAdmin={isPlatformAdmin}
                   getIdToken={getIdToken}
                   onSyncStoreContext={async () => {
                     await syncStoreContextNow();
                   }}
                   onRefreshMessengerStatus={refreshMessengerLiveState}
-                  onUpdateWorkspace={updateWorkspace}
-                  onStartTour={setActiveTour}
-                  onToast={showToast}
-                />
-              )}
-              {activeSection === 'ai_providers' && (
-                <AiProvidersPage
-                  workspace={workspace}
-                  language={language}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -2472,6 +2515,7 @@ export function AppContent() {
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
+                  isPlatformAdmin={isPlatformAdmin}
                 />
               )}
             </>
@@ -2550,14 +2594,14 @@ export function AppContent() {
               }}
               className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
-                  ? 'text-[#FF7A36] bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/15'
+                  ? 'text-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/15'
                   : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]/60'
               }`}
             >
               <span className="relative">
                 {item.icon}
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#FF7A36] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
+                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#7C3AED] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
                     {item.badge}
                   </span>
                 )}
@@ -2574,7 +2618,7 @@ export function AppContent() {
           <span className="relative">
             <Menu className="w-[18px] h-[18px]" />
             {unreadNotifications > 0 && (
-              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#FF7A36]" />
+              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#7C3AED]" />
             )}
           </span>
           <span>{language === 'ar' ? 'المزيد' : language === 'fr' ? 'Plus' : 'More'}</span>

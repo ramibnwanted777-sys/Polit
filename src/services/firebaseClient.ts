@@ -9,6 +9,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
+  signInWithCustomToken,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -251,6 +252,12 @@ export async function signInWithGooglePopup(): Promise<User> {
   provider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, provider);
   return result.user;
+}
+
+export async function signInWithFirebaseCustomToken(customToken: string): Promise<User> {
+  assertFirebaseProjectReady();
+  const cred = await signInWithCustomToken(auth, customToken);
+  return cred.user;
 }
 
 export async function loginWithFirebaseEmail(params: {
@@ -540,6 +547,13 @@ export async function saveProductToFirestore(businessId: string, product: {
   colors: string[];
   imageUrl?: string;
   images?: string[];
+  length?: number;
+  width?: number;
+  height?: number;
+  depth?: number;
+  weight?: number;
+  dimensionUnit?: 'mm' | 'cm' | 'm' | 'in';
+  weightUnit?: 'g' | 'kg';
 }, isNew: boolean) {
   const path = `businesses/${businessId}/products/${product.id}`;
   try {
@@ -567,6 +581,13 @@ export async function saveProductToFirestore(businessId: string, product: {
       available: product.available,
       sizes: product.sizes.slice(0, 20),
       colors: product.colors.slice(0, 20),
+      ...(typeof product.length === 'number' ? { length: Math.max(0, product.length) } : {}),
+      ...(typeof product.width === 'number' ? { width: Math.max(0, product.width) } : {}),
+      ...(typeof product.height === 'number' ? { height: Math.max(0, product.height) } : {}),
+      ...(typeof product.depth === 'number' ? { depth: Math.max(0, product.depth) } : {}),
+      ...(typeof product.weight === 'number' ? { weight: Math.max(0, product.weight) } : {}),
+      ...(product.dimensionUnit ? { dimensionUnit: product.dimensionUnit } : {}),
+      ...(product.weightUnit ? { weightUnit: product.weightUnit } : {}),
       ...(safePrimary ? { imageUrl: safePrimary } : {}),
       ...(finalImages.length > 0 ? { images: finalImages } : { images: [] }),
       updatedAt: serverTimestamp(),
@@ -838,7 +859,7 @@ export function getDefaultSubscriptionPlans(): SubscriptionPlan[] {
       id: 'free',
       name: 'Free Starter',
       tier: 'free',
-      description: 'تجربة مجانية للمتاجر الناشئة لتجربة الموظف الذكي',
+      description: 'باقة البداية للمتاجر الناشئة',
       priceMonthly: 0,
       priceYearly: 0,
       currency: 'DZD',
@@ -1095,7 +1116,7 @@ function docToBusinessSubscription(id: string, d: Record<string, unknown>): Busi
     ownerEmail: String(d.ownerEmail || ''),
     planId: String(d.planId || 'free'),
     planName: String(d.planName || 'Free Starter'),
-    status: (d.status as SubscriptionStatus) || 'trialing',
+    status: (d.status as SubscriptionStatus) || 'pending_payment',
     billingCycle: d.billingCycle === 'yearly' ? 'yearly' : 'monthly',
     startDate: toIsoString(d.startDate),
     expiresAt: toIsoString(d.expiresAt),
@@ -1130,17 +1151,17 @@ export async function loadPlatformSubscriptionSettingsFromFirestore(): Promise<P
       const data = snap.data() as Record<string, unknown>;
       return {
         trialDurationDays: Math.min(60, Math.max(1, Number(data.trialDurationDays) || 7)),
-        allowFreeTrial: data.allowFreeTrial !== false,
+        allowFreeTrial: false,
         updatedAt: toIsoString(data.updatedAt),
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
       };
     }
   } catch {
-    // Fall back to default 7-day trial settings
+    // Fall back to default settings
   }
   return {
-    trialDurationDays: 7,
-    allowFreeTrial: true,
+    trialDurationDays: 0,
+    allowFreeTrial: false,
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -1172,28 +1193,9 @@ export async function loadBusinessSubscriptionFromFirestore(
       const currentUid = auth.currentUser?.uid;
       if (bizSnap.exists() && currentUid && bizSnap.data()?.ownerId === currentUid) {
         const cleanEmail = (opts?.ownerEmail || auth.currentUser?.email || '').trim().toLowerCase();
-        const uidKey = `uid_${sanitizeId(currentUid, 'user')}`;
-        let trialEligible = trialSettings.allowFreeTrial;
 
-        try {
-          const uidClaimSnap = await getDoc(doc(db, 'trialClaims', uidKey));
-          if (uidClaimSnap.exists() && uidClaimSnap.data()?.businessId !== businessId) {
-            trialEligible = false;
-          }
-          if (trialEligible && cleanEmail.includes('@')) {
-            const emailHash = await sha256HexBrowser(cleanEmail);
-            const emailClaimSnap = await getDoc(doc(db, 'trialClaims', `email_${emailHash}`));
-            if (emailClaimSnap.exists() && emailClaimSnap.data()?.businessId !== businessId) {
-              trialEligible = false;
-            }
-          }
-        } catch {
-          // Proceed carefully if rules restrict reading trialClaims
-        }
-
+        // Free trials are removed: new stores start on pending_payment.
         const start = new Date();
-        const trialDays = trialEligible ? trialSettings.trialDurationDays : 0;
-        const expires = new Date(start.getTime() + trialDays * 24 * 60 * 60 * 1000);
         const createdPayload = {
           id: businessId,
           businessId,
@@ -1202,54 +1204,33 @@ export async function loadBusinessSubscriptionFromFirestore(
           ownerEmail: clampString(cleanEmail, 254),
           planId: 'free',
           planName: 'Free Starter',
-          status: trialEligible ? ('trialing' as const) : ('pending_payment' as const),
+          status: 'pending_payment' as const,
           billingCycle: 'monthly' as const,
           startDate: Timestamp.fromDate(start),
-          expiresAt: Timestamp.fromDate(expires),
+          expiresAt: Timestamp.fromDate(start),
           pricePaid: 0,
           currency: normalizeCurrency(bizSnap.data()?.currency || 'DZD'),
           autoRenew: false,
-          trialUsed: true,
-          trialDurationDays: trialDays,
-          notes: trialEligible
-            ? `Free trial active for ${trialDays} days.`
-            : 'Free trial already claimed on another store. Please select a paid plan.',
+          trialUsed: false,
+          trialDurationDays: 0,
+          notes: 'Subscription pending payment. Choose a plan to activate this store.',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
         await setDoc(subRef, createdPayload);
-        if (trialEligible) {
-          void setDoc(doc(db, 'trialClaims', uidKey), {
-            claimKey: uidKey,
-            businessId,
-            uid: currentUid,
-            claimedAt: serverTimestamp(),
-          }).catch(() => {});
-          if (cleanEmail.includes('@')) {
-            void sha256HexBrowser(cleanEmail).then((emailHash) =>
-              setDoc(doc(db, 'trialClaims', `email_${emailHash}`), {
-                claimKey: `email_${emailHash}`,
-                businessId,
-                uid: currentUid,
-                claimedAt: serverTimestamp(),
-              }).catch(() => {})
-            );
-          }
-        }
         const record: BusinessSubscriptionRecord = {
           ...createdPayload,
           startDate: start.toISOString(),
-          expiresAt: expires.toISOString(),
+          expiresAt: start.toISOString(),
           createdAt: start.toISOString(),
           updatedAt: start.toISOString(),
         };
-        const hoursRemaining = trialDays * 24;
         return {
           subscription: record,
-          daysRemaining: trialDays,
-          hoursRemaining,
-          trialExpiringSoon: trialEligible && hoursRemaining <= 48 && hoursRemaining > 0,
-          isExpired: !trialEligible,
+          daysRemaining: 0,
+          hoursRemaining: 0,
+          trialExpiringSoon: false,
+          isExpired: true,
           isSuspended: bizSuspended,
         };
       }

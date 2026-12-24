@@ -758,10 +758,34 @@ export async function invokeProviderChat(params: {
   maxRetries?: number;
 }): Promise<ProviderChatResult> {
   const maxRetries = typeof params.maxRetries === 'number' ? Math.max(0, Math.min(params.maxRetries, 2)) : 2;
+  // Resolve the vault key once per call so retries do not repeat the Firestore read.
+  let overrideApiKey = params.overrideApiKey?.trim() || undefined;
+  const usesVaultKey =
+    params.providerId === 'openrouter' ||
+    params.providerId === 'groq' ||
+    params.providerId === 'deepseek';
+  if (!overrideApiKey && usesVaultKey) {
+    const vaultKey = await getBusinessProviderKey(params.businessId, params.providerId).catch(() => null);
+    if (!vaultKey?.trim()) {
+      return {
+        ok: false,
+        providerId: params.providerId,
+        model: params.model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: 'AUTH_ERROR',
+        errorMessage: `Missing API key for ${params.providerId}.`,
+      };
+    }
+    overrideApiKey = vaultKey.trim();
+  }
   const corrections = await getMerchantCorrectionsPrompt(params.businessId);
-  const effectiveParams = corrections
-    ? { ...params, systemInstruction: `${params.systemInstruction}\n\n${corrections}` }
-    : params;
+  const effectiveParams = {
+    ...params,
+    overrideApiKey,
+    ...(corrections ? { systemInstruction: `${params.systemInstruction}\n\n${corrections}` } : {}),
+  };
   let lastResult = await invokeProviderChatOnce(effectiveParams);
   let attempt = 0;
   while (!lastResult.ok && attempt < maxRetries && shouldRetryProviderError(lastResult.errorClass)) {
@@ -1084,11 +1108,40 @@ export async function fetchSafeRemoteAttachment(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(parsed.toString(), {
-      method: 'GET',
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    // Follow a few redirects (Meta CDN links often redirect), re-checking host safety each hop.
+    let currentUrl = parsed;
+    let res: Response | undefined;
+    for (let hop = 0; hop < 4; hop += 1) {
+      res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) break;
+        let next: URL;
+        try {
+          next = new URL(location, currentUrl);
+        } catch {
+          return { ok: false, error: 'Invalid attachment redirect.' };
+        }
+        if (
+          next.protocol !== 'https:' ||
+          next.username ||
+          next.password ||
+          isPrivateOrLocalHostname(next.hostname)
+        ) {
+          return { ok: false, error: 'Blocked unsafe attachment host.' };
+        }
+        currentUrl = next;
+        continue;
+      }
+      break;
+    }
+    if (!res) {
+      return { ok: false, error: 'Attachment download failed.' };
+    }
     if (!res.ok) {
       return { ok: false, error: `Attachment download failed (HTTP ${res.status}).` };
     }
@@ -1262,4 +1315,81 @@ export async function analyzeProductImageWithGemini(params: {
     status: /RESOURCE_EXHAUSTED|429/i.test(lastError) ? 429 : 502,
     error: lastError,
   };
+}
+
+/** Vision analysis through an OpenAI-compatible provider (Groq / OpenRouter) that accepts image data URLs. */
+export async function analyzeImageWithOpenAiCompatible(params: {
+  providerId: 'groq' | 'openrouter' | 'deepseek';
+  model: string;
+  apiKey: string;
+  imageBase64: string;
+  mimeType: string;
+  catalogCategories?: string[];
+}): Promise<{ ok: boolean; text?: string; error?: string }> {
+  const cleanMime = (params.mimeType || '').split(';')[0].trim().toLowerCase();
+  const mime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime || 'image/jpeg';
+  const cleanB64 = (params.imageBase64 || '')
+    .trim()
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleanB64) return { ok: false, error: 'Empty image payload.' };
+  if (estimateBase64Bytes(cleanB64) > MAX_VISION_IMAGE_BYTES) {
+    return { ok: false, error: 'Image is larger than 4MB.' };
+  }
+  const url =
+    params.providerId === 'groq'
+      ? 'https://api.groq.com/openai/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions';
+  const categoryHint =
+    params.catalogCategories && params.catalogCategories.length > 0
+      ? `Store catalog categories for reference: ${params.catalogCategories.slice(0, 20).join(', ')}.`
+      : '';
+  const prompt = [
+    'Analyze this customer product photo for e-commerce catalog matching.',
+    categoryHint,
+    'Reply with ONLY a JSON object: {"category": string, "colors": string[], "keywords": string[], "description": string, "confidence": number between 0 and 1}.',
+    'Keywords must include English, French, and Arabic words when relevant.',
+    'Never guess prices, brand names not clearly printed, or SKU codes.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: params.model,
+          temperature: 0.1,
+          max_tokens: 600,
+          messages: [
+            { role: 'system', content: 'You output only valid JSON.' },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: `data:${mime};base64,${cleanB64}` } },
+              ],
+            },
+          ],
+        }),
+      },
+      18000
+    );
+    if (!res.ok) {
+      return { ok: false, error: `${params.providerId} returned HTTP ${res.status}` };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) return { ok: false, error: `${params.providerId} returned an empty response.` };
+    return { ok: true, text };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Vision request failed.' };
+  }
 }

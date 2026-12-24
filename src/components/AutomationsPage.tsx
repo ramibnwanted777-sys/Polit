@@ -85,7 +85,7 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-[#FF7A36]" />
+                  <Zap className="w-4 h-4 text-[#7C3AED]" />
                   <span className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
                     {rule.name}
                   </span>

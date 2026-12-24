@@ -83,6 +83,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [lastExtraction, setLastExtraction] = useState<ExtractedOrderDraft | null>(null);
   const [refreshingInbox, setRefreshingInbox] = useState(false);
   const [togglingGlobalAi, setTogglingGlobalAi] = useState(false);
+  const [retryingAi, setRetryingAi] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [transcribingVoice, setTranscribingVoice] = useState(false);
   const [voiceWarning, setVoiceWarning] = useState<string | null>(null);
@@ -578,6 +579,64 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     }
   };
 
+  const handleRetryMessengerAi = async () => {
+    if (!activeConv) return;
+    setRetryingAi(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/integrations/messenger/conversations/${encodeURIComponent(activeConv.id)}/retry-ai`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ businessId: workspace.business.id }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        alreadyReplied?: boolean;
+        error?: string;
+        conversation?: Conversation;
+      };
+      if (data.conversation) {
+        const updatedConv = data.conversation;
+        onUpdateWorkspace((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) =>
+            c.id === updatedConv.id ? updatedConv : c
+          ),
+        }));
+      }
+      if (!res.ok || !data.ok) {
+        onToast(
+          data.error ||
+            (language === 'ar'
+              ? 'تعذر إرسال الرد التلقائي الآن. حاول مرة أخرى.'
+              : 'Could not send the automatic reply now. Try again.'),
+          'error'
+        );
+        return;
+      }
+      onToast(
+        data.alreadyReplied
+          ? language === 'ar'
+            ? 'هذه المحادثة تم الرد عليها بالفعل.'
+            : 'This conversation already has a reply.'
+          : language === 'ar'
+          ? 'تم توليد الرد وإرساله للعميل عبر مسنجر.'
+          : 'AI reply generated and sent to the customer on Messenger.',
+        'success'
+      );
+    } catch {
+      onToast(
+        language === 'ar' ? 'تعذر الاتصال بالخادم.' : 'Could not reach the server.',
+        'error'
+      );
+    } finally {
+      setRetryingAi(false);
+    }
+  };
+
   const toggleResolve = () => {
     if (!activeConv) return;
     const nextStatus = activeConv.status === 'resolved' ? 'open' : 'resolved';
@@ -599,95 +658,120 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     );
     setLastExtraction(extracted);
 
-    const matchedProduct = extracted.matchedProduct;
-    const unitPrice = matchedProduct
+    // Prefer the server-maintained draft: prices, quantity and corrections are
+    // computed from the real catalog and persisted with the conversation.
+    const serverDraft = activeConv.orderDraft;
+    const matchedProductID = serverDraft?.productId || extracted.matchedProduct?.id;
+    const matchedProduct = matchedProductID
+      ? workspace.products.find((p) => p.id === matchedProductID) || extracted.matchedProduct
+      : extracted.matchedProduct;
+    const quantity = serverDraft?.quantity || extracted.quantity;
+    const unitPrice = serverDraft
+      ? serverDraft.unitPrice
+      : matchedProduct
       ? matchedProduct.salePrice && matchedProduct.salePrice > 0
         ? matchedProduct.salePrice
         : matchedProduct.price
       : 0;
-    const fee = extracted.deliveryFee;
+    const fee = serverDraft ? serverDraft.deliveryFee : extracted.deliveryFee;
+    const subtotal = serverDraft ? serverDraft.subtotal : extracted.subtotal;
+    const total = serverDraft ? serverDraft.total : extracted.total;
+    const variant = serverDraft?.variant || extracted.variant;
+    const customerName = serverDraft?.customerName || activeConv.customerName;
+    const phone = serverDraft?.phone || extracted.phone;
+    const address = serverDraft?.address || extracted.addressHint;
+    const wilaya = serverDraft?.wilaya || extracted.matchedArea?.name || '';
+    const missingFields = serverDraft ? serverDraft.missingFields : extracted.missingFields;
     const items = matchedProduct
       ? [
           {
             productId: matchedProduct.id,
             productName: matchedProduct.name,
             sku: matchedProduct.sku,
-            quantity: extracted.quantity,
-            variant: extracted.variant,
+            quantity,
+            variant,
             unitPrice,
           },
         ]
       : [];
 
     const draftCheck = validateOrderDraftForSave({
-      customerName: activeConv.customerName,
+      customerName,
       items,
-      subtotal: extracted.subtotal,
+      subtotal,
       deliveryFee: fee,
-      total: extracted.total,
+      total,
     });
     if (!draftCheck.valid) {
       onToast(draftCheck.errors[0] || 'Invalid draft order data.', 'error');
       return;
     }
 
-    const code = `OP-${1044 + workspace.orders.length}`;
+    // Prevent duplicate orders: an open draft for the same conversation is updated in place.
+    const existingDraftOrder = workspace.orders.find(
+      (o) =>
+        o.conversationId === activeConv.id &&
+        ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval'].includes(o.status)
+    );
+    const code = existingDraftOrder?.orderCode || `OP-${1044 + workspace.orders.length}`;
     const missingNote =
-      extracted.missingFields.length > 0
+      missingFields.length > 0
         ? language === 'ar'
-          ? `تنبيه — حقول ناقصة للمراجعة: ${extracted.missingFields.join('، ')}`
-          : `Missing info to confirm: ${extracted.missingFields.join(', ')}`
+          ? `تنبيه — حقول ناقصة للمراجعة: ${missingFields.join('، ')}`
+          : `Missing info to confirm: ${missingFields.join(', ')}`
         : language === 'ar'
         ? 'تم استخراج البيانات من المحادثة — جاهزة لمراجعة وموافقة المالك.'
         : 'Extracted from conversation — ready for owner review & approval.';
 
+    const nowIso = new Date().toISOString();
+    const orderBase = {
+      businessId: workspace.business.id,
+      orderCode: code,
+      customerId: activeConv.customerId,
+      customerName,
+      phone,
+      address,
+      wilaya,
+      channel: activeConv.channel,
+      items,
+      subtotal,
+      deliveryFee: fee,
+      total,
+      status: 'ready_for_approval' as const,
+      conversationId: activeConv.id,
+      aiExtracted: true,
+      aiConfidenceNote: missingNote,
+      updatedAt: nowIso,
+    };
+
     onUpdateWorkspace((prev) => ({
       ...prev,
-      orders: [
-        {
-          id: `ord_${Date.now()}`,
-          businessId: prev.business.id,
-          orderCode: code,
-          customerId: activeConv.customerId,
-          customerName: activeConv.customerName,
-          phone: extracted.phone,
-          address: extracted.addressHint,
-          wilaya: extracted.matchedArea?.name || '',
-          channel: activeConv.channel,
-          items: matchedProduct
-            ? [
-                {
-                  productId: matchedProduct.id,
-                  productName: matchedProduct.name,
-                  sku: matchedProduct.sku,
-                  quantity: extracted.quantity,
-                  variant: extracted.variant,
-                  unitPrice,
-                },
-              ]
-            : [],
-          subtotal: extracted.subtotal,
-          deliveryFee: fee,
-          total: extracted.total,
-          status: 'ready_for_approval',
-          conversationId: activeConv.id,
-          aiExtracted: true,
-          aiConfidenceNote: missingNote,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        ...prev.orders,
-      ],
+      orders: existingDraftOrder
+        ? prev.orders.map((o) =>
+            o.id === existingDraftOrder.id ? { ...o, ...orderBase, orderCode: o.orderCode, createdAt: o.createdAt } : o
+          )
+        : [
+            {
+              ...orderBase,
+              id: `ord_${Date.now()}`,
+              createdAt: nowIso,
+            },
+            ...prev.orders,
+          ],
     }));
     onToast(
-      extracted.missingFields.length > 0
+      existingDraftOrder
+        ? language === 'ar'
+          ? `تم تحديث مسودة الطلب ${code} بدل إنشاء طلب مكرر.`
+          : `Order draft ${code} updated instead of creating a duplicate.`
+        : missingFields.length > 0
         ? language === 'ar'
           ? `تم إنشاء مسودة ${code} مع رصد حقول ناقصة للمتابعة.`
-          : `Draft ${code} created (${extracted.missingFields.length} missing field(s) flagged).`
+          : `Draft ${code} created (${missingFields.length} missing field(s) flagged).`
         : language === 'ar'
         ? `تم إنشاء مسودة الطلب ${code} بانتظار موافقتك.`
         : `Order draft ${code} created and queued for approval.`,
-      extracted.missingFields.length > 0 ? 'info' : 'success'
+      existingDraftOrder || missingFields.length > 0 ? 'info' : 'success'
     );
   };
 
@@ -816,7 +900,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => setChannelFilter(ch)}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                     channelFilter === ch
-                      ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                      ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                       : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                   }`}
                 >
@@ -828,7 +912,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 onClick={() => setUnreadOnly(!unreadOnly)}
                 className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                   unreadOnly
-                    ? 'bg-[#FF7A36] text-white'
+                    ? 'bg-[#7C3AED] text-white'
                     : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                 }`}
               >
@@ -848,7 +932,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => handleSelectConversation(conv.id)}
                   className={`w-full text-start p-3.5 transition-colors cursor-pointer ${
                     activeConv?.id === conv.id
-                      ? 'bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/10'
+                      ? 'bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
                       : 'hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                   }`}
                 >
@@ -857,7 +941,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       {conv.customerName}
                     </span>
                     {conv.unreadCount > 0 && (
-                      <span className="font-mono-num text-[11px] font-bold text-[#FF7A36]">
+                      <span className="font-mono-num text-[11px] font-bold text-[#7C3AED]">
                         {conv.unreadCount}
                       </span>
                     )}
@@ -997,7 +1081,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? 'bg-[#FEF3C7] dark:bg-[#F5A623]/20 text-[#92400E] dark:text-[#FCD34D] border border-[#F5A623]/30'
                             : isCustomer
                             ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#172033] dark:text-[#F8FAFC]'
-                            : 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                            : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
                         }`}
                       >
                         <div className="text-[11px] opacity-75 mb-1 font-medium">
@@ -1015,7 +1099,39 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? 'رد يدوي'
                             : 'Human Agent'}
                         </div>
-                        <p>{m.text}</p>
+                        <p className="whitespace-pre-wrap">{m.text}</p>
+                        {m.mediaType === 'audio' && (
+                          <div className="mt-2 space-y-1">
+                            {m.mediaUrl && (
+                              <audio
+                                controls
+                                preload="none"
+                                src={m.mediaUrl}
+                                className="w-full max-w-[240px] h-8"
+                              />
+                            )}
+                            <div className="text-[10px] opacity-80">
+                              {m.transcriptionStatus === 'transcribed'
+                                ? language === 'ar'
+                                  ? '✓ تم تفريغ الرسالة الصوتية تلقائياً'
+                                  : '✓ Voice note transcribed automatically'
+                                : m.transcriptionStatus === 'failed'
+                                ? language === 'ar'
+                                  ? '⚠ تعذر التفريغ التلقائي — راجع النص أعلاه'
+                                  : '⚠ Auto-transcription failed — check the text above'
+                                : language === 'ar'
+                                ? 'التفريغ التلقائي غير متاح حالياً'
+                                : 'Auto-transcription unavailable'}
+                            </div>
+                          </div>
+                        )}
+                        {m.imageUrl && (
+                          <img
+                            src={m.imageUrl}
+                            alt={language === 'ar' ? 'صورة المنتج' : 'Product photo'}
+                            className="mt-2 rounded-lg max-h-40 object-cover border border-white/20"
+                          />
+                        )}
                       </div>
                       <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7] mt-1 px-1 flex items-center gap-2">
                         <span className="font-mono-num">
@@ -1034,7 +1150,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <button
                           type="button"
                           onClick={() => void handlePlayMessageTts(m.id, m.text)}
-                          className="inline-flex items-center gap-1 hover:text-[#FF7A36] cursor-pointer"
+                          className="inline-flex items-center gap-1 hover:text-[#7C3AED] cursor-pointer"
                           title={
                             playingMessageId === m.id
                               ? language === 'ar'
@@ -1046,7 +1162,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           }
                         >
                           {playingMessageId === m.id ? (
-                            <Square className="w-3 h-3 text-[#FF7A36]" />
+                            <Square className="w-3 h-3 text-[#7C3AED]" />
                           ) : (
                             <Volume2 className="w-3 h-3" />
                           )}
@@ -1062,11 +1178,39 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 })}
               </div>
 
+              {/* Messenger auto-reply failure banner with retry */}
+              {activeConv.channel === 'messenger' &&
+                activeConv.lastError &&
+                activeConv.messages[activeConv.messages.length - 1]?.senderType === 'customer' && (
+                  <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/40 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 text-[#E5484D] min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">
+                          {language === 'ar'
+                            ? 'لم يُرسل الرد التلقائي لهذه الرسالة بعد'
+                            : 'The automatic reply was not sent for this message yet'}
+                        </div>
+                        <div className="text-[11px] break-words opacity-90">{activeConv.lastError}</div>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={retryingAi}
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRetryMessengerAi()}
+                    >
+                      {language === 'ar' ? 'إعادة إرسال الرد بالذكاء' : 'Retry AI reply'}
+                    </Button>
+                  </div>
+                )}
+
               {/* AI Suggested Reply Banner */}
               {suggestedReply && (
-                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 border border-[#FF7A36]/30 text-xs space-y-1.5">
+                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#FF7A36]">
+                    <span className="font-semibold text-[#7C3AED]">
                       {language === 'ar'
                         ? 'رد مقترح من الموظف الذكي'
                         : 'Suggested AI Reply'}
@@ -1137,7 +1281,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       onClick={() => setComposerMode('reply')}
                       className={`px-2.5 py-1 text-xs font-medium rounded-lg cursor-pointer ${
                         composerMode === 'reply'
-                          ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                          ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                           : 'text-[#667085]'
                       }`}
                     >
@@ -1170,7 +1314,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       size="sm"
                       variant="outline"
                       loading={generatingAi}
-                      icon={<Sparkles className="w-3.5 h-3.5 text-[#FF7A36]" />}
+                      icon={<Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />}
                       onClick={handleGenerateAiSuggestion}
                     >
                       {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
@@ -1198,7 +1342,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         ? 'اكتب ردك هنا أو ولّد رداً مقترحاً...'
                         : 'Type your reply or generate an AI suggestion...'
                     }
-                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
                   />
                   <div className="flex sm:flex-col justify-end gap-2">
                     <Button
@@ -1252,7 +1396,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             <button
               type="button"
               onClick={() => setMobilePane('chat')}
-              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#FF7A36] cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#7C3AED] cursor-pointer"
             >
               {language === 'ar' ? (
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -1314,6 +1458,56 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   ))}
                 </select>
               </div>
+
+              {activeConv.orderDraft && (
+                <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    {activeConv.orderDraft.readyForApproval ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#16A36A] shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
+                    )}
+                    <span>
+                      {language === 'ar'
+                        ? 'مسودة الطلب المحفوظة من الذكاء الاصطناعي'
+                        : language === 'fr'
+                        ? 'Brouillon de commande enregistré par l’IA'
+                        : 'AI-saved order draft'}
+                    </span>
+                  </div>
+                  <div className="text-[#667085] dark:text-[#A8B3C7]">
+                    {activeConv.orderDraft.productName}
+                    {activeConv.orderDraft.sku ? ` (${activeConv.orderDraft.sku})` : ''} ×{' '}
+                    {activeConv.orderDraft.quantity}
+                    {activeConv.orderDraft.variant ? ` · ${activeConv.orderDraft.variant}` : ''}
+                    {' · '}
+                    <span className="font-mono-num font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                      {activeConv.orderDraft.total} {workspace.business.currency}
+                    </span>
+                  </div>
+                  {(activeConv.orderDraft.customerName ||
+                    activeConv.orderDraft.phone ||
+                    activeConv.orderDraft.wilaya) && (
+                    <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                      {[
+                        activeConv.orderDraft.customerName,
+                        activeConv.orderDraft.phone,
+                        activeConv.orderDraft.wilaya,
+                        activeConv.orderDraft.address,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
+                  {!activeConv.orderDraft.readyForApproval &&
+                    activeConv.orderDraft.missingFields.length > 0 && (
+                      <div className="text-[#F5A623] font-medium text-[11px]">
+                        {language === 'ar' ? 'ينقص: ' : 'Missing: '}
+                        {activeConv.orderDraft.missingFields.join(', ')}
+                      </div>
+                    )}
+                </div>
+              )}
 
               {lastExtraction && (
                 <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2">

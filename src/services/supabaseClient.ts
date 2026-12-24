@@ -396,6 +396,17 @@ export async function loadProductsFromSupabase(storeId: string): Promise<Product
       colors: Array.isArray(row.colors) ? (row.colors as string[]) : [],
       imageUrl: primaryUrl || rawImgs[0],
       images: rawImgs,
+      ...(typeof row.length === 'number' ? { length: row.length } : {}),
+      ...(typeof row.width === 'number' ? { width: row.width } : {}),
+      ...(typeof row.height === 'number' ? { height: row.height } : {}),
+      ...(typeof row.depth === 'number' ? { depth: row.depth } : {}),
+      ...(typeof row.weight === 'number' ? { weight: row.weight } : {}),
+      ...(typeof row.dimension_unit === 'string'
+        ? { dimensionUnit: row.dimension_unit as Product['dimensionUnit'] }
+        : {}),
+      ...(typeof row.weight_unit === 'string'
+        ? { weightUnit: row.weight_unit as Product['weightUnit'] }
+        : {}),
       createdAt: String(row.created_at || new Date().toISOString()),
       updatedAt: String(row.updated_at || new Date().toISOString()),
     };
@@ -411,26 +422,56 @@ export async function upsertProductInSupabase(
     return { ok: false, error: 'Supabase is not configured.' };
   }
   const primaryImage = product.imageUrl || product.images?.[0] || null;
-  const { data, error } = await client
+  const basePayload = {
+    id: product.id,
+    store_id: storeId,
+    name: product.name,
+    description: product.description,
+    sku: product.sku,
+    category: product.category,
+    price: product.price,
+    sale_price: product.salePrice ?? null,
+    stock_quantity: product.stockQuantity,
+    available: product.available,
+    sizes: product.sizes,
+    colors: product.colors,
+    image_url: primaryImage,
+    updated_at: new Date().toISOString(),
+  };
+  const hasMeasurements =
+    typeof product.length === 'number' ||
+    typeof product.width === 'number' ||
+    typeof product.height === 'number' ||
+    typeof product.depth === 'number' ||
+    typeof product.weight === 'number';
+  const fullPayload = hasMeasurements
+    ? {
+        ...basePayload,
+        length: product.length ?? null,
+        width: product.width ?? null,
+        height: product.height ?? null,
+        depth: product.depth ?? null,
+        weight: product.weight ?? null,
+        dimension_unit: product.dimensionUnit ?? null,
+        weight_unit: product.weightUnit ?? null,
+      }
+    : basePayload;
+  let { data, error } = await client
     .from('products')
-    .upsert({
-      id: product.id,
-      store_id: storeId,
-      name: product.name,
-      description: product.description,
-      sku: product.sku,
-      category: product.category,
-      price: product.price,
-      sale_price: product.salePrice ?? null,
-      stock_quantity: product.stockQuantity,
-      available: product.available,
-      sizes: product.sizes,
-      colors: product.colors,
-      image_url: primaryImage,
-      updated_at: new Date().toISOString(),
-    })
+    .upsert(fullPayload)
     .select('*')
     .single();
+  // Graceful fallback when the optional measurement migration was not applied yet:
+  // the product still saves, and measurement fields remain in the local workspace/Firestore.
+  if (
+    error &&
+    hasMeasurements &&
+    /(column|schema cache).*(length|width|height|depth|weight|dimension_unit|weight_unit)/i.test(
+      error.message || ''
+    )
+  ) {
+    ({ data, error } = await client.from('products').upsert(basePayload).select('*').single());
+  }
   if (error || !data) {
     return { ok: false, error: error?.message || 'Failed to save product.' };
   }

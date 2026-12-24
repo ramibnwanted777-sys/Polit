@@ -361,7 +361,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             onClick={() => setStatusFilter(st)}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
               statusFilter === st
-                ? 'bg-[#101828] text-white dark:bg-[#FF7A36]'
+                ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
                 : 'text-[#667085] dark:text-[#A8B3C7]'
             }`}
           >
@@ -590,7 +590,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   />
                 </div>
                 {reviewOrder.aiConfidenceNote && (
-                  <div className="text-[#FF7A36] pt-1">{reviewOrder.aiConfidenceNote}</div>
+                  <div className="text-[#7C3AED] pt-1">{reviewOrder.aiConfidenceNote}</div>
                 )}
               </div>
             ) : (
@@ -604,7 +604,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   {previewOrder.address || '—'} ({previewOrder.wilaya || '—'})
                 </div>
                 {previewOrder.aiConfidenceNote && (
-                  <div className="text-[#FF7A36] pt-1">{previewOrder.aiConfidenceNote}</div>
+                  <div className="text-[#7C3AED] pt-1">{previewOrder.aiConfidenceNote}</div>
                 )}
               </div>
             )}
@@ -635,7 +635,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </div>
 
             {confirmTransition ? (
-              <div className="p-3.5 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 border border-[#FF7A36]/30 space-y-2.5 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 space-y-2.5 text-xs">
                 <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? `تأكيد الإجراء: تحديث ${previewOrder.orderCode} إلى "${t.statuses[confirmTransition.nextStatus]}"؟`

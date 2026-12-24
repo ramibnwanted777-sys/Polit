@@ -12,6 +12,8 @@ import { getServerDoc, listServerCollection, setServerDoc } from './firestoreRes
 
 const AI_USAGE_EVENTS_COLLECTION = 'aiUsageEvents';
 const AI_FEEDBACK_COLLECTION = 'aiFeedbackRecords';
+const CORRECTIONS_CACHE_TTL_MS = 60_000;
+const correctionsPromptCache = new Map<string, { expiresAt: number; prompt: string }>();
 
 const FEEDBACK_CATEGORIES: AiFeedbackCategory[] = [
   'wrong_answer',
@@ -322,6 +324,7 @@ export async function updateAiFeedback(input: {
 
   next.updatedAt = now;
   await setServerDoc(AI_FEEDBACK_COLLECTION, next.id, next);
+  correctionsPromptCache.delete(businessId);
   return { ok: true, feedback: next };
 }
 
@@ -335,6 +338,8 @@ export async function getMerchantCorrectionsPrompt(
 ): Promise<string> {
   const cleanId = cleanText(businessId, 128);
   if (!cleanId || cleanId === 'platform' || cleanId === 'admin_stats') return '';
+  const cached = correctionsPromptCache.get(cleanId);
+  if (cached && Date.now() < cached.expiresAt) return cached.prompt;
   let records: AiFeedbackRecord[] = [];
   try {
     records = (await listBusinessAiFeedback(cleanId, Math.max(1, Math.min(20, limit)))).filter(
@@ -343,18 +348,30 @@ export async function getMerchantCorrectionsPrompt(
   } catch {
     return '';
   }
-  if (records.length === 0) return '';
+  if (records.length === 0) {
+    correctionsPromptCache.set(cleanId, {
+      expiresAt: Date.now() + CORRECTIONS_CACHE_TTL_MS,
+      prompt: '',
+    });
+    return '';
+  }
 
   const lines = records.map(
     (r, index) =>
       `${index + 1}. Customer question: ${r.customerMessage}\n   Merchant-approved answer: ${r.correctedReply}`
   );
-  return [
+  const prompt = [
     'MERCHANT-APPROVED CORRECTIONS (highest priority for this store; follow them exactly when the customer asks a matching or closely related question, and never contradict them):',
     ...lines,
   ].join('\n');
+  correctionsPromptCache.set(cleanId, {
+    expiresAt: Date.now() + CORRECTIONS_CACHE_TTL_MS,
+    prompt,
+  });
+  return prompt;
 }
 
 export function resetMerchantAiInsightsForTest(): void {
   // In-memory Firestore test store is reset by resetInMemoryServerStoreForTest().
+  correctionsPromptCache.clear();
 }

@@ -63,9 +63,9 @@ test('Complete Super Admin & Subscription Management Workflow', async (t) => {
   const testUserEmail = `merchant_${Date.now()}@example.com`;
   const testBusinessId = `biz_test_${Date.now()}`;
 
-  await t.test('3 & 4. New user registers and receives 7-day free trial', async () => {
+  await t.test('3 & 4. New user registers and store starts on pending_payment (no free trial)', async () => {
     const defaultSettings = await getPlatformSubscriptionSettings();
-    assert.equal(defaultSettings.trialDurationDays, 7);
+    assert.equal(defaultSettings.allowFreeTrial, false);
 
     await registerOrUpdateUser({
       uid: testUserId,
@@ -87,23 +87,18 @@ test('Complete Super Admin & Subscription Management Workflow', async (t) => {
 
     const initialSub = await getBusinessSubscription(testBusinessId);
     assert.ok(initialSub);
-    assert.equal(initialSub.status, 'trialing');
-    assert.equal(initialSub.trialDurationDays, 7);
-    const diffDays = Math.round(
-      (new Date(initialSub.expiresAt).getTime() - new Date(initialSub.startDate).getTime()) /
-        (24 * 60 * 60 * 1000)
-    );
-    assert.equal(diffDays, 7);
+    assert.equal(initialSub.status, 'pending_payment');
+    assert.equal(initialSub.trialDurationDays, 0);
   });
 
-  // Step 4b: Anti-abuse 1 trial per user/email & configurable trial settings
-  await t.test('4b. Duplicate trial abuse blocked & configurable trial days respected', async () => {
+  // Step 4b: Trials are removed for every store
+  await t.test('4b. Free trials are never granted for second or fresh stores', async () => {
     const secondBizId = `biz_second_${Date.now()}`;
     await registerOrUpdateBusiness({
       id: secondBizId,
       ownerId: testUserId,
       ownerEmail: testUserEmail,
-      name: 'Duplicate Trial Store',
+      name: 'Second Store Same User',
       category: 'Electronics',
       description: 'Second store same user',
       language: 'fr',
@@ -119,13 +114,13 @@ test('Complete Super Admin & Subscription Management Workflow', async (t) => {
     assert.equal(quotaBlocked.httpStatus, 402);
     assert.equal(quotaBlocked.reasonCode, 'PAYMENT_REQUIRED');
 
-    // Super Admin changes trial duration to 10 days for a brand new user
+    // Saving trial settings must still keep trials disabled
     const updatedSettings = await savePlatformSubscriptionSettings(
       { trialDurationDays: 10, allowFreeTrial: true },
       'ramimc679@gmail.com',
       'super_admin_test_uid'
     );
-    assert.equal(updatedSettings.trialDurationDays, 10);
+    assert.equal(updatedSettings.allowFreeTrial, false);
 
     const freshBizId = `biz_fresh_${Date.now()}`;
     const freshUid = `user_fresh_${Date.now()}`;
@@ -133,27 +128,27 @@ test('Complete Super Admin & Subscription Management Workflow', async (t) => {
       id: freshBizId,
       ownerId: freshUid,
       ownerEmail: `fresh_${Date.now()}@example.com`,
-      name: 'Fresh 10-Day Trial Store',
+      name: 'Fresh Store',
       category: 'Home',
       description: 'Fresh',
       language: 'en',
       currency: 'DZD',
     });
     const freshSub = await getBusinessSubscription(freshBizId);
-    assert.equal(freshSub.status, 'trialing');
-    assert.equal(freshSub.trialDurationDays, 10);
+    assert.equal(freshSub.status, 'pending_payment');
+    assert.equal(freshSub.trialDurationDays, 0);
 
-    // Check <=48h expiry warning computation
+    // Check <=48h expiry warning computation for a legacy trialing record
     const soonStatus = computeTrialExpiryStatus({
       ...freshSub,
+      status: 'trialing',
       expiresAt: new Date(Date.now() + 20 * 60 * 60 * 1000).toISOString(),
     });
     assert.equal(soonStatus.trialExpiringSoon, true);
     assert.ok(soonStatus.hoursRemaining <= 24);
 
-    // Restore 7 days default
     await savePlatformSubscriptionSettings(
-      { trialDurationDays: 7, allowFreeTrial: true },
+      { trialDurationDays: 7, allowFreeTrial: false },
       'ramimc679@gmail.com',
       'super_admin_test_uid'
     );

@@ -60,13 +60,17 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
   } | null>(null);
 
   useEffect(() => {
-    void fetch('/api/diagnostics/firebase')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) setPublicDiag(d);
-      })
-      .catch(() => {});
-  }, []);
+    void (async () => {
+      const token = getIdToken ? await getIdToken() : null;
+      const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
+      fetch('/api/diagnostics/firebase', { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d) setPublicDiag(d);
+        })
+        .catch(() => {});
+    })();
+  }, [getIdToken]);
 
   const fsServer = systemHealth?.firestoreServer;
   const fbAuth = systemHealth?.firebaseAuth;
@@ -198,7 +202,7 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Flame className="w-5 h-5 text-[#FF7A36]" />
+            <Flame className="w-5 h-5 text-[#7C3AED]" />
             <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
               {L(
                 'تشخيص مصادقة Firebase و Firestore على الخادم',

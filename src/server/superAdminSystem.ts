@@ -72,7 +72,7 @@ export function getDefaultPlans(): SubscriptionPlan[] {
       id: 'free',
       name: 'Free Starter',
       tier: 'free',
-      description: 'تجربة مجانية للمتاجر الناشئة لتجربة الموظف الذكي',
+      description: 'باقة البداية للمتاجر الناشئة',
       priceMonthly: 0,
       priceYearly: 0,
       currency: 'DZD',
@@ -286,17 +286,18 @@ export async function getPlatformSubscriptionSettings(): Promise<PlatformSubscri
     PLATFORM_CONFIG_COLLECTION,
     SUBSCRIPTION_SETTINGS_DOC_ID
   );
+  // Free trials are no longer offered on the platform.
   if (existing && typeof existing.trialDurationDays === 'number') {
     return {
       trialDurationDays: Math.min(60, Math.max(1, Math.round(existing.trialDurationDays))),
-      allowFreeTrial: existing.allowFreeTrial !== false,
+      allowFreeTrial: false,
       updatedAt: existing.updatedAt || new Date().toISOString(),
       updatedBy: existing.updatedBy,
     };
   }
   return {
     trialDurationDays: DEFAULT_TRIAL_DURATION_DAYS,
-    allowFreeTrial: true,
+    allowFreeTrial: false,
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -313,8 +314,8 @@ export async function savePlatformSubscriptionSettings(
       : current.trialDurationDays;
   const next: PlatformSubscriptionSettings = {
     trialDurationDays: parsedDays,
-    allowFreeTrial:
-      typeof input.allowFreeTrial === 'boolean' ? input.allowFreeTrial : current.allowFreeTrial,
+    // Trials are removed; the flag is kept only for stored-schema compatibility.
+    allowFreeTrial: false,
     updatedAt: new Date().toISOString(),
     updatedBy: adminEmail,
   };
@@ -330,104 +331,17 @@ export async function savePlatformSubscriptionSettings(
   return next;
 }
 
-export async function checkTrialEligibility(params: {
+export async function checkTrialEligibility(_params: {
   uid?: string;
   email?: string;
   businessId?: string;
 }): Promise<TrialEligibilityResult> {
-  const settings = await getPlatformSubscriptionSettings();
-  if (!settings.allowFreeTrial) {
-    return {
-      eligible: false,
-      trialDurationDays: settings.trialDurationDays,
-      reason: 'Free trials are currently disabled by platform administration.',
-    };
-  }
-  const cleanUid = (params.uid || '').trim();
-  const cleanEmail = (params.email || '').trim().toLowerCase();
-  const keysToCheck: string[] = [];
-  if (cleanUid && cleanUid !== 'unknown' && cleanUid !== 'admin_assigned') {
-    keysToCheck.push(`uid_${cleanUid.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
-  }
-  if (cleanEmail && cleanEmail.includes('@')) {
-    const emailHash = await sha256Hex(cleanEmail);
-    keysToCheck.push(`email_${emailHash}`);
-  }
-
-  for (const key of keysToCheck) {
-    const claim = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, key);
-    if (claim && claim.businessId && claim.businessId !== params.businessId) {
-      return {
-        eligible: false,
-        trialDurationDays: settings.trialDurationDays,
-        reason: 'Free trial has already been used by this user account or email address.',
-        existingClaimBusinessId: claim.businessId,
-      };
-    }
-  }
-
+  // Free trials are removed: every new store starts on pending_payment.
   return {
-    eligible: true,
-    trialDurationDays: settings.trialDurationDays,
+    eligible: false,
+    trialDurationDays: 0,
+    reason: 'Choose a subscription plan and submit payment to activate your store.',
   };
-}
-
-async function claimFreeTrialIfEligible(params: {
-  businessId: string;
-  uid?: string;
-  email?: string;
-}): Promise<TrialEligibilityResult> {
-  const eligibility = await checkTrialEligibility(params);
-  if (!eligibility.eligible) return eligibility;
-
-  const cleanUid = (params.uid || '').trim();
-  const cleanEmail = (params.email || '').trim().toLowerCase();
-  const now = new Date().toISOString();
-
-  if (cleanUid && cleanUid !== 'unknown' && cleanUid !== 'admin_assigned') {
-    const uidKey = `uid_${cleanUid.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const created = await createServerDocIfAbsent<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, uidKey, {
-      claimKey: uidKey,
-      businessId: params.businessId,
-      uid: cleanUid,
-      claimedAt: now,
-    });
-    if (!created) {
-      const existing = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, uidKey);
-      if (existing && existing.businessId !== params.businessId) {
-        return {
-          eligible: false,
-          trialDurationDays: eligibility.trialDurationDays,
-          reason: 'Free trial has already been claimed by this account.',
-          existingClaimBusinessId: existing.businessId,
-        };
-      }
-    }
-  }
-
-  if (cleanEmail && cleanEmail.includes('@')) {
-    const emailHash = await sha256Hex(cleanEmail);
-    const emailKey = `email_${emailHash}`;
-    const created = await createServerDocIfAbsent<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, emailKey, {
-      claimKey: emailKey,
-      businessId: params.businessId,
-      uid: cleanUid || undefined,
-      claimedAt: now,
-    });
-    if (!created) {
-      const existing = await getServerDoc<TrialClaimDoc>(TRIAL_CLAIMS_COLLECTION, emailKey);
-      if (existing && existing.businessId !== params.businessId) {
-        return {
-          eligible: false,
-          trialDurationDays: eligibility.trialDurationDays,
-          reason: 'Free trial has already been claimed for this email address.',
-          existingClaimBusinessId: existing.businessId,
-        };
-      }
-    }
-  }
-
-  return eligibility;
 }
 
 export async function recordSubscriptionHistory(
@@ -469,6 +383,27 @@ export async function createStoreNotification(input: {
   };
   await setServerDoc(STORE_NOTIFICATIONS_COLLECTION, item.id, item);
   return item;
+}
+
+/**
+ * Marks one or all persistent store notifications as read.
+ * Without an id, every unread notification for the store is marked read.
+ */
+export async function markStoreNotificationRead(
+  businessId: string,
+  id?: string
+): Promise<number> {
+  const rows = await listServerCollection<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION);
+  let updated = 0;
+  for (const row of rows) {
+    const item = row.data;
+    if (!item || item.businessId !== businessId) continue;
+    if (id && item.id !== id) continue;
+    if (item.read) continue;
+    await setServerDoc(STORE_NOTIFICATIONS_COLLECTION, item.id, { ...item, read: true });
+    updated += 1;
+  }
+  return updated;
 }
 
 export async function listStoreNotifications(businessId: string): Promise<NotificationItem[]> {
@@ -531,17 +466,7 @@ export async function getBusinessSubscription(
   const resolvedBizName =
     opts?.businessName || regBiz?.name || `Store #${businessId.slice(0, 8)}`;
 
-  const claimResult = await claimFreeTrialIfEligible({
-    businessId,
-    uid: resolvedOwnerId,
-    email: resolvedOwnerEmail,
-  });
-
   const now = new Date();
-  const trialDays = claimResult.trialDurationDays || DEFAULT_TRIAL_DURATION_DAYS;
-  const expiresAt = claimResult.eligible
-    ? new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000)
-    : now;
 
   const starter: BusinessSubscriptionRecord = {
     id: `sub_${businessId}`,
@@ -551,18 +476,16 @@ export async function getBusinessSubscription(
     ownerEmail: resolvedOwnerEmail,
     planId: 'free',
     planName: 'Free Starter',
-    status: claimResult.eligible ? 'trialing' : 'pending_payment',
+    status: 'pending_payment',
     billingCycle: 'monthly',
     startDate: now.toISOString(),
-    expiresAt: expiresAt.toISOString(),
+    expiresAt: now.toISOString(),
     pricePaid: 0,
     currency: regBiz?.currency || 'DZD',
     autoRenew: false,
-    trialUsed: true,
-    trialDurationDays: claimResult.eligible ? trialDays : 0,
-    notes: claimResult.eligible
-      ? `Free trial active for ${trialDays} days.`
-      : claimResult.reason || 'Free trial already used. Please select a paid plan.',
+    trialUsed: false,
+    trialDurationDays: 0,
+    notes: 'Subscription pending payment. Choose a plan to activate this store.',
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
   };
@@ -570,7 +493,7 @@ export async function getBusinessSubscription(
   await setServerDoc(SUBSCRIPTIONS_COLLECTION, businessId, starter);
   await recordSubscriptionHistory({
     businessId,
-    eventType: claimResult.eligible ? 'trial_started' : 'trial_denied_duplicate',
+    eventType: 'created',
     planId: starter.planId,
     planName: starter.planName,
     status: starter.status,
@@ -1823,6 +1746,9 @@ export interface SubscriptionQuotaMetrics {
   currentChannelCount?: number;
   activeConversationsCount?: number;
   requestedAiFeature?: 'auto_reply' | 'suggested_reply' | 'order_extraction' | 'advanced_ai' | string;
+  // Activation test conversations verify the AI employee during setup and must not be
+  // blocked by the store's plan daily/monthly quota.
+  skipAiQuotaGate?: boolean;
   dailyAiUsed?: number;
   monthlyAiUsed?: number;
 }
@@ -1942,7 +1868,11 @@ export async function enforceBusinessSubscription(
       };
     }
 
-    if (plan.aiLimits.dailyUsageLimit > 0 && dailyUsed >= plan.aiLimits.dailyUsageLimit) {
+    if (
+      !metrics?.skipAiQuotaGate &&
+      plan.aiLimits.dailyUsageLimit > 0 &&
+      dailyUsed >= plan.aiLimits.dailyUsageLimit
+    ) {
       return {
         allowed: false,
         httpStatus: 429,
@@ -1954,7 +1884,11 @@ export async function enforceBusinessSubscription(
       };
     }
 
-    if (plan.aiLimits.messagesPerMonth > 0 && monthlyUsed >= plan.aiLimits.messagesPerMonth) {
+    if (
+      !metrics?.skipAiQuotaGate &&
+      plan.aiLimits.messagesPerMonth > 0 &&
+      monthlyUsed >= plan.aiLimits.messagesPerMonth
+    ) {
       return {
         allowed: false,
         httpStatus: 429,

@@ -12,7 +12,7 @@ export const OrderPilotLogo: React.FC<LogoProps> = ({
   className = '',
 }) => {
   const textColor = tone === 'dark' ? '#FFFFFF' : '#101828';
-  const circleStroke = '#FF7A36';
+  const circleStroke = '#7C3AED';
   const arrowStroke = tone === 'dark' ? '#FFFFFF' : '#101828';
 
   if (variant === 'icon' || variant === 'mobile') {
@@ -93,7 +93,7 @@ export const OrderPilotLogo: React.FC<LogoProps> = ({
         <text
           x="144"
           y="27"
-          fill="#FF7A36"
+          fill="#7C3AED"
           fontFamily="Plus Jakarta Sans, sans-serif"
           fontWeight="700"
           fontSize="18"

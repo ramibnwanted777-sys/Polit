@@ -38,6 +38,22 @@ interface StoreUsageRow {
   dailyLimit: number;
 }
 
+interface BusinessAiAssignmentRow {
+  businessId: string;
+  providerId: 'openrouter' | 'groq' | 'deepseek';
+  model: string;
+  enabled: boolean;
+  updatedAt: string;
+  hasApiKey: boolean;
+  maskedKey?: string;
+}
+
+const ASSIGNMENT_DEFAULT_MODELS: Record<'openrouter' | 'groq' | 'deepseek', string> = {
+  openrouter: 'openrouter/free',
+  groq: 'llama-3.3-70b-versatile',
+  deepseek: 'deepseek-chat',
+};
+
 export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   language,
   getIdToken,
@@ -62,6 +78,15 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   const [formApiKey, setFormApiKey] = useState('');
   const [formEndpoint, setFormEndpoint] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Per-account dedicated AI provider & key
+  const [assignments, setAssignments] = useState<BusinessAiAssignmentRow[]>([]);
+  const [assignBusinessId, setAssignBusinessId] = useState('');
+  const [assignProvider, setAssignProvider] = useState<'openrouter' | 'groq' | 'deepseek'>('openrouter');
+  const [assignModel, setAssignModel] = useState('openrouter/free');
+  const [assignKey, setAssignKey] = useState('');
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [assignBusyId, setAssignBusyId] = useState<string | null>(null);
 
   const authFetch = useCallback(
     async (url: string, init?: RequestInit) => {
@@ -88,6 +113,13 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       setProviders(data.providers || []);
       setUsageRows(data.businessUsageSummary || []);
       setLastCheck(data.lastHealthCheckAt);
+      const assignRes = await authFetch('/api/admin/ai/business-assignments').catch(() => null);
+      if (assignRes?.ok) {
+        const assignData = (await assignRes.json().catch(() => ({}))) as {
+          assignments?: BusinessAiAssignmentRow[];
+        };
+        setAssignments(assignData.assignments || []);
+      }
       if (data.usageSummary) {
         setUsageSummary(data.usageSummary);
       } else {
@@ -109,6 +141,64 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const handleSaveAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignBusinessId.trim()) {
+      onToast(language === 'ar' ? 'أدخل معرّف الحساب/المتجر.' : 'Enter the account/business ID.', 'error');
+      return;
+    }
+    setAssignSaving(true);
+    try {
+      const res = await authFetch('/api/admin/ai/business-assignments', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessId: assignBusinessId.trim(),
+          providerId: assignProvider,
+          model: assignModel.trim() || ASSIGNMENT_DEFAULT_MODELS[assignProvider],
+          apiKey: assignKey.trim() || undefined,
+          enabled: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to save account AI assignment.', 'error');
+        return;
+      }
+      setAssignKey('');
+      await loadData();
+      onToast(
+        language === 'ar'
+          ? 'تم ربط مزود الذكاء والمفتاح الخاص بهذا الحساب.'
+          : 'Dedicated AI provider and key saved for this account.',
+        'success'
+      );
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
+  const handleDeleteAssignment = async (businessId: string) => {
+    setAssignBusyId(businessId);
+    try {
+      const res = await authFetch(
+        `/api/admin/ai/business-assignments/${encodeURIComponent(businessId)}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Failed to remove assignment.', 'error');
+        return;
+      }
+      await loadData();
+      onToast(
+        language === 'ar' ? 'تم حذف إعداد الذكاء الخاص بالحساب.' : 'Account AI assignment removed.',
+        'info'
+      );
+    } finally {
+      setAssignBusyId(null);
+    }
+  };
 
   const handleOpenAdd = () => {
     setEditingId(undefined);
@@ -362,7 +452,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold text-[#FF7A36] flex items-center gap-1.5">
+          <div className="text-[11px] font-bold text-[#7C3AED] flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{language === 'ar' ? 'صلاحية مسؤول المنصة الموثق' : 'VERIFIED PLATFORM ADMIN ONLY'}</span>
           </div>
@@ -453,10 +543,10 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#FFF0E8] text-[#FF7A36] dark:bg-[#FF7A36]/20">
+                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/20">
                       #{p.priority}
                     </span>
-                    <Cpu className="w-4 h-4 text-[#FF7A36]" />
+                    <Cpu className="w-4 h-4 text-[#7C3AED]" />
                     <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</h2>
                   </div>
                   <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num">
@@ -622,6 +712,101 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           ))}
         </div>
       )}
+
+      {/* Per-Account Dedicated AI Provider & Key */}
+      <Card padding="lg" className="space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            {language === 'ar'
+              ? 'ذكاء خاص ومفتاح خاص لكل حساب'
+              : 'Dedicated AI Provider & Key per Account'}
+          </h2>
+          <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
+            {language === 'ar'
+              ? 'حدد لكل متجر مزوده ونموذجه ومفتاح API الخاص به. يستعمله الموظف الذكي وردود ماسنجر التلقائية لهذا الحساب أولاً، وإن تعذر يعود تلقائياً إلى مزود المنصة. المفتاح يُشفّر على الخادم ولا يُعرض بعد الحفظ.'
+              : 'Assign each store its own provider, model, and API key. The AI employee and Messenger auto-replies for that account use it first, then fall back to the platform provider. The key is encrypted on the server and never shown again.'}
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveAssignment} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end text-xs">
+          <div className="md:col-span-2">
+            <InputField
+              label={language === 'ar' ? 'معرّف الحساب / المتجر (Business ID)' : 'Account / Store ID (Business ID)'}
+              value={assignBusinessId}
+              onChange={(e) => setAssignBusinessId(e.target.value)}
+              placeholder="biz_..."
+              required
+            />
+          </div>
+          <SelectField
+            label={language === 'ar' ? 'المزود' : 'Provider'}
+            value={assignProvider}
+            onChange={(e) => {
+              const id = e.target.value as 'openrouter' | 'groq' | 'deepseek';
+              setAssignProvider(id);
+              setAssignModel(ASSIGNMENT_DEFAULT_MODELS[id]);
+            }}
+          >
+            <option value="openrouter">OpenRouter (:free only)</option>
+            <option value="groq">Groq Free Tier</option>
+            <option value="deepseek">DeepSeek</option>
+          </SelectField>
+          <InputField
+            label={language === 'ar' ? 'النموذج' : 'Model'}
+            value={assignModel}
+            onChange={(e) => setAssignModel(e.target.value)}
+          />
+          <InputField
+            label={language === 'ar' ? 'مفتاح API الخاص بالحساب' : 'Account API Key'}
+            type="password"
+            value={assignKey}
+            onChange={(e) => setAssignKey(e.target.value)}
+            placeholder={language === 'ar' ? 'أدخل مفتاحاً جديداً' : 'Enter a new key'}
+          />
+          <div className="md:col-span-5 flex justify-end">
+            <Button type="submit" variant="primary" loading={assignSaving}>
+              {language === 'ar' ? 'حفظ ذكاء الحساب' : 'Save Account AI'}
+            </Button>
+          </div>
+        </form>
+
+        {assignments.length === 0 ? (
+          <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {language === 'ar'
+              ? 'لا يوجد حساب له ذكاء خاص بعد. كل الحسابات تستعمل مزود المنصة المشترك.'
+              : 'No account has a dedicated AI yet. All accounts use the shared platform provider.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-xs">
+            {assignments.map((a) => (
+              <div key={a.businessId} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-mono-num font-semibold">{a.businessId}</span>
+                  <span className="text-[#667085] dark:text-[#A8B3C7]"> · {a.providerId} · {a.model}</span>
+                  {a.maskedKey && (
+                    <span className="text-[#667085] dark:text-[#A8B3C7] font-mono-num"> · {a.maskedKey}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusLabel
+                    label={a.hasApiKey ? (a.enabled ? 'ACTIVE' : 'PAUSED') : 'NO KEY'}
+                    tone={a.hasApiKey ? (a.enabled ? 'success' : 'warning') : 'danger'}
+                  />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={assignBusyId === a.businessId}
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={() => void handleDeleteAssignment(a.businessId)}
+                  >
+                    {t.common.delete}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Per-Store Usage Monitoring Table */}
       <Card padding="lg" className="space-y-3">

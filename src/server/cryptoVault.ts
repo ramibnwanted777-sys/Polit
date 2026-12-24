@@ -1,5 +1,5 @@
 import { maskApiKey } from '../shared/security';
-import { deleteServerDoc, getServerDoc, setServerDoc } from './firestoreRest';
+import { deleteServerDoc, getServerDoc, getServerDocs, setServerDoc } from './firestoreRest';
 import { getEnvVar } from './runtimeEnv';
 
 export interface EncryptedSecret {
@@ -119,6 +119,32 @@ export async function getBusinessProviderKey(
   );
   if (!entry || entry.businessId !== businessId || !entry.encrypted) return null;
   return decryptSecret(entry.encrypted);
+}
+
+/** Reads and decrypts several provider keys for one store in a single Firestore request. */
+export async function getBusinessProviderKeys(
+  businessId: string,
+  providerIds: string[]
+): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  for (const providerId of providerIds) out[providerId] = null;
+  if (providerIds.length === 0) return out;
+  const docs = await getServerDocs<StoredBusinessSecretDoc>(
+    providerIds.map((providerId) => ({
+      collection: BUSINESS_SECRETS_COLLECTION,
+      docId: secretDocId(businessId, providerId),
+    }))
+  ).catch(() => []);
+  for (let i = 0; i < providerIds.length; i += 1) {
+    const entry = docs[i];
+    if (!entry || entry.businessId !== businessId || !entry.encrypted) continue;
+    try {
+      out[providerIds[i]] = await decryptSecret(entry.encrypted);
+    } catch {
+      out[providerIds[i]] = null;
+    }
+  }
+  return out;
 }
 
 export async function removeBusinessProviderKey(

@@ -24,7 +24,6 @@ const TOUR_SECTIONS: NavSectionId[] = [
   'automations',
   'analytics',
   'integrations',
-  'ai_providers',
   'support',
   'settings',
 ];
@@ -184,9 +183,9 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs font-semibold">
-          <Award className="w-4 h-4 text-[#FF7A36]" />
+          <Award className="w-4 h-4 text-[#7C3AED]" />
           <span>{levelLabel}</span>
-          <span className="font-mono-num text-[#FF7A36]">{pct}%</span>
+          <span className="font-mono-num text-[#7C3AED]">{pct}%</span>
         </div>
       </div>
 
@@ -201,14 +200,14 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           <span className="font-mono-num font-bold">{pct}%</span>
         </div>
         <div className="h-2.5 w-full rounded-full bg-[#F1F5F9] dark:bg-[#0B1220] overflow-hidden">
-          <div className="h-full bg-[#FF7A36] transition-all" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-[#7C3AED] transition-all" style={{ width: `${pct}%` }} />
         </div>
       </Card>
 
       {/* Guided Tours Launcher */}
       <Card padding="lg" className="space-y-4">
         <div className="flex items-center gap-2">
-          <Compass className="w-5 h-5 text-[#FF7A36]" />
+          <Compass className="w-5 h-5 text-[#7C3AED]" />
           <h2 className="text-base font-bold">
             {language === 'ar' ? 'الجولات التفاعلية حسب القسم' : 'Interactive Guided Tours'}
           </h2>
@@ -278,7 +277,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
                 className={`p-2.5 rounded-xl text-xs ${
                   r.sender === 'customer'
                     ? 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247]'
-                    : 'bg-[#101828] dark:bg-[#FF7A36] text-white'
+                    : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
                 }`}
               >
                 {r.text}
@@ -295,7 +294,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
             className="flex-1 h-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] px-3.5 text-sm"
           />
           <Button type="submit" loading={practiceBusy} className="w-full sm:w-auto" icon={<Send className="w-4 h-4" />}>
-            {language === 'ar' ? 'تجربة' : 'Test'}
+            {language === 'ar' ? 'اختبار' : 'Test'}
           </Button>
         </form>
       </Card>
@@ -303,7 +302,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
       {/* Video Lessons Library */}
       <Card padding="lg" className="space-y-4">
         <div className="flex items-center gap-2">
-          <BookOpen className="w-5 h-5 text-[#FF7A36]" />
+          <BookOpen className="w-5 h-5 text-[#7C3AED]" />
           <h2 className="text-base font-bold">
             {language === 'ar'
               ? `مكتبة الدروس التدريبية (${videoLessons.length})`
@@ -317,7 +316,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
               <Card key={lesson.id} padding="md" className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-[11px] font-semibold text-[#FF7A36]">
+                    <div className="text-[11px] font-semibold text-[#7C3AED]">
                       {lesson.category} · {lesson.duration}
                     </div>
                     <h3 className="text-sm font-bold mt-0.5">{lesson.title[language]}</h3>
@@ -342,7 +341,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
                     href={lesson.videoUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF7A36] hover:underline"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7C3AED] hover:underline"
                   >
                     <PlayCircle className="w-4 h-4" />
                     {language === 'ar' ? 'مشاهدة الفيديو' : 'Watch Lesson Video'}

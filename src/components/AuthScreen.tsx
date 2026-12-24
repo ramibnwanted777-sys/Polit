@@ -67,6 +67,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [verificationPending, setVerificationPending] = useState(false);
+  const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
 
   const mapAuthErrorMessage = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err || 'Authentication failed');
@@ -128,10 +129,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       : 'Unable to complete sign-in. Please verify your details and try again.';
   };
 
+  const privacyAgreementMessage = isAr
+    ? 'يرجى الموافقة على سياسة الخصوصية أولاً للمتابعة.'
+    : isFr
+    ? 'Veuillez accepter la politique de confidentialité pour continuer.'
+    : 'Please agree to the Privacy Policy to continue.';
+
+  const handleGoogleAuth = () => {
+    setNotice(null);
+    setErrorMessage(null);
+    if (!agreedToPrivacy) {
+      setErrorMessage(privacyAgreementMessage);
+      return;
+    }
+    if (activeProvider === 'supabase' && onSupabaseGoogleSignIn) {
+      void onSupabaseGoogleSignIn();
+    } else {
+      void onGoogleSignIn();
+    }
+  };
+
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
     setErrorMessage(null);
+
+    if (tab !== 'forgot' && !agreedToPrivacy) {
+      setErrorMessage(privacyAgreementMessage);
+      return;
+    }
 
     if (activeProvider === 'supabase') {
       if (!supabaseReady) {
@@ -366,7 +392,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       {/* Main Split Grid */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         <div className="lg:col-span-6 space-y-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FF7A36]/10 text-xs font-semibold text-[#FF7A36]">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#7C3AED]/10 text-xs font-semibold text-[#7C3AED]">
             <span>OrderPilot AI</span>
             <span>•</span>
             <span>{isAr ? 'مساعد التجارة الإلكترونية' : isFr ? 'Assistant E-commerce IA' : 'AI Commerce Workspace'}</span>
@@ -382,7 +408,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
             <Card padding="sm">
               <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
-                <MessageSquareText className="w-4 h-4 text-[#FF7A36] shrink-0" />
+                <MessageSquareText className="w-4 h-4 text-[#7C3AED] shrink-0" />
                 <span>{featureOneTitle}</span>
               </div>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1.5 leading-relaxed">
@@ -432,6 +458,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               ))}
             </div>
 
+            {/* Privacy Policy Agreement */}
+            <div className="mb-4 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] p-3 flex items-start gap-2.5">
+              <input
+                id="auth-privacy-agree"
+                type="checkbox"
+                checked={agreedToPrivacy}
+                onChange={(e) => setAgreedToPrivacy(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#7C3AED] focus:ring-[#7C3AED] cursor-pointer"
+              />
+              <label htmlFor="auth-privacy-agree" className="text-xs text-[#344054] dark:text-[#CBD5E1] leading-relaxed cursor-pointer">
+                {isAr ? 'أوافق على ' : isFr ? 'J’accepte ' : 'I agree to the '}
+                <a
+                  href="/privacy-policy.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-[#7C3AED] font-semibold underline"
+                >
+                  {isAr ? 'سياسة الخصوصية' : isFr ? 'la politique de confidentialité' : 'Privacy Policy'}
+                </a>
+                {isAr ? ' قبل إنشاء الحساب أو تسجيل الدخول.' : isFr ? ' avant de créer un compte ou de vous connecter.' : ' before creating an account or signing in.'}
+              </label>
+            </div>
+
             {/* Google Quick Auth */}
             <div className="space-y-2 mb-4">
               <Button
@@ -439,11 +489,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 size="md"
                 className="w-full"
                 loading={authLoading}
-                onClick={
-                  activeProvider === 'supabase' && onSupabaseGoogleSignIn
-                    ? onSupabaseGoogleSignIn
-                    : onGoogleSignIn
-                }
+                onClick={handleGoogleAuth}
               >
                 {t.auth.signInGoogle}
               </Button>
@@ -512,7 +558,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   type="button"
                   onClick={() => void handleResendVerification()}
                   disabled={loading}
-                  className="text-xs text-[#FF7A36] hover:underline font-semibold cursor-pointer"
+                  className="text-xs text-[#7C3AED] hover:underline font-semibold cursor-pointer"
                 >
                   {isAr
                     ? 'إعادة إرسال رابط التأكيد'

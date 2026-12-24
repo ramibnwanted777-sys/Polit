@@ -3,6 +3,7 @@ import {
   Bell,
   CheckCheck,
   Download,
+  FileText,
   HelpCircle,
   Lock,
   Plus,
@@ -21,7 +22,6 @@ import type {
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { validateStoreBasics } from '../shared/storeProfile';
-import { AiProvidersPage } from './AiProvidersPage';
 import { SubscriptionsPage } from './SubscriptionsPage';
 import {
   auth,
@@ -31,6 +31,7 @@ import {
 import { isSupabaseConfigured, updateAccountPassword } from '../services/supabaseClient';
 import { Button, Card, InputField, SelectField, StatusLabel, ToggleSwitch } from './ui/Primitives';
 import { FirebaseDiagnosticsCard } from './FirebaseDiagnosticsCard';
+import { PrivacyPolicyPage } from './PrivacyPolicyPage';
 
 interface NotificationsPageProps {
   workspace: WorkspaceState;
@@ -53,6 +54,24 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   const items = workspace.notifications.filter((n) =>
     filter === 'unread' ? !n.read : true
   );
+
+  const syncServerNotificationsRead = async (payload: {
+    businessId: string;
+    id?: string;
+    all?: boolean;
+  }): Promise<void> => {
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      if (!headers.Authorization) return;
+      await fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Read state will resync on the next poll.
+    }
+  };
 
   const requestBrowserNotifications = async () => {
     if (typeof Notification === 'undefined') {
@@ -93,12 +112,13 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             size="sm"
             variant="secondary"
             icon={<CheckCheck className="w-4 h-4" />}
-            onClick={() =>
+            onClick={() => {
               onUpdateWorkspace((prev) => ({
                 ...prev,
                 notifications: prev.notifications.map((n) => ({ ...n, read: true })),
-              }))
-            }
+              }));
+              void syncServerNotificationsRead({ businessId: workspace.business.id, all: true });
+            }}
           >
             {language === 'ar' ? 'تحديد الكل كمقروء' : 'Mark All Read'}
           </Button>
@@ -113,7 +133,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           type="button"
           onClick={() => setFilter('all')}
           className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-            filter === 'all' ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+            filter === 'all' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
           }`}
         >
           {t.common.all}
@@ -122,7 +142,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           type="button"
           onClick={() => setFilter('unread')}
           className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-            filter === 'unread' ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+            filter === 'unread' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
           }`}
         >
           {language === 'ar' ? 'غير مقروءة' : 'Unread'}
@@ -151,14 +171,20 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() =>
+                    onClick={() => {
                       onUpdateWorkspace((prev) => ({
                         ...prev,
                         notifications: prev.notifications.map((item) =>
                           item.id === n.id ? { ...item, read: true } : item
                         ),
-                      }))
-                    }
+                      }));
+                      if (n.id.startsWith('notif_')) {
+                        void syncServerNotificationsRead({
+                          businessId: workspace.business.id,
+                          id: n.id,
+                        });
+                      }
+                    }}
                   >
                     {language === 'ar' ? 'مقروء' : 'Read'}
                   </Button>
@@ -196,6 +222,7 @@ interface SettingsPageProps {
   onNavigate: (section: NavSectionId) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  isPlatformAdmin?: boolean;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -209,10 +236,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onNavigate,
   onStartTour,
   onToast,
+  isPlatformAdmin = false,
 }) => {
   const t = getTranslations(language);
   const [sectionTab, setSectionTab] = useState<
-    'general' | 'delivery' | 'team' | 'billing' | 'security' | 'advanced'
+    'general' | 'delivery' | 'team' | 'billing' | 'security' | 'policy' | 'advanced'
   >('general');
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
@@ -404,8 +432,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             { id: 'delivery', label: language === 'ar' ? 'التوصيل والروابط' : 'Delivery & Shortcuts' },
             { id: 'team', label: language === 'ar' ? 'الفريق والصلاحيات' : 'Team & RBAC' },
             { id: 'billing', label: language === 'ar' ? 'الاشتراك والفوترة' : 'Billing & Plans' },
-            { id: 'security', label: language === 'ar' ? 'الخصوصية والبيانات' : 'Privacy & Export' },
-            { id: 'advanced', label: language === 'ar' ? 'إعدادات متقدمة' : 'Advanced' },
+            { id: 'policy', label: language === 'ar' ? 'السياسات والخصوصية' : 'Policies & Privacy' },
+            { id: 'security', label: language === 'ar' ? 'الأمان وتصدير البيانات' : 'Security & Export' },
           ] as const
         ).map((tab) => (
           <button
@@ -413,7 +441,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             type="button"
             onClick={() => setSectionTab(tab.id)}
             className={`px-3.5 py-2 text-xs font-semibold rounded-lg cursor-pointer ${
-              sectionTab === tab.id ? 'bg-[#101828] text-white dark:bg-[#FF7A36]' : 'text-[#667085]'
+              sectionTab === tab.id ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
             }`}
           >
             {tab.label}
@@ -681,7 +709,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     }}
                     className={`p-3 rounded-xl border text-start cursor-pointer transition-colors ${
                       uiMode === m.id
-                        ? 'border-[#FF7A36] bg-[#FFF0E8]/70 dark:bg-[#FF7A36]/10'
+                        ? 'border-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
                         : 'border-[#E5E7EB] dark:border-[#263247]'
                     }`}
                   >
@@ -764,7 +792,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="space-y-5">
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-[#FF7A36]" />
+              <Users className="w-5 h-5 text-[#7C3AED]" />
               <h2 className="text-base font-bold">{language === 'ar' ? 'إدارة الفريق والصلاحيات' : 'Team & Role Permissions'}</h2>
             </div>
             <form onSubmit={handleInviteMember} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
@@ -860,16 +888,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {sectionTab === 'security' && (
         <div className="space-y-5">
-          <FirebaseDiagnosticsCard
-            language={language}
-            authMode={auth.currentUser ? 'firebase' : isSupabaseConfigured() ? 'supabase' : 'unauthenticated'}
-            authEmail={auth.currentUser?.email || workspace.subscription.billingEmail}
-          />
+          {isPlatformAdmin && (
+            <FirebaseDiagnosticsCard
+              language={language}
+              authMode={auth.currentUser ? 'firebase' : isSupabaseConfigured() ? 'supabase' : 'unauthenticated'}
+              authEmail={auth.currentUser?.email || workspace.subscription.billingEmail}
+            />
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Account Password Change Card */}
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-[#FF7A36]" />
+              <Lock className="w-5 h-5 text-[#7C3AED]" />
               <h2 className="text-base font-bold">
                 {language === 'ar' ? 'تغيير كلمة المرور وأمان الحساب' : 'Account Password & Security'}
               </h2>
@@ -990,46 +1020,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
       )}
-      {sectionTab === 'advanced' && (
+      {sectionTab === 'policy' && (
         <div className="space-y-5">
-          <Card padding="lg" className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
-                  {language === 'ar'
-                    ? 'مزود الذكاء الاصطناعي المخصص (اختياري للمتقدمين فقط)'
-                    : 'Custom AI Provider Connection (Optional Advanced)'}
-                </h2>
-                <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
-                  {language === 'ar'
-                    ? 'بشكل افتراضي، يعمل موظفك الذكي عبر خدمة المنصة بدون أي مفاتيح. يمكنك تفعيل هذا الخيار فقط إذا أردت ربط مفتاح خاص بك.'
-                    : 'By default your AI Employee uses OrderPilot managed AI with zero keys required. Enable this override only if you prefer your own credentials.'}
-                </p>
-              </div>
-              <ToggleSwitch
-                checked={Boolean(workspace.business.customAiOverrideEnabled)}
-                onChange={(v) =>
-                  onUpdateWorkspace((prev) => ({
-                    ...prev,
-                    business: { ...prev.business, customAiOverrideEnabled: v },
-                  }))
-                }
-                label={
-                  language === 'ar'
-                    ? 'استخدام مزود مخصص بدلاً من المنصة'
-                    : 'Use Custom Provider Override'
-                }
-              />
+          <Card padding="lg" className="space-y-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-5 h-5 text-[#7C3AED]" />
+              <h2 className="text-base font-bold">
+                {language === 'ar' ? 'السياسات والخصوصية' : 'Policies & Privacy'}
+              </h2>
             </div>
+            <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+              {language === 'ar'
+                ? 'راجع سياسة الخصوصية وشروط استخدام المنصة هنا.'
+                : 'Review the Privacy Policy and platform terms here.'}
+            </p>
           </Card>
-
-          <AiProvidersPage
-            workspace={workspace}
-            language={language}
-            onUpdateWorkspace={onUpdateWorkspace}
-            onStartTour={onStartTour}
-            onToast={onToast}
-          />
+          <PrivacyPolicyPage language={language} />
         </div>
       )}
     </div>

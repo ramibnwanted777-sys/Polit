@@ -31,8 +31,8 @@ const META_CHANNEL_SPECS: Record<MetaOAuthChannel, MetaChannelSpec> = {
   messenger: {
     channel: 'messenger',
     label: 'Facebook Page & Messenger',
-    scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'],
-    requiredPermissions: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'],
+    scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
+    requiredPermissions: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
     accountTypeLabel: 'Facebook Page',
   },
   instagram: {
@@ -42,6 +42,7 @@ const META_CHANNEL_SPECS: Record<MetaOAuthChannel, MetaChannelSpec> = {
       'pages_show_list',
       'pages_manage_metadata',
       'pages_messaging',
+      'pages_read_engagement',
       'instagram_basic',
       'instagram_manage_messages',
       'business_management',
@@ -49,6 +50,7 @@ const META_CHANNEL_SPECS: Record<MetaOAuthChannel, MetaChannelSpec> = {
     requiredPermissions: [
       'pages_show_list',
       'pages_manage_metadata',
+      'pages_read_engagement',
       'instagram_basic',
       'instagram_manage_messages',
     ],
@@ -76,7 +78,7 @@ export function getMetaChannelSpec(channel: MetaOAuthChannel): MetaChannelSpec {
 }
 
 export function platformMetaSetupBlocker(): string {
-  return 'Platform Meta setup is incomplete. The platform owner must configure the Meta App ID, Meta App Secret, and webhook verify token once in Super Admin → Meta & Facebook API Settings. Merchants do not enter these values.';
+  return 'Meta App setup is incomplete for this store. Go to Integrations → Store Meta App Settings and enter your own Meta App ID, Meta App Secret, and Webhook Verify Token. You can get them from Meta for Developers → your App → App Settings → Basic.';
 }
 
 export interface MetaOAuthPermissionReviewResult {
@@ -230,7 +232,7 @@ async function fetchManagedPages(
   userAccessToken: string
 ): Promise<{ ok: true; pages: RawMetaPage[] } | { ok: false; error: string }> {
   const res = await graphGetJson(
-    `https://graph.facebook.com/${graphApiVersion}/me/accounts?fields=id,name,category,access_token,tasks,instagram_business_account{id,username,name}`,
+    `https://graph.facebook.com/${graphApiVersion}/me/accounts?fields=id,name,access_token`,
     userAccessToken
   );
   if (!res.ok || !Array.isArray(res.data.data)) {
@@ -262,6 +264,7 @@ export async function completeMetaOAuthCallback(params: {
   channel: MetaOAuthChannel;
   businessId: string;
   ownerUid: string;
+  sessionKey?: string;
 }): Promise<
   | {
       ok: true;
@@ -272,7 +275,7 @@ export async function completeMetaOAuthCallback(params: {
     }
   | { ok: false; error: string; blockerCode?: string }
 > {
-  const creds = await getEffectiveMetaCredentials();
+  const creds = await getEffectiveMetaCredentials(params.businessId);
   if (!creds.appId || !creds.appSecret) {
     return { ok: false, error: platformMetaSetupBlocker(), blockerCode: 'platform_meta_not_configured' };
   }
@@ -300,7 +303,7 @@ export async function completeMetaOAuthCallback(params: {
       blockerCode: 'meta_permissions_not_granted',
       error: `Meta did not grant required permission(s): ${review.deniedRequiredPermissions.join(
         ', '
-      )}. Approve them in the Meta authorization window. If Meta does not show them, the platform owner must add them to the Meta App and obtain Meta App Review approval.`,
+      )}. Approve them in the Meta authorization window. If Meta does not show them, the Meta App owner must add them to the App and obtain Meta App Review approval.`,
     };
   }
 
@@ -408,6 +411,7 @@ export async function completeMetaOAuthCallback(params: {
   }
 
   const sessionId = await createPendingPageSession({
+    sessionId: params.sessionKey,
     businessId: params.businessId,
     ownerUid: params.ownerUid,
     channel: params.channel,
@@ -471,7 +475,7 @@ export async function connectFacebookPageManually(params: {
   integration: SanitizedChannelStatus;
 }> {
   const pageId = (params.pageId || '').trim();
-  const accessToken = (params.accessToken || '').trim();
+  const accessToken = (params.accessToken || '').replace(/\s+/g, '');
   const providedName = (params.accountName || '').trim();
   const currentIntegration = () => getSanitizedChannelStatus(params.businessId, 'messenger');
 
@@ -507,22 +511,27 @@ export async function connectFacebookPageManually(params: {
     };
   }
 
-  const creds = await getEffectiveMetaCredentials();
+  const creds = await getEffectiveMetaCredentials(params.businessId);
   const graphVersion = creds.graphApiVersion || 'v21.0';
   let verifiedName = providedName;
+  let effectiveToken = accessToken;
 
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(pageId)}?fields=id,name`,
+    // /me returns the node the token acts as: a Page for a Page Access Token,
+    // or a personal profile for a User token. A User token can still read
+    // /{page-id} public fields, so /me is the reliable way to tell them apart
+    // before asking Meta to subscribe the Page (which needs a Page token).
+    const meRes = await fetch(
+      `https://graph.facebook.com/${graphVersion}/me?fields=id,name`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
-    const data = (await res.json().catch(() => ({}))) as {
+    const meData = (await meRes.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
       error?: unknown;
     };
-    if (!res.ok) {
-      const classified = classifyMetaApiError(res.status, data);
+    if (!meRes.ok) {
+      const classified = classifyMetaApiError(meRes.status, meData);
       return {
         ok: false,
         status: 400,
@@ -530,15 +539,55 @@ export async function connectFacebookPageManually(params: {
         integration: await currentIntegration(),
       };
     }
-    if (!data.id || String(data.id) !== pageId) {
+    if (!meData.id) {
       return {
         ok: false,
         status: 400,
-        error: 'Meta did not confirm this Page ID for the supplied token. Check the Page ID and Page Access Token and try again.',
+        error:
+          'Meta did not return an account for this token. Copy a Page Access Token generated for this Page and try again.',
         integration: await currentIntegration(),
       };
     }
-    verifiedName = providedName || data.name || pageId;
+    if (String(meData.id) !== pageId) {
+      // The pasted token is a User token. A User token cannot call Page
+      // endpoints, so exchange it for the Page Access Token of the supplied
+      // Page through /me/accounts before giving up.
+      let pageToken: string | undefined;
+      let pageName: string | undefined;
+      try {
+        const accountsRes = await fetch(
+          `https://graph.facebook.com/${graphVersion}/me/accounts?fields=id,name,access_token&limit=100`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        const accountsData = (await accountsRes.json().catch(() => ({}))) as {
+          data?: Array<{ id?: string; name?: string; access_token?: string }>;
+        };
+        if (accountsRes.ok && Array.isArray(accountsData.data)) {
+          const match = accountsData.data.find((p) => String(p.id) === pageId);
+          if (match?.access_token) {
+            pageToken = String(match.access_token);
+            pageName = match.name ? String(match.name) : undefined;
+          }
+        }
+      } catch {
+        // Fall through to the mismatch error below.
+      }
+      if (!pageToken) {
+        const owner = meData.name
+          ? `"${meData.name}" (ID ${meData.id})`
+          : `ID ${meData.id}`;
+        return {
+          ok: false,
+          status: 400,
+          error: `This access token belongs to ${owner}, not to the supplied Page ID ${pageId}. If the name is your personal profile, the token is a User token, not a Page Access Token. Copy a Page Access Token generated for this Page and try again, or use the "Connect with Facebook" button so OrderPilot requests the Page token for you.`,
+          integration: await currentIntegration(),
+        };
+      }
+      effectiveToken = pageToken;
+      verifiedName = providedName || pageName || pageId;
+    } else {
+      verifiedName = providedName || meData.name || pageId;
+    }
   } catch (err) {
     return {
       ok: false,
@@ -551,12 +600,15 @@ export async function connectFacebookPageManually(params: {
     };
   }
 
-  const sub = await subscribePageToMessengerWebhooks({ pageId, pageAccessToken: accessToken });
+  const sub = await subscribePageToMessengerWebhooks({
+    pageId,
+    pageAccessToken: effectiveToken,
+  });
   await saveChannelCredentials(params.businessId, 'messenger', {
     ownerUid: params.ownerUid,
     pageOrPhoneId: pageId,
     accountName: verifiedName,
-    accessToken,
+    accessToken: effectiveToken,
     tokenStatus: sub.ok ? 'valid' : sub.tokenStatus,
     webhookVerified: sub.ok,
     webhookSubscribedFields: sub.ok ? ['messages', 'messaging_postbacks'] : [],
@@ -568,9 +620,10 @@ export async function connectFacebookPageManually(params: {
     return {
       ok: false,
       status: 400,
-      error:
+      error: `The Page token was verified, but Meta refused the Page webhook subscription (step: subscribed_apps). ${
         sub.error ||
-        'The token was verified, but Meta refused to subscribe the Page webhook. Confirm the token has pages_manage_metadata permission.',
+        'Confirm the token has pages_manage_metadata and pages_read_engagement permissions.'
+      }`,
       integration,
     };
   }
@@ -645,7 +698,7 @@ export async function connectPendingMetaAccount(params: {
   }
 
   // WhatsApp Business Cloud API
-  const creds = await getEffectiveMetaCredentials();
+  const creds = await getEffectiveMetaCredentials(params.businessId);
   const graphVersion = creds.graphApiVersion || 'v21.0';
   const phoneId = params.account.id;
   const verifyRes = await graphGetJson(

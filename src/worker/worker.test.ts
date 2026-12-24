@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { workerApp } from './app';
-import { EXPECTED_FIREBASE_PROJECT_ID } from '../shared/firebaseConfig';
 import { resetInMemoryServerStoreForTest } from '../server/firestoreRest';
 import { saveMetaPlatformConfig } from '../server/metaConfigManager';
 import { discoverFreeModels } from '../server/providers';
@@ -41,15 +40,9 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
     assert.equal(healthJson.runtime, 'cloudflare-workers');
 
     const diagRes = await workerApp.request('http://localhost/api/diagnostics/firebase');
-    assert.equal(diagRes.status, 200);
-    const diagJson = (await diagRes.json()) as {
-      expectedProjectId: string;
-      activeProjectId: string;
-      apiKey?: string;
-    };
-    assert.equal(diagJson.expectedProjectId, EXPECTED_FIREBASE_PROJECT_ID);
-    assert.equal(diagJson.activeProjectId, EXPECTED_FIREBASE_PROJECT_ID);
-    assert.equal('apiKey' in diagJson, false);
+    assert.equal(diagRes.status, 401);
+    const diagJson = (await diagRes.json()) as { expectedProjectId?: string };
+    assert.equal('expectedProjectId' in diagJson, false);
 
     const notFoundApi = await workerApp.request('http://localhost/api/non-existent-route');
     assert.equal(notFoundApi.status, 404);
@@ -211,7 +204,7 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
     assert.equal(bobReply.ok, false);
   });
 
-  await t.test('6. Duplicate trial & quota limits return 402 across product and channel actions', async () => {
+  await t.test('6. No free trial: new stores start on pending_payment and paid features return 402', async () => {
     const uid = `uid_quota_${Date.now()}`;
     const email = `quota_${Date.now()}@example.com`;
     const firstBiz = `biz_first_${Date.now()}`;
@@ -221,36 +214,31 @@ test('Cloudflare Worker Route Security, Webhook HMAC, SSRF, Support Isolation & 
       id: firstBiz,
       ownerId: uid,
       ownerEmail: email,
-      name: 'First Trial Store',
+      name: 'First New Store',
       category: 'Retail',
       language: 'ar',
       currency: 'DZD',
     });
 
-    // Free trial limits: 20 products, 3 channels (Facebook Page, Instagram, WhatsApp)
-    const prodAllowed = await enforceBusinessSubscription(firstBiz, 'add_product', {
-      currentProductCount: 19,
-    });
-    assert.equal(prodAllowed.allowed, true);
-
+    // No trial: product and channel actions are blocked until a plan is paid.
     const prodBlocked = await enforceBusinessSubscription(firstBiz, 'add_product', {
-      currentProductCount: 20,
+      currentProductCount: 0,
     });
     assert.equal(prodBlocked.allowed, false);
     assert.equal(prodBlocked.httpStatus, 402);
+    assert.equal(prodBlocked.reasonCode, 'PAYMENT_REQUIRED');
 
     const chanBlocked = await enforceBusinessSubscription(firstBiz, 'channel_connect', {
-      currentChannelCount: 3,
+      currentChannelCount: 0,
     });
     assert.equal(chanBlocked.allowed, false);
     assert.equal(chanBlocked.httpStatus, 402);
 
-    // Second store for same user gets pending_payment (0 days trial) -> 402
     await registerOrUpdateBusiness({
       id: secondBiz,
       ownerId: uid,
       ownerEmail: email,
-      name: 'Second Blocked Trial Store',
+      name: 'Second New Store',
       category: 'Retail',
       language: 'fr',
       currency: 'DZD',

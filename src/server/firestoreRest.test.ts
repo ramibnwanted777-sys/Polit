@@ -340,23 +340,64 @@ test('Firestore Direct WIF Binding, Fail-Closed Persistence & Subscription Gatin
     assert.equal(wifVar?.configured, false);
   });
 
-  await t.test('8. firestoreRest.ts has zero references to legacy Service Account JWT or private key signing', () => {
-    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/server/firestoreRest.ts'), 'utf8');
-    const forbidden = [
-      'FIREBASE_PRIVATE_KEY',
-      'FIREBASE_SERVICE_ACCOUNT_EMAIL',
-      'FIREBASE_SERVICE_ACCOUNT_JSON',
-      'oauth2.googleapis.com/token',
-      'RSASSA-PKCS1-v1_5',
-      'pkcs8',
-      'importKey',
-    ];
-    for (const token of forbidden) {
-      assert.equal(
-        src.includes(token),
-        false,
-        `src/server/firestoreRest.ts must not contain legacy JWT/SA token "${token}"`
-      );
+  await t.test('8. Service account JWT fallback authenticates Firestore REST when WIF binding is absent', async () => {
+    const keyPair = (await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+    const pkcs8 = await crypto.subtle.exportKey('pkcs8', keyPair.privateKey);
+    const b64 = Buffer.from(new Uint8Array(pkcs8)).toString('base64');
+    const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join('\n') || b64}\n-----END PRIVATE KEY-----\n`;
+    const serviceAccountJson = JSON.stringify({
+      type: 'service_account',
+      client_email: `sa-test-${Date.now()}@order-pilot-ai-972df.iam.gserviceaccount.com`,
+      private_key: pem,
+    });
+
+    setFirestoreGcpFetcherForTest(null);
+    enableInMemoryServerStoreForTest(false);
+    setWorkerEnv({
+      FIREBASE_PROJECT_ID: 'order-pilot-ai-972df',
+      FIREBASE_SERVICE_ACCOUNT_JSON: serviceAccountJson,
+    });
+
+    const originalFetch = globalThis.fetch;
+    let tokenRequested = false;
+    const seenAuthHeaders: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://oauth2.googleapis.com/token') {
+        tokenRequested = true;
+        assert.match(String(init?.body || ''), /grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer/);
+        return new Response(JSON.stringify({ access_token: 'sa-test-access-token', expires_in: 3600 }), {
+          status: 200,
+        });
+      }
+      seenAuthHeaders.push(new Headers(init?.headers).get('authorization') || '');
+      return new Response(JSON.stringify({ fields: { status: { stringValue: 'ok' } } }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const diag = getFirestoreServerDiagnostics();
+      assert.equal(diag.configured, true);
+      assert.equal(diag.mode, 'service_account');
+      assert.equal(diag.authMethod, 'service_account');
+      assert.deepEqual(diag.missingSecrets, []);
+
+      const doc = await getServerDoc<{ status: string }>('testCollection', 'doc1');
+      assert.equal(doc?.status, 'ok');
+      assert.equal(tokenRequested, true);
+      assert.equal(seenAuthHeaders[0], 'Bearer sa-test-access-token');
+    } finally {
+      globalThis.fetch = originalFetch;
+      setWorkerEnv({});
+      resetInMemoryServerStoreForTest();
     }
   });
 });

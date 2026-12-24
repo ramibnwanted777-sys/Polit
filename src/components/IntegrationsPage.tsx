@@ -16,6 +16,11 @@ import {
 import type { ChannelIntegration, ChannelType, Language, NavSectionId } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
+import {
+  getChannelAvailability,
+  UNDER_DEVELOPMENT_LABEL,
+  UNDER_DEVELOPMENT_NOTE,
+} from '../shared/channelAvailability';
 import { Button, Card, Modal, StatusLabel } from './ui/Primitives';
 import { MetaDiagnosticsModal } from './MetaDiagnosticsModal';
 
@@ -44,6 +49,7 @@ interface IntegrationsPageProps {
   workspace: WorkspaceState;
   language: Language;
   isCloudAuth?: boolean;
+  isPlatformAdmin?: boolean;
   getIdToken?: () => Promise<string | null>;
   onSyncStoreContext?: () => Promise<void>;
   onRefreshMessengerStatus?: () => Promise<void>;
@@ -74,9 +80,9 @@ const CHANNEL_META: Record<
     connectLabel: { ar: 'ربط صفحة فيسبوك', fr: 'Connecter une Page Facebook', en: 'Connect Facebook Page' },
     reconnectLabel: { ar: 'إعادة ربط صفحة فيسبوك', fr: 'Reconnecter la Page Facebook', en: 'Reconnect Facebook Page' },
     note: {
-      ar: 'يتصل عبر OAuth الرسمي بصفحتك. يتطلب صلاحيات pages_show_list وpages_messaging وpages_manage_metadata.',
-      fr: 'Connexion OAuth officielle à votre Page. Nécessite pages_show_list, pages_messaging et pages_manage_metadata.',
-      en: 'Official OAuth connection to your Page. Requires pages_show_list, pages_messaging, and pages_manage_metadata.',
+      ar: 'يتصل عبر OAuth الرسمي بصفحتك. يتطلب صلاحيات pages_show_list وpages_messaging وpages_manage_metadata وpages_read_engagement.',
+      fr: 'Connexion OAuth officielle à votre Page. Nécessite pages_show_list, pages_messaging, pages_manage_metadata et pages_read_engagement.',
+      en: 'Official OAuth connection to your Page. Requires pages_show_list, pages_messaging, pages_manage_metadata, and pages_read_engagement.',
     },
   },
   instagram: {
@@ -109,6 +115,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   workspace,
   language,
   isCloudAuth = false,
+  isPlatformAdmin = false,
   getIdToken,
   onSyncStoreContext,
   onRefreshMessengerStatus,
@@ -138,9 +145,73 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [manualBusy, setManualBusy] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
 
+  const [metaAppId, setMetaAppId] = useState('');
+  const [metaAppSecret, setMetaAppSecret] = useState('');
+  const [metaVerifyToken, setMetaVerifyToken] = useState('');
+  const [metaConfigStatus, setMetaConfigStatus] = useState<{
+    appId?: string;
+    hasAppSecret?: boolean;
+    maskedAppSecret?: string;
+    hasWebhookVerifyToken?: boolean;
+    maskedWebhookVerifyToken?: string;
+    configStatus?: 'configured' | 'partial' | 'unconfigured' | 'error';
+    oauthRedirectUri?: string;
+    webhookCallbackUrl?: string;
+  } | null>(null);
+  const [metaConfigBusy, setMetaConfigBusy] = useState(false);
+  const [metaConfigError, setMetaConfigError] = useState<string | null>(null);
+  const [metaConfigSaved, setMetaConfigSaved] = useState<string | null>(null);
+
+  const [webhookDiagEvents, setWebhookDiagEvents] = useState<
+    Array<{
+      at: string;
+      stage: string;
+      signatureValid: boolean;
+      pageIds?: string[];
+      processedMessages?: number;
+      aiRepliesSent?: number;
+      error?: string;
+      matchesStorePage?: boolean;
+    }>
+  >([]);
+  const [webhookDiagLoaded, setWebhookDiagLoaded] = useState(false);
+  const [webhookDiagBusy, setWebhookDiagBusy] = useState(false);
+  const [webhookDiagError, setWebhookDiagError] = useState<string | null>(null);
+  const [webhookDiagPageId, setWebhookDiagPageId] = useState('');
+  const [pageSubBusy, setPageSubBusy] = useState(false);
+  const [pageSubResult, setPageSubResult] = useState<{
+    ok: boolean;
+    pageId?: string;
+    resubscribed?: boolean;
+    hasMessagesField?: boolean;
+    apps?: Array<{ appId: string; name?: string; subscribedFields: string[] }>;
+    error?: string;
+  } | null>(null);
+  const [aiReadiness, setAiReadiness] = useState<{
+    channelConnected: boolean;
+    channelAiEnabled: boolean;
+    aiEmployeeEnabled: boolean;
+    subscription: { allowed: boolean; message?: string };
+    platformAi: {
+      aiAvailable: boolean;
+      businessDailyUsed: number;
+      businessDailyLimit: number;
+      interruptionReason?: string;
+    };
+    lastConversation: {
+      id?: string;
+      aiPaused: boolean;
+      lastError?: string;
+      lastCustomerText?: string;
+      awaitingReply?: boolean;
+    } | null;
+  } | null>(null);
+  const [retryingLastAi, setRetryingLastAi] = useState(false);
+
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const pendingOAuthChannelRef = useRef<MetaChannel>('messenger');
+  const pendingOAuthSessionKeyRef = useRef<string | null>(null);
 
   const stopPopupPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -153,6 +224,121 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     const token = getIdToken ? await getIdToken() : null;
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, [getIdToken]);
+
+  const handleLoadAiReadiness = useCallback(async () => {
+    if (!isCloudAuth) return;
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/integrations/messenger/ai-readiness?businessId=${encodeURIComponent(
+          workspace.business.id
+        )}`,
+        { headers }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        channelConnected?: boolean;
+        channelAiEnabled?: boolean;
+        aiEmployeeEnabled?: boolean;
+        subscription?: { allowed: boolean; message?: string };
+        platformAi?: {
+          aiAvailable: boolean;
+          businessDailyUsed: number;
+          businessDailyLimit: number;
+          interruptionReason?: string;
+        };
+        lastConversation?: {
+          id?: string;
+          aiPaused: boolean;
+          lastError?: string;
+          lastCustomerText?: string;
+          awaitingReply?: boolean;
+        } | null;
+      } | null;
+      if (res.ok && data?.ok && data.subscription && data.platformAi) {
+        setAiReadiness({
+          channelConnected: Boolean(data.channelConnected),
+          channelAiEnabled: Boolean(data.channelAiEnabled),
+          aiEmployeeEnabled: Boolean(data.aiEmployeeEnabled),
+          subscription: data.subscription,
+          platformAi: data.platformAi,
+          lastConversation: data.lastConversation || null,
+        });
+      }
+    } catch {
+      // Non-fatal: the readiness checklist is optional diagnostics.
+    }
+  }, [isCloudAuth, authHeaders, workspace.business.id]);
+
+  const handleLoadWebhookDiag = useCallback(async () => {
+    if (!isCloudAuth) return;
+    setWebhookDiagBusy(true);
+    setWebhookDiagError(null);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/integrations/messenger/webhook-diagnostics?businessId=${encodeURIComponent(
+          workspace.business.id
+        )}`,
+        { headers }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        events?: typeof webhookDiagEvents;
+        pageId?: string;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setWebhookDiagError(data?.error || tx('تعذر قراءة سجل استقبال الرسائل.', 'Impossible de lire le journal.', 'Could not read the webhook log.'));
+        return;
+      }
+      setWebhookDiagEvents(Array.isArray(data.events) ? data.events : []);
+      setWebhookDiagPageId(data.pageId || '');
+      setWebhookDiagLoaded(true);
+    } catch {
+      setWebhookDiagError(tx('تعذر الاتصال بالخادم.', 'Serveur injoignable.', 'Could not reach the server.'));
+    } finally {
+      setWebhookDiagBusy(false);
+    }
+  }, [authHeaders, isCloudAuth, tx, workspace.business.id]);
+
+  const describeWebhookDiag = (event: { stage: string; error?: string; pageIds?: string[] }): string => {
+    switch (event.stage) {
+      case 'verify_ok':
+        return tx('تحقق Meta من رابط الاستدعاء بنجاح.', 'Meta a vérifié l’URL de callback avec succès.', 'Meta verified the callback URL successfully.');
+      case 'verify_failed':
+        return tx(
+          'Meta حاول التحقق من رابط الاستدعاء لكن رمز التحقق غير مطابق. انسخ رمز التحقق من هذه البطاقة وضعه في Webhooks بتطبيق Meta.',
+          'Meta a tenté de vérifier l’URL mais le Verify Token ne correspond pas. Copiez le Verify Token de cette carte dans Webhooks de votre app Meta.',
+          'Meta tried to verify the callback URL but the verify token did not match. Copy the verify token from this card into your Meta App Webhooks.'
+        );
+      case 'message_stored_and_replied':
+        return tx('وصلت الرسالة وتم إرسال الرد التلقائي.', 'Message reçu et réponse IA envoyée.', 'Message received and AI reply sent.');
+      case 'message_stored_ai_skipped':
+        return tx('وصلت الرسالة وحُفظت، لكن لم يُرسل رد تلقائي (الذكاء متوقف أو الحصة اليومية ممتلئة).', 'Message enregistré, aucune réponse IA (IA désactivée ou quota atteint).', 'Message stored, no AI reply (AI off or daily quota reached).');
+      case 'message_stored_error':
+        return tx('وصلت الرسالة وحُفظت، لكن فشل إرسال الرد التلقائي.', 'Message enregistré, échec de l’envoi de la réponse IA.', 'Message stored, AI reply failed to send.');
+      case 'invalid_signature':
+        return tx('وصل طلب من Meta لكن التوقيع غير مطابق. تأكد أن Meta App Secret هنا هو نفسه في تطبيق Meta.', 'Requête Meta reçue mais signature invalide. Vérifiez l’App Secret.', 'Meta reached the server but the signature did not match. Check the App Secret.');
+      case 'app_secret_missing':
+        return tx('وصل طلب من Meta لكن لا يوجد Meta App Secret محفوظ هنا.', 'Requête Meta reçue mais aucun App Secret enregistré.', 'Meta reached the server but no App Secret is saved here.');
+      case 'unmapped_page':
+        if (event.pageIds?.includes('0')) {
+          return tx(
+            'وصل اختبار من زر «اختبار» في لوحة Meta بنجاح. رقم الصفحة 0 رقم تجريبي فقط. الإعداد يعمل.',
+            'Le test du bouton « Tester » de Meta est bien arrivé. L’ID de Page 0 est un ID de test. La configuration fonctionne.',
+            'The test from Meta’s “Test” button arrived successfully. Page ID 0 is only a sample ID. The setup works.'
+          );
+        }
+        return tx('وصل حدث من Meta لصفحة غير مربوطة بهذا المتجر.', 'Événement Meta pour une Page non liée à cette boutique.', 'Meta sent an event for a Page that is not linked to this store.');
+      case 'duplicate_event':
+        return tx('وصل حدث مكرر، تم تجاهله.', 'Événement en double ignoré.', 'Duplicate event ignored.');
+      case 'processing_exception':
+        return tx('وصلت الرسالة لكن حدث خطأ أثناء المعالجة، وستعيد Meta المحاولة.', 'Message reçu mais erreur de traitement, Meta va réessayer.', 'Message received but processing failed, Meta will retry.');
+      default:
+        return tx('وصل حدث من Meta لا يحتوي رسالة زبون (إشعار قراءة أو رسالة صادرة من الصفحة).', 'Événement Meta sans message client (accusé de lecture ou message de la Page).', 'Meta event with no customer message (read receipt or a Page-sent message).');
+    }
+  };
 
   const updateIntegration = useCallback(
     (channel: ChannelType, patch: Partial<ChannelIntegration>) => {
@@ -183,14 +369,71 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     [updateIntegration]
   );
 
-  const loadAuthorizedAccounts = useCallback(
-    async (channel: MetaChannel): Promise<boolean> => {
+  const handleCheckPageSubscription = useCallback(
+    async (resubscribe: boolean) => {
+      if (!isCloudAuth) return;
+      setPageSubBusy(true);
       try {
         const headers = await authHeaders();
+        const res = await fetch('/api/integrations/messenger/subscription-check', {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ businessId: workspace.business.id, resubscribe }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          pageId?: string;
+          resubscribed?: boolean;
+          hasMessagesField?: boolean;
+          apps?: Array<{ appId: string; name?: string; subscribedFields: string[] }>;
+          error?: string;
+          integration?: Partial<ChannelIntegration>;
+        } | null;
+        if (!res.ok || !data?.ok) {
+          setPageSubResult({
+            ok: false,
+            pageId: data?.pageId,
+            error:
+              data?.error ||
+              tx(
+                'تعذر قراءة اشتراك الصفحة من Meta.',
+                'Impossible de lire l’abonnement de la Page.',
+                'Could not read the Page subscription from Meta.'
+              ),
+          });
+          return;
+        }
+        setPageSubResult({
+          ok: true,
+          pageId: data.pageId,
+          resubscribed: data.resubscribed,
+          hasMessagesField: data.hasMessagesField,
+          apps: data.apps,
+        });
+        if (data.integration) applyServerIntegration('messenger', data.integration);
+      } catch {
+        setPageSubResult({
+          ok: false,
+          error: tx('تعذر الاتصال بالخادم.', 'Serveur injoignable.', 'Could not reach the server.'),
+        });
+      } finally {
+        setPageSubBusy(false);
+      }
+    },
+    [applyServerIntegration, authHeaders, isCloudAuth, tx, workspace.business.id]
+  );
+
+  const loadAuthorizedAccounts = useCallback(
+    async (channel: MetaChannel, options?: { popupClosed?: boolean }): Promise<boolean> => {
+      try {
+        const headers = await authHeaders();
+        const sessionKey = pendingOAuthSessionKeyRef.current;
         const res = await fetch(
           `/api/integrations/meta/oauth/accounts?businessId=${encodeURIComponent(
             workspace.business.id
-          )}&channel=${encodeURIComponent(channel)}`,
+          )}&channel=${encodeURIComponent(channel)}${
+            sessionKey ? `&sessionId=${encodeURIComponent(sessionKey)}` : ''
+          }`,
           {
             headers,
             credentials: 'include',
@@ -205,7 +448,17 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           error?: string;
         };
         if (!res.ok || !data.ok || !Array.isArray(data.accounts)) {
-          const errMsg = data.error || 'Could not load your authorized Meta accounts. Please try connecting again.';
+          const rawErr = data.error || 'Could not load your authorized Meta accounts. Please try connecting again.';
+          const closedHint =
+            language === 'ar'
+              ? 'أُغلقت نافذة Meta قبل إكمال الربط. تأكد من إعدادات تطبيق Meta: أضف الدومين في App Domains، وأضف رابط OAuth Redirect URI في Valid OAuth Redirect URIs، وفعّل Client OAuth login و Web OAuth login. ثم اضغط «ربط صفحة فيسبوك» مرة أخرى.'
+              : language === 'fr'
+              ? 'La fenêtre Meta s’est fermée avant la fin de la connexion. Vérifiez les paramètres de votre application Meta : ajoutez le domaine dans App Domains, ajoutez l’OAuth Redirect URI dans Valid OAuth Redirect URIs, activez Client OAuth login et Web OAuth login, puis cliquez à nouveau sur « Connecter une Page Facebook ».'
+              : 'The Meta window closed before the connection finished. Check your Meta App settings: add the domain to App Domains, add the OAuth Redirect URI to Valid OAuth Redirect URIs, and turn on Client OAuth login and Web OAuth login. Then click “Connect Facebook Page” again.';
+          const errMsg =
+            options?.popupClosed && /No active Meta account selection session/i.test(rawErr)
+              ? closedHint
+              : rawErr;
           setOauthError(errMsg);
           onToast(errMsg, 'error');
           return false;
@@ -225,15 +478,18 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         return false;
       }
     },
-    [authHeaders, onToast, workspace.business.id]
+    [authHeaders, language, onToast, workspace.business.id]
   );
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (!isTrustedOAuthOrigin(event.origin)) return;
-      if (!popupRef.current || event.source !== popupRef.current) return;
+      if (!popupRef.current) return;
 
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        if (typeof event.data?.sessionId === 'string' && event.data.sessionId) {
+          pendingOAuthSessionKeyRef.current = event.data.sessionId;
+        }
         stopPopupPolling();
         popupRef.current = null;
         setOauthConnecting(null);
@@ -255,7 +511,148 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     };
   }, [loadAuthorizedAccounts, onToast, stopPopupPolling]);
 
+  const loadMetaConfig = useCallback(async () => {
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/meta/config?businessId=${encodeURIComponent(workspace.business.id)}`,
+        { headers, credentials: 'include' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        config?: typeof metaConfigStatus;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.config) {
+        setMetaConfigStatus(data.config);
+        setMetaAppId(data.config.appId || '');
+      }
+    } catch {
+      // Keep the card usable even if the initial status load fails.
+    }
+  }, [authHeaders, workspace.business.id]);
+
+  useEffect(() => {
+    if (isCloudAuth) {
+      void loadMetaConfig();
+    }
+  }, [isCloudAuth, loadMetaConfig]);
+
+  const handleSaveMetaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMetaConfigError(null);
+    setMetaConfigSaved(null);
+    if (!metaAppId.trim() && !metaAppSecret.trim() && !metaVerifyToken.trim()) {
+      setMetaConfigError(
+        tx(
+          'أدخل Meta App ID أولاً.',
+          'Entrez d’abord le Meta App ID.',
+          'Enter your Meta App ID first.'
+        )
+      );
+      return;
+    }
+    setMetaConfigBusy(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/meta/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          businessId: workspace.business.id,
+          appId: metaAppId.trim(),
+          appSecret: metaAppSecret.trim() || undefined,
+          webhookVerifyToken: metaVerifyToken.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        config?: typeof metaConfigStatus;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        const msg = data.error || 'Could not save Meta App settings.';
+        setMetaConfigError(msg);
+        onToast(msg, 'error');
+        return;
+      }
+      if (data.config) {
+        setMetaConfigStatus(data.config);
+        setMetaAppId(data.config.appId || metaAppId.trim());
+      }
+      setMetaAppSecret('');
+      setMetaVerifyToken('');
+      const okMsg = tx(
+        'تم حفظ إعدادات Meta App لمتجرك بأمان.',
+        'Paramètres Meta App de votre boutique enregistrés.',
+        'Meta App settings saved for your store.'
+      );
+      setMetaConfigSaved(okMsg);
+      onToast(okMsg, 'success');
+    } catch {
+      const msg = 'Network error while saving Meta App settings.';
+      setMetaConfigError(msg);
+      onToast(msg, 'error');
+    } finally {
+      setMetaConfigBusy(false);
+    }
+  };
+
+  const handleTestMetaConfig = async () => {
+    setMetaConfigError(null);
+    setMetaConfigSaved(null);
+    setMetaConfigBusy(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/meta/config/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ businessId: workspace.business.id }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        appName?: string;
+        config?: typeof metaConfigStatus;
+        error?: string;
+      };
+      if (data.config) {
+        setMetaConfigStatus(data.config);
+      }
+      if (!res.ok || !data.ok) {
+        const msg = data.error || 'Meta App test failed.';
+        setMetaConfigError(msg);
+        onToast(msg, 'error');
+        return;
+      }
+      const okMsg = tx(
+        `تم التحقق من تطبيق Meta: ${data.appName || metaAppId}`,
+        `Application Meta vérifiée : ${data.appName || metaAppId}`,
+        `Meta App verified: ${data.appName || metaAppId}`
+      );
+      setMetaConfigSaved(okMsg);
+      onToast(okMsg, 'success');
+    } catch {
+      const msg = 'Network error while testing Meta App settings.';
+      setMetaConfigError(msg);
+      onToast(msg, 'error');
+    } finally {
+      setMetaConfigBusy(false);
+    }
+  };
+
   const handleStartMetaOAuth = async (channel: MetaChannel) => {
+    if (!getChannelAvailability(channel).connectEnabled) {
+      onToast(UNDER_DEVELOPMENT_NOTE[language], 'info');
+      return;
+    }
     if (!isCloudAuth) {
       onToast(
         tx(
@@ -288,6 +685,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         url?: string;
+        state?: string;
         error?: string;
       };
       if (!res.ok || !data.ok || !data.url) {
@@ -298,6 +696,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         return;
       }
 
+      pendingOAuthSessionKeyRef.current = data.state || null;
       const popup = window.open(data.url, 'meta_oauth_popup', 'width=680,height=780');
       if (!popup) {
         setOauthConnecting(null);
@@ -318,7 +717,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         stopPopupPolling();
         popupRef.current = null;
         setOauthConnecting(null);
-        await loadAuthorizedAccounts(pendingOAuthChannelRef.current);
+        await loadAuthorizedAccounts(pendingOAuthChannelRef.current, { popupClosed: true });
       }, 500);
     } catch (err) {
       setOauthConnecting(null);
@@ -345,6 +744,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           businessId: workspace.business.id,
           channel: pickerChannel,
           accountId: selectedAccountId,
+          sessionId: pendingOAuthSessionKeyRef.current || undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -364,6 +764,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       }
 
       applyServerIntegration(pickerChannel, data.integration);
+      pendingOAuthSessionKeyRef.current = null;
       setPickerOpen(false);
       setAvailableAccounts([]);
       setPermissions([]);
@@ -381,6 +782,44 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       );
     } finally {
       setSelectingAccount(false);
+    }
+  };
+
+  const handleRetryLastMessengerAi = async () => {
+    const convId = aiReadiness?.lastConversation?.id;
+    if (!convId) return;
+    setRetryingLastAi(true);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/integrations/messenger/conversations/${encodeURIComponent(convId)}/retry-ai`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ businessId: workspace.business.id }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        alreadyReplied?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        onToast(data.error || 'Could not send the AI reply.', 'error');
+      } else {
+        onToast(
+          data.alreadyReplied
+            ? tx('هذه المحادثة تم الرد عليها بالفعل.', 'Cette conversation a déjà une réponse.', 'This conversation already has a reply.')
+            : tx('تم توليد الرد وإرساله للعميل عبر مسنجر.', 'Réponse générée et envoyée sur Messenger.', 'AI reply generated and sent on Messenger.'),
+          'success'
+        );
+      }
+      await handleLoadAiReadiness();
+      if (onRefreshMessengerStatus) await onRefreshMessengerStatus();
+    } catch {
+      onToast('Network error while retrying the AI reply.', 'error');
+    } finally {
+      setRetryingLastAi(false);
     }
   };
 
@@ -585,7 +1024,43 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
   };
 
+  const handleCopyVerifyToken = async () => {
+    const typed = metaVerifyToken.trim();
+    if (typed) {
+      await copyValue(typed);
+      return;
+    }
+    if (!metaConfigStatus?.hasWebhookVerifyToken) {
+      onToast(
+        tx('لا يوجد رمز تحقق بعد. ولّد رمزاً أو اكتبه أولاً.', 'Aucun verify token pour le moment.', 'No verify token yet. Generate or type one first.'),
+        'info'
+      );
+      return;
+    }
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(
+        `/api/meta/config/verify-token?businessId=${encodeURIComponent(workspace.business.id)}`,
+        { headers, credentials: 'include' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        webhookVerifyToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.webhookVerifyToken) {
+        const msg = data.error || 'Could not load the verify token.';
+        onToast(msg, 'error');
+        return;
+      }
+      await copyValue(data.webhookVerifyToken);
+    } catch {
+      onToast('Network error while loading the verify token.', 'error');
+    }
+  };
+
   const webhookBase = typeof window !== 'undefined' ? window.location.origin : '';
+  const appDomain = webhookBase.replace(/^https?:\/\//, '');
 
   if (manualOpen) {
     return (
@@ -598,7 +1073,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 setManualOpen(false);
                 setManualError(null);
               }}
-              className="text-xs font-semibold text-[#FF7A36] hover:underline cursor-pointer mb-1"
+              className="text-xs font-semibold text-[#7C3AED] hover:underline cursor-pointer mb-1"
             >
               {tx('← رجوع إلى التكاملات', '← Retour aux intégrations', '← Back to Integrations')}
             </button>
@@ -649,7 +1124,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualPageName}
                   onChange={(e) => setManualPageName(e.target.value)}
                   placeholder={tx('مثال: متجر النور', 'Ex : Boutique Annour', 'Example: Annour Store')}
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
                 />
                 <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                   {tx(
@@ -670,7 +1145,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualPageId}
                   onChange={(e) => setManualPageId(e.target.value)}
                   placeholder="123456789012345"
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
                 />
               </div>
 
@@ -685,7 +1160,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualToken}
                   onChange={(e) => setManualToken(e.target.value)}
                   placeholder="EAAB..."
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#FF7A36]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
                 />
                 <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                   {tx(
@@ -777,9 +1252,9 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {tx(
-              'اربط حساباتك الخاصة عبر Meta OAuth الرسمي — لا تُطلب منك مفاتيح المنصة ولا كلمات المرور.',
-              'Connectez vos propres comptes via Meta OAuth officiel — aucun secret de plateforme ni mot de passe ne vous est demandé.',
-              'Connect your own accounts through official Meta OAuth — you never enter platform secrets or passwords.'
+              'اربط حساباتك الخاصة عبر Meta OAuth الرسمي. لكل متجر إعدادات تطبيق Meta الخاصة به، ولا تُطلب منك كلمات المرور.',
+              'Connectez vos propres comptes via Meta OAuth officiel. Chaque boutique a ses propres paramètres Meta App ; aucun mot de passe n’est demandé.',
+              'Connect your own accounts through official Meta OAuth. Each store has its own Meta App settings, and you never enter passwords.'
             )}
           </p>
         </div>
@@ -803,15 +1278,25 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </div>
       )}
 
+      <div className="rounded-xl border border-[#7C3AED]/25 bg-[#F5F3FF] dark:bg-[#7C3AED]/10 px-4 py-3 text-xs text-[#172033] dark:text-[#F8FAFC] leading-relaxed">
+        {tx(
+          'طريقة الربط سهلة ولا تحتاج أي أكواد: اضغط زر «ربط صفحة فيسبوك» (أو إنستغرام / واتساب)، سجّل الدخول بحسابك على فيسبوك داخل نافذة Meta الرسمية، ثم اختر صفحتك واضغط السماح. تتم العملية كلها من Meta مباشرة.',
+          'Connexion simple sans aucun code : cliquez sur « Connecter une page Facebook » (ou Instagram / WhatsApp), connectez-vous à votre compte dans la fenêtre officielle Meta, choisissez votre Page puis autorisez l’accès. Tout se fait directement dans Meta.',
+          'Linking is easy and needs no codes: click “Connect Facebook Page” (or Instagram / WhatsApp), sign in with your Facebook account in the official Meta window, pick your Page, and allow access. Everything happens inside Meta.'
+        )}
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {workspace.integrations.map((intg) => {
           const channel = intg.channel;
           const isSupportedMeta = channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
           if (!isSupportedMeta) return null;
           const meta = CHANNEL_META[channel];
-          const isConnected = intg.status === 'connected';
-          const hasError = intg.status === 'error' || intg.tokenStatus === 'expired';
-          const tokenExpired = intg.tokenStatus === 'expired';
+          const availability = getChannelAvailability(channel);
+          const underDevelopment = availability.status === 'under_development';
+          const isConnected = !underDevelopment && intg.status === 'connected';
+          const hasError = !underDevelopment && (intg.status === 'error' || intg.tokenStatus === 'expired');
+          const tokenExpired = !underDevelopment && intg.tokenStatus === 'expired';
 
           return (
             <Card key={channel} padding="lg" className="space-y-4 flex flex-col justify-between">
@@ -832,7 +1317,9 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </div>
                   <StatusLabel
                     label={
-                      tokenExpired
+                      underDevelopment
+                        ? UNDER_DEVELOPMENT_LABEL[language]
+                        : tokenExpired
                         ? tx('الرمز منتهي', 'Jeton expiré', 'Token Expired')
                         : isConnected
                         ? t.statuses.connected
@@ -840,7 +1327,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         ? t.statuses.error
                         : t.statuses.not_configured
                     }
-                    tone={isConnected ? 'success' : hasError ? 'danger' : 'neutral'}
+                    tone={underDevelopment ? 'neutral' : isConnected ? 'success' : hasError ? 'danger' : 'neutral'}
                   />
                 </div>
 
@@ -906,13 +1393,18 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     </div>
                   )}
 
+                  {underDevelopment && (
+                    <div className="rounded-lg bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] px-2.5 py-2 text-[11px] leading-relaxed">
+                      {UNDER_DEVELOPMENT_NOTE[language]}
+                    </div>
+                  )}
                   <p className="text-[11px] leading-relaxed pt-1">{meta.note[language]}</p>
                 </div>
 
                 {isConnected && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs">
-                      <Bot className="w-4 h-4 text-[#FF7A36] shrink-0" />
+                      <Bot className="w-4 h-4 text-[#7C3AED] shrink-0" />
                       <div>
                         <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
                           {tx('الرد التلقائي بالذكاء الاصطناعي', 'Réponses IA automatiques', 'AI Auto-Replies')}
@@ -936,12 +1428,251 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     </Button>
                   </div>
                 )}
+
+                {channel === 'messenger' && isConnected && isCloudAuth && (
+                  <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[11px] font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                        {tx('آخر أحداث استقبال رسائل ماسنجر', 'Derniers événements webhook Messenger', 'Latest Messenger webhook events')}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={webhookDiagBusy}
+                        onClick={() => {
+                          void handleLoadWebhookDiag();
+                          void handleCheckPageSubscription(false);
+                          void handleLoadAiReadiness();
+                        }}
+                      >
+                        {tx('فحص', 'Vérifier', 'Check')}
+                      </Button>
+                    </div>
+                    {webhookDiagError && (
+                      <div className="text-[11px] text-[#E5484D]">{webhookDiagError}</div>
+                    )}
+                    {(pageSubBusy || pageSubResult) && (
+                      <div className="text-[11px] leading-relaxed">
+                        {pageSubBusy ? (
+                          <span className="text-[#667085] dark:text-[#A8B3C7]">
+                            {tx('جارٍ فحص اشتراك الصفحة في Meta…', 'Vérification de l’abonnement Meta…', 'Checking the Meta Page subscription…')}
+                          </span>
+                        ) : pageSubResult && !pageSubResult.ok ? (
+                          <span className="text-[#E5484D] break-words">{pageSubResult.error}</span>
+                        ) : pageSubResult?.hasMessagesField ? (
+                          <span className="text-[#15803D] dark:text-[#4ADE80]">
+                            {tx(
+                              'الصفحة مشتركة مع تطبيق Meta وتستقبل حقل messages.',
+                              'La Page est abonnée à l’app Meta et reçoit le champ messages.',
+                              'The Page is subscribed to the Meta app and receives the messages field.'
+                            )}
+                          </span>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="text-[#B45309] dark:text-[#FBBF24]">
+                              {tx(
+                                'الصفحة غير مشتركة مع التطبيق في Meta أو حقل messages غير مفعّل، لذلك لا ترسل Meta أي رسالة.',
+                                'La Page n’est pas abonnée à l’app Meta ou le champ messages est inactif : Meta n’envoie donc aucun message.',
+                                'The Page is not subscribed to the Meta app, or the messages field is inactive, so Meta sends no messages.'
+                              )}
+                            </div>
+                            {pageSubResult?.apps && pageSubResult.apps.length > 0 && (
+                              <div className="text-[#667085] dark:text-[#A8B3C7] font-mono-num break-words">
+                                {pageSubResult.apps
+                                  .map((a) => `${a.appId}: ${a.subscribedFields.join(', ') || '—'}`)
+                                  .join(' | ')}
+                              </div>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              loading={pageSubBusy}
+                              onClick={() => void handleCheckPageSubscription(true)}
+                            >
+                              {tx('إعادة اشتراك الصفحة', 'Réabonner la Page', 'Resubscribe the Page')}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {aiReadiness && (
+                      <div className="space-y-1 text-[11px] leading-relaxed border-t border-[#E5E7EB] dark:border-[#263247] pt-2">
+                        <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                          {tx('جاهزية الرد التلقائي', 'Prêt pour la réponse IA', 'AI auto-reply readiness')}
+                        </div>
+                        <div
+                          className={
+                            aiReadiness.channelAiEnabled
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#E5484D]'
+                          }
+                        >
+                          {aiReadiness.channelAiEnabled
+                            ? tx(
+                                'مفتاح «ردود الذكاء على مسنجر»: مفعّل',
+                                'Interrupteur IA Messenger : activé',
+                                'Messenger AI switch: ON'
+                              )
+                            : tx(
+                                'مفتاح «ردود الذكاء على مسنجر»: معطّل — فعّله من البطاقة أعلاه.',
+                                'Interrupteur IA Messenger : désactivé — activez-le ci-dessus.',
+                                'Messenger AI switch: OFF — turn it on above.'
+                              )}
+                        </div>
+                        <div
+                          className={
+                            aiReadiness.aiEmployeeEnabled
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#E5484D]'
+                          }
+                        >
+                          {aiReadiness.aiEmployeeEnabled
+                            ? tx('الموظف الذكي: مفعّل', 'Employé IA : activé', 'AI employee: ON')
+                            : tx(
+                                'الموظف الذكي: متوقف — فعّل «تفعيل موظفك الذكي» في صفحة الموظف الذكي.',
+                                'Employé IA : désactivé — activez-le dans la page Employé IA.',
+                                'AI employee: OFF — enable it in the AI Employee page.'
+                              )}
+                        </div>
+                        <div
+                          className={
+                            aiReadiness.subscription.allowed
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#E5484D]'
+                          }
+                        >
+                          {aiReadiness.subscription.allowed
+                            ? tx(
+                                'الاشتراك: يسمح بالرد التلقائي',
+                                'Abonnement : réponse IA autorisée',
+                                'Subscription: allows auto-reply'
+                              )
+                            : tx(
+                                'الاشتراك يمنع الرد: ',
+                                'Abonnement bloque la réponse IA : ',
+                                'Subscription blocks auto-reply: '
+                              ) + (aiReadiness.subscription.message || '')}
+                        </div>
+                        <div
+                          className={
+                            aiReadiness.platformAi.aiAvailable
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#E5484D]'
+                          }
+                        >
+                          {aiReadiness.platformAi.aiAvailable
+                            ? tx(
+                                `خدمة الذكاء: تعمل (${aiReadiness.platformAi.businessDailyUsed}/${aiReadiness.platformAi.businessDailyLimit} اليوم)`,
+                                `Service IA : disponible (${aiReadiness.platformAi.businessDailyUsed}/${aiReadiness.platformAi.businessDailyLimit} aujourd’hui)`,
+                                `AI service: available (${aiReadiness.platformAi.businessDailyUsed}/${aiReadiness.platformAi.businessDailyLimit} today)`
+                              )
+                            : tx(
+                                'خدمة الذكاء متوقفة: ',
+                                'Service IA interrompu : ',
+                                'AI service unavailable: '
+                              ) + (aiReadiness.platformAi.interruptionReason || '')}
+                        </div>
+                        {aiReadiness.lastConversation && (
+                          <div
+                            className={
+                              aiReadiness.lastConversation.aiPaused || aiReadiness.lastConversation.lastError
+                                ? 'text-[#E5484D]'
+                                : 'text-[#15803D] dark:text-[#4ADE80]'
+                            }
+                          >
+                            {aiReadiness.lastConversation.aiPaused
+                              ? tx(
+                                  'آخر محادثة: الذكاء موقوف فيها — اضغط «تشغيل الذكاء» في صندوق الرسائل.',
+                                  'Dernière conversation : IA en pause — réactivez-la depuis la boîte de réception.',
+                                  'Last conversation: AI paused — re-enable it in the Inbox.'
+                                )
+                              : aiReadiness.lastConversation.lastError
+                              ? tx('آخر محادثة: آخر خطأ: ', 'Dernière conversation, dernière erreur : ', 'Last conversation, last error: ') +
+                                aiReadiness.lastConversation.lastError
+                              : tx(
+                                  'آخر محادثة: الذكاء نشط فيها.',
+                                  'Dernière conversation : IA active.',
+                                  'Last conversation: AI active.'
+                                )}
+                          </div>
+                        )}
+                        {aiReadiness.lastConversation?.id &&
+                          aiReadiness.lastConversation.awaitingReply && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              loading={retryingLastAi}
+                              icon={<RefreshCw className="w-3.5 h-3.5" />}
+                              onClick={() => void handleRetryLastMessengerAi()}
+                            >
+                              {tx(
+                                'إعادة إرسال الرد بالذكاء على آخر رسالة زبون',
+                                'Renvoyer la réponse IA au dernier message client',
+                                'Send the AI reply again to the last customer message'
+                              )}
+                            </Button>
+                          )}
+                      </div>
+                    )}
+                    {webhookDiagLoaded && webhookDiagPageId && (
+                      <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                        {tx('رقم الصفحة المربوطة في التطبيق: ', 'ID de la Page liée dans l’app : ', 'Linked Page ID in the app: ')}
+                        <span className="font-mono-num">{webhookDiagPageId}</span>
+                      </div>
+                    )}
+                    {webhookDiagLoaded &&
+                      webhookDiagEvents.length === 0 &&
+                      !webhookDiagEvents.some((e) => e.stage === 'verify_ok') && (
+                      <div className="text-[11px] leading-relaxed text-[#B45309] dark:text-[#FBBF24]">
+                        {tx(
+                          'Meta لم يتحقق بعد من رابط الاستدعاء الخاص بك. افتح تطبيق Meta ← Webhooks، والصق رابط الاستدعاء ورمز التحقق من هذه البطاقة، ثم اضغط Verify and Save.',
+                          'Meta n’a pas encore vérifié votre URL de callback. Ouvrez votre app Meta ← Webhooks, collez l’URL et le Verify Token de cette carte, puis cliquez Verify and Save.',
+                          'Meta has not verified your callback URL yet. Open your Meta App → Webhooks, paste the callback URL and verify token from this card, then click Verify and Save.'
+                        )}
+                      </div>
+                    )}
+                    {webhookDiagLoaded && webhookDiagEvents.length === 0 && (
+                      <div className="text-[11px] leading-relaxed text-[#667085] dark:text-[#A8B3C7]">
+                        {tx(
+                          'لم يصل أي طلب من Meta إلى الخادم بعد. أرسل رسالة اختبار من حساب شخصي إلى الصفحة، ثم اضغط «فحص». إن بقي السجل فارغاً فراجع Webhooks في تطبيق Meta: رابط الاستدعاء، والتحقق، واشتراك حقل messages، ووضع التطبيق Live.',
+                          'Aucune requête Meta reçue pour le moment. Envoyez un message test depuis un compte personnel puis cliquez « Vérifier ». Si le journal reste vide, vérifiez Webhooks dans votre app Meta : URL, vérification, champ messages et mode Live.',
+                          'No Meta request reached the server yet. Send a test message from a personal account, then click “Check”. If the log stays empty, review Webhooks in your Meta App: callback URL, verification, messages field, and Live mode.'
+                        )}
+                      </div>
+                    )}
+                    {webhookDiagEvents.length > 0 && (
+                      <ul className="space-y-1.5">
+                        {webhookDiagEvents.slice(0, 6).map((evt, idx) => (
+                          <li key={`${evt.at}_${idx}`} className="text-[11px] leading-relaxed">
+                            <div className="text-[#667085] dark:text-[#A8B3C7] font-mono-num">
+                              {new Date(evt.at).toLocaleString()}
+                            </div>
+                            <div className="text-[#172033] dark:text-[#F8FAFC]">{describeWebhookDiag(evt)}</div>
+                            {evt.matchesStorePage === false &&
+                              evt.pageIds &&
+                              evt.pageIds.length > 0 &&
+                              !(evt.pageIds.length === 1 && evt.pageIds[0] === '0') && (
+                              <div className="text-[#B45309] dark:text-[#FBBF24] font-mono-num break-words">
+                                {tx('رقم الصفحة في هذا الحدث (لا يطابق الصفحة المربوطة): ', 'ID de Page de l’événement (différent de la Page liée) : ', 'Page ID in this event (different from the linked Page): ')}
+                                {evt.pageIds.join(', ')}
+                              </div>
+                            )}
+                            {evt.error && (
+                              <div className="text-[#E5484D] break-words">{evt.error}</div>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-3 border-t border-[#E5E7EB] dark:border-[#263247]">
                 <Button
                   size="sm"
                   variant="primary"
+                  disabled={underDevelopment}
                   loading={oauthConnecting === channel}
                   icon={
                     channel === 'instagram' ? (
@@ -954,9 +1685,13 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   }
                   onClick={() => void handleStartMetaOAuth(channel)}
                 >
-                  {isConnected || hasError ? meta.reconnectLabel[language] : meta.connectLabel[language]}
+                  {underDevelopment
+                    ? UNDER_DEVELOPMENT_LABEL[language]
+                    : isConnected || hasError
+                    ? meta.reconnectLabel[language]
+                    : meta.connectLabel[language]}
                 </Button>
-                {(isConnected || hasError) && (
+                {(isConnected || hasError) && !underDevelopment && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -991,7 +1726,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
                   </Button>
                 )}
-                {channel === 'messenger' && (
+                {channel === 'messenger' && isPlatformAdmin && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -1006,6 +1741,211 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           );
         })}
       </div>
+
+      <details className="rounded-2xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E]">
+        <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+          {tx(
+            'إعدادات تطبيق Meta للمتجر (للمشرف المتقدم فقط — الربط العادي لا يحتاجها)',
+            'Paramètres Meta App de la boutique (administrateur avancé uniquement — inutiles pour la connexion normale)',
+            'Store Meta App settings (advanced admin only — not needed for normal linking)'
+          )}
+        </summary>
+      <Card padding="lg" className="space-y-4 border-0 shadow-none">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
+              <Facebook className="w-4 h-4 text-[#1877F2]" />
+              {tx(
+                'إعدادات تطبيق Meta الخاصة بمتجرك',
+                'Paramètres Meta App de votre boutique',
+                'Your Store Meta App Settings'
+              )}
+            </div>
+            <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-1">
+              {tx(
+                'كل مستخدم يدخل بيانات تطبيق Meta الخاص به (App ID وApp Secret وVerify Token) لتفعيل زر «ربط صفحة فيسبوك». هذه القيم تخص متجرك فقط.',
+                'Chaque utilisateur saisit les données de sa propre application Meta (App ID, App Secret, Verify Token) pour activer « Connecter une Page Facebook ». Ces valeurs concernent votre boutique uniquement.',
+                'Each user enters their own Meta App details (App ID, App Secret, Verify Token) to enable “Connect Facebook Page”. These values belong to your store only.'
+              )}
+            </p>
+          </div>
+          <StatusLabel
+            label={
+              metaConfigStatus?.configStatus === 'configured'
+                ? tx('مكتمل', 'Configuré', 'Configured')
+                : metaConfigStatus?.configStatus === 'partial'
+                ? tx('ناقص', 'Partiel', 'Partial')
+                : tx('غير مضبوط', 'Non configuré', 'Not configured')
+            }
+            tone={metaConfigStatus?.configStatus === 'configured' ? 'success' : 'neutral'}
+          />
+        </div>
+
+        <form onSubmit={handleSaveMetaConfig} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta App ID</label>
+            <input
+              type="text"
+              dir="ltr"
+              value={metaAppId}
+              onChange={(e) => setMetaAppId(e.target.value)}
+              placeholder="1234567890123456"
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta App Secret</label>
+            <input
+              type="password"
+              dir="ltr"
+              autoComplete="new-password"
+              value={metaAppSecret}
+              onChange={(e) => setMetaAppSecret(e.target.value)}
+              placeholder={
+                metaConfigStatus?.hasAppSecret
+                  ? tx('محفوظ — اتركه فارغًا للإبقاء عليه', 'Enregistré — laissez vide pour garder', 'Stored — leave blank to keep')
+                  : tx('من App Settings ← Basic', 'Depuis App Settings → Basic', 'From App Settings → Basic')
+              }
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta Webhook Verify Token</label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyVerifyToken()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7C3AED] hover:underline cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  {tx('نسخ', 'Copier', 'Copy')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bytes = new Uint8Array(24);
+                    window.crypto.getRandomValues(bytes);
+                    setMetaVerifyToken(
+                      'op_meta_wh_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+                    );
+                  }}
+                  className="text-[11px] font-semibold text-[#7C3AED] hover:underline cursor-pointer"
+                >
+                  {tx('توليد رمز', 'Générer', 'Generate')}
+                </button>
+              </div>
+            </div>
+            <input
+              type="text"
+              dir="ltr"
+              autoComplete="new-password"
+              value={metaVerifyToken}
+              onChange={(e) => setMetaVerifyToken(e.target.value)}
+              placeholder={
+                metaConfigStatus?.hasWebhookVerifyToken
+                  ? tx('محفوظ — اتركه فارغًا للإبقاء عليه', 'Enregistré — laissez vide pour garder', 'Stored — leave blank to keep')
+                  : tx('نص سري طويل', 'Texte secret long', 'Long secret text')
+              }
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+            />
+          </div>
+          {metaConfigError && (
+            <div className="md:col-span-3 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-3 py-2 text-[11px] text-[#E5484D]">
+              {metaConfigError}
+            </div>
+          )}
+          {metaConfigSaved && (
+            <div className="md:col-span-3 rounded-lg bg-[#ECFDF3] dark:bg-[#0D2618] border border-[#16A36A]/30 px-3 py-2 text-[11px] text-[#16A36A]">
+              {metaConfigSaved}
+            </div>
+          )}
+          <div className="md:col-span-3 flex flex-wrap items-center gap-2">
+            <Button type="submit" size="sm" variant="primary" loading={metaConfigBusy}>
+              {tx('حفظ إعدادات Meta', 'Enregistrer', 'Save Meta Settings')}
+            </Button>
+            <Button type="button" size="sm" variant="outline" loading={metaConfigBusy} onClick={() => void handleTestMetaConfig()}>
+              {tx('اختبار إعدادات Meta', 'Tester', 'Test Meta Settings')}
+            </Button>
+            {metaConfigStatus?.maskedAppSecret && (
+              <span className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                Secret: <code className="font-mono-num">{metaConfigStatus.maskedAppSecret}</code>
+              </span>
+            )}
+            {metaConfigStatus?.maskedWebhookVerifyToken && (
+              <span className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                Verify: <code className="font-mono-num">{metaConfigStatus.maskedWebhookVerifyToken}</code>
+              </span>
+            )}
+          </div>
+        </form>
+
+        <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] space-y-1 border-t border-[#E5E7EB] dark:border-[#263247] pt-3">
+          <div className="flex flex-wrap items-center gap-1">
+            <strong>App Domain:</strong>{' '}
+            <code className="font-mono-num break-all">{appDomain}</code>
+            <button
+              type="button"
+              onClick={() => void copyValue(appDomain)}
+              aria-label="Copy App Domain"
+              className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <strong>OAuth Redirect URI:</strong>{' '}
+            <code className="font-mono-num break-all">
+              {metaConfigStatus?.oauthRedirectUri || `${webhookBase}/auth/callback`}
+            </code>
+            <button
+              type="button"
+              onClick={() => void copyValue(metaConfigStatus?.oauthRedirectUri || `${webhookBase}/auth/callback`)}
+              aria-label="Copy OAuth Redirect URI"
+              className="p-1 rounded hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+          </div>
+          <div>
+            <strong>Webhook URL:</strong>{' '}
+            <code className="font-mono-num break-all">
+              {metaConfigStatus?.webhookCallbackUrl || `${webhookBase}/api/webhooks/messenger`}
+            </code>
+          </div>
+          <ol className="list-decimal list-inside space-y-1 pt-1 leading-relaxed">
+            <li>
+              {tx(
+                'افتح تطبيقك في Meta for Developers ← App Settings ← Basic، وأضف الدومين أعلاه في حقل App Domains ثم اضغط Save. بدونه ترفض Meta نافذة الربط برسالة «لم يتم تضمين نطاق عنوان URL هذا في نطاقات التطبيق».',
+                'Ouvrez votre App dans Meta for Developers ← App Settings ← Basic, ajoutez le domaine ci-dessus dans App Domains puis cliquez Save. Sans cela, Meta refuse la fenêtre de connexion avec « Ce domaine n’est pas inclus dans les domaines de l’application ».',
+                'Open your App in Meta for Developers → App Settings → Basic, add the domain above to App Domains, then click Save. Without it, Meta rejects the login window with “the domain of this URL isn’t included in the app’s domains”.'
+              )}
+            </li>
+            <li>
+              {tx(
+                'افتح Facebook Login ← Settings، فعّل Client OAuth login وWeb OAuth login، وأضف OAuth Redirect URI أعلاه في Valid OAuth Redirect URIs ثم اضغط Save. بدونه ترفض Meta الربط برسالة «عنوان URL محظور».',
+                'Ouvrez Facebook Login ← Settings, activez Client OAuth login et Web OAuth login, ajoutez l’OAuth Redirect URI ci-dessus dans Valid OAuth Redirect URIs puis cliquez Save. Sans cela, Meta refuse avec « URL bloquée ».',
+                'Open Facebook Login → Settings, turn on Client OAuth login and Web OAuth login, add the OAuth Redirect URI above to Valid OAuth Redirect URIs, then click Save. Without it, Meta rejects with “URL blocked”.'
+              )}
+            </li>
+            <li>
+              {tx(
+                'افتح Webhooks ← Messenger (أو Page)، الصق Webhook URL أعلاه والـ Verify Token نفسه واضغط Verify and Save، ثم اشترك في الحقول messages وmessaging_postbacks.',
+                'Ouvrez Webhooks ← Messenger (ou Page), collez l’URL du webhook et le même Verify Token, cliquez Verify and Save, puis abonnez les champs messages et messaging_postbacks.',
+                'Open Webhooks → Messenger (or Page), paste the Webhook URL above and the same Verify Token, click Verify and Save, then subscribe to the messages and messaging_postbacks fields.'
+              )}
+            </li>
+            <li>
+              {tx(
+                'ضع تطبيق Meta في وضع Live، أو أضف حساب فيسبوك الذي ترسل منه رسالة الاختبار كـ Admin/Tester في التطبيق (وضع Development لا يرسل الويب هوك لغير المختبرين).',
+                'Mettez l’app Meta en mode Live, ou ajoutez le compte Facebook de test comme Admin/Tester (le mode Development n’envoie pas les webhooks aux non-testeurs).',
+                'Set the Meta App to Live mode, or add the Facebook account you test from as an Admin/Tester (Development mode does not send webhooks to non-testers).'
+              )}
+            </li>
+          </ol>
+        </div>
+      </Card>
+      </details>
 
       <Card padding="lg" className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
         <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
@@ -1027,9 +1967,9 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </p>
         <p>
           {tx(
-            'إعداد تطبيق Meta للمنصة يتم مرة واحدة من Super Admin. هذا لا يمنح المنصة وصولاً إلى حساباتك؛ أنت تفوّض حساباتك بنفسك عبر نافذة Meta الرسمية.',
-            'La configuration de l’application Meta de la plateforme est faite une seule fois par le Super Admin. Elle ne donne pas accès à vos comptes : vous autorisez vos propres comptes dans la fenêtre Meta officielle.',
-            'The platform Meta application is configured once by the Super Admin. That does not give the platform access to your accounts; you authorize your own accounts in the official Meta window.'
+            'إعداد تطبيق Meta الخاص بمتجرك تدخله أنت في الأعلى. هذا لا يمنح المنصة وصولاً إلى حساباتك؛ أنت تفوّض حساباتك بنفسك عبر نافذة Meta الرسمية.',
+            'Les paramètres de votre application Meta sont saisis par vous ci-dessus. Cela ne donne pas accès à vos comptes : vous autorisez vos propres comptes dans la fenêtre Meta officielle.',
+            'Your store Meta App settings are entered by you above. That does not give the platform access to your accounts; you authorize your own accounts in the official Meta window.'
           )}
         </p>
       </Card>
@@ -1118,7 +2058,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   key={account.id}
                   className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
                     selectedAccountId === account.id
-                      ? 'border-[#FF7A36] bg-[#FFF0E8]/60 dark:bg-[#FF7A36]/10'
+                      ? 'border-[#7C3AED] bg-[#F5F3FF]/60 dark:bg-[#7C3AED]/10'
                       : 'border-[#E5E7EB] dark:border-[#263247] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                   }`}
                 >
@@ -1181,12 +2121,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </form>
       </Modal>
 
-      <MetaDiagnosticsModal
-        isOpen={diagnosticsModalOpen}
-        onClose={() => setDiagnosticsModalOpen(false)}
-        businessId={workspace.business.id}
-        language={language}
-      />
+      {isPlatformAdmin && (
+        <MetaDiagnosticsModal
+          isOpen={diagnosticsModalOpen}
+          onClose={() => setDiagnosticsModalOpen(false)}
+          businessId={workspace.business.id}
+          language={language}
+        />
+      )}
     </div>
   );
 };

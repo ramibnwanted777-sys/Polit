@@ -296,7 +296,7 @@ export const MerchantAiInsightsPanel: React.FC<MerchantAiInsightsPanelProps> = (
                 type="checkbox"
                 checked={applyToKnowledge}
                 onChange={(e) => setApplyToKnowledge(e.target.checked)}
-                className="accent-[#FF7A36]"
+                className="accent-[#7C3AED]"
               />
               <span>{tx('تطبيق التصحيح فوراً على ردود الذكاء', 'Apply correction to AI answers immediately')}</span>
             </label>

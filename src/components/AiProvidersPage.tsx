@@ -598,7 +598,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
       >
         {keyModalProvider && (
           <form onSubmit={handleSaveKey} className="space-y-4">
-            <div className="p-3 rounded-xl bg-[#FFF0E8] dark:bg-[#FF7A36]/15 text-xs text-[#172033] dark:text-[#F8FAFC] border border-[#FF7A36]/30">
+            <div className="p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 text-xs text-[#172033] dark:text-[#F8FAFC] border border-[#7C3AED]/30">
               {keyModalProvider.providerId === 'ollama'
                 ? language === 'ar'
                   ? 'ملاحظة: يجب تشغيل Ollama محلياً على جهازك. الخوادم السحابية لا تستطيع الوصول تلقائياً لجهازك الشخصي.'

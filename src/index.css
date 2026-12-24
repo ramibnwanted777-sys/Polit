@@ -4,29 +4,79 @@
 :root {
   --op-primary-dark: #101828;
   --op-secondary-dark: #172033;
-  --op-sidebar: #111827;
-  --op-orange: #FF7A36;
-  --op-orange-hover: #F06425;
-  --op-orange-light: #FFF0E8;
-  --op-bg: #F5F7FB;
+  --op-sidebar: #0B1330;
+  --op-violet: #7C3AED;
+  --op-violet-deep: #5B21B6;
+  --op-cyan: #22D3EE;
+  --op-midnight: #0A1128;
+  --op-orange: #7C3AED;
+  --op-orange-hover: #6D28D9;
+  --op-orange-light: #F5F3FF;
+  --op-bg: #F5F6FC;
   --op-card: #FFFFFF;
-  --op-text: #172033;
+  --op-text: #121A33;
   --op-text-muted: #667085;
-  --op-border: #E5E7EB;
+  --op-border: #E5E7EF;
   --op-success: #16A36A;
   --op-warning: #F5A623;
   --op-danger: #E5484D;
-  --op-info: #3485E4;
+  --op-info: #22D3EE;
+  --op-glass: rgba(255, 255, 255, 0.72);
+  --op-glass-border: rgba(124, 58, 237, 0.14);
+  --op-gradient-primary: linear-gradient(135deg, #7C3AED 0%, #5B21B6 48%, #22D3EE 100%);
+  --op-gradient-hero: radial-gradient(1200px 520px at 8% -10%, rgba(124, 58, 237, 0.18), transparent 60%), radial-gradient(900px 420px at 96% 0%, rgba(34, 211, 238, 0.14), transparent 55%);
 }
 
 .dark {
-  --op-bg: #0B1220;
-  --op-card: #111C2E;
-  --op-sidebar: #0A1020;
+  --op-bg: #070D1C;
+  --op-card: #0E1730;
+  --op-sidebar: #081022;
   --op-text: #F8FAFC;
   --op-text-muted: #A8B3C7;
-  --op-border: #263247;
-  --op-orange-light: rgba(255, 122, 54, 0.14);
+  --op-border: #1E2A4A;
+  --op-orange-light: rgba(124, 58, 237, 0.18);
+  --op-glass: rgba(14, 23, 48, 0.72);
+  --op-glass-border: rgba(124, 58, 237, 0.28);
+  --op-gradient-hero: radial-gradient(1100px 520px at 8% -10%, rgba(124, 58, 237, 0.3), transparent 60%), radial-gradient(900px 420px at 96% 0%, rgba(34, 211, 238, 0.16), transparent 55%);
+}
+
+body {
+  background-color: var(--op-bg);
+  background-image: var(--op-gradient-hero);
+  background-attachment: fixed;
+  color: var(--op-text);
+}
+
+.op-app-shell {
+  background-image: var(--op-gradient-hero);
+  background-attachment: fixed;
+}
+
+.op-glass {
+  background: var(--op-glass);
+  border: 1px solid var(--op-glass-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 34px -18px rgba(20, 12, 60, 0.35);
+}
+
+.op-gradient-text {
+  background: var(--op-gradient-primary);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.op-gradient-border {
+  border: 1px solid transparent;
+  background-clip: padding-box, border-box;
+  background-origin: padding-box, border-box;
+  background-image: linear-gradient(var(--op-card), var(--op-card)), var(--op-gradient-primary);
+}
+
+.op-primary-gradient {
+  background-image: var(--op-gradient-primary);
+  color: #fff;
 }
 
 html {

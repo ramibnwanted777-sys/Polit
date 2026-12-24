@@ -20,6 +20,7 @@ export interface TranslationBundle {
     gemini_chat: string;
     academy: string;
     support: string;
+    privacy_policy: string;
     notifications: string;
     settings: string;
     setup_assistant: string;
@@ -105,6 +106,7 @@ const AR: TranslationBundle = {
     gemini_chat: 'مساعد الذكاء التجاري',
     academy: 'الأكاديمية التفاعلية',
     support: 'الدعم الفني',
+    privacy_policy: 'سياسة الخصوصية',
     notifications: 'الإشعارات',
     settings: 'الإعدادات',
     setup_assistant: 'مساعد الإعداد',
@@ -219,6 +221,7 @@ const FR: TranslationBundle = {
     gemini_chat: 'Studio Assistant IA',
     academy: 'Académie',
     support: 'Support client',
+    privacy_policy: 'Politique de confidentialité',
     notifications: 'Notifications',
     settings: 'Paramètres',
     setup_assistant: 'Assistant Config',
@@ -333,6 +336,7 @@ const EN: TranslationBundle = {
     gemini_chat: 'AI Assistant Studio',
     academy: 'Academy',
     support: 'Support',
+    privacy_policy: 'Privacy Policy',
     notifications: 'Notifications',
     settings: 'Settings',
     setup_assistant: 'Setup Assistant',
