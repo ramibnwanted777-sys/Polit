@@ -219,7 +219,6 @@ test('Messenger webhook returns fast with waitUntil; text message is not saved w
     assert.equal(firstSummary.aiRepliesSent, 0, 'Reply must run in background, not inline');
     assert.equal(backgroundTasks.length, 1, 'Reply work must be handed to waitUntil');
     await Promise.all(backgroundTasks);
-
     let inbox = await getBusinessMessengerInbox(bizId);
     let conv = inbox.conversations[0];
     const aiText = conv.messages.find(

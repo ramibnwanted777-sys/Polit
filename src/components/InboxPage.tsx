@@ -1206,6 +1206,42 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   </div>
                 )}
 
+              {/* Messenger processing-in-progress / interrupted banner */}
+              {activeConv.channel === 'messenger' &&
+                !activeConv.lastError &&
+                activeConv.processingStep &&
+                activeConv.processingStep !== 'completed' &&
+                activeConv.messages[activeConv.messages.length - 1]?.senderType === 'customer' && (
+                  <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#2A1F0F] border border-[#F5A623]/40 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 text-[#92400E] dark:text-[#FCD34D] min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">
+                          {language === 'ar'
+                            ? 'معالجة الرد التلقائي قيد التنفيذ أو انقطعت'
+                            : 'Automatic reply processing is in progress or was interrupted'}
+                        </div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {language === 'ar' ? 'آخر خطوة: ' : 'Last step: '}
+                          {activeConv.processingStep}
+                          {activeConv.processingUpdatedAt
+                            ? ` · ${new Date(activeConv.processingUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={retryingAi}
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRetryMessengerAi()}
+                    >
+                      {language === 'ar' ? 'إعادة إرسال الرد بالذكاء' : 'Retry AI reply'}
+                    </Button>
+                  </div>
+                )}
+
               {/* AI Suggested Reply Banner */}
               {suggestedReply && (
                 <div className="mx-4 mb-2 p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 text-xs space-y-1.5">

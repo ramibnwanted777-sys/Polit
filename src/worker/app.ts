@@ -246,7 +246,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-messenger-no-silent-failures-1';
+const WORKER_BUILD_TAG = '2026-12-24-messenger-step-tracking-1';
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';

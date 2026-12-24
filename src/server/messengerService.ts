@@ -836,11 +836,9 @@ export async function processMetaMessengerWebhookPayload(
         continue;
       }
 
-      const [inbox, latestConn, storeCtx] = await Promise.all([
-        getBusinessMessengerInbox(businessId),
-        getChannelConnectionRecord(businessId, 'messenger'),
-        getStoreContext(businessId),
-      ]);
+      let inbox = await getBusinessMessengerInbox(businessId);
+      const latestConn = await getChannelConnectionRecord(businessId, 'messenger');
+      const storeCtx = await getStoreContext(businessId);
 
       let voiceTranscription: string | undefined;
       let transcriptionStatus: 'transcribed' | 'failed' | 'unavailable' | undefined;
@@ -965,6 +963,21 @@ export async function processMetaMessengerWebhookPayload(
       // 200 response; in tests/local dev it is awaited inline.
       const runReplyStage = async (): Promise<void> => {
         try {
+        const markStep = async (step: string, error?: string) => {
+          conv.processingStep = step;
+          if (step === 'started' || !conv.processingStartedAt) {
+            conv.processingStartedAt = new Date().toISOString();
+          }
+          conv.processingUpdatedAt = new Date().toISOString();
+          if (error) conv.processingError = error;
+          else if (step === 'completed' || step === 'failed') {
+            // keep processingError for failed
+          } else {
+            conv.processingError = undefined;
+          }
+          await saveBusinessMessengerInbox(inbox).catch(() => {});
+        };
+        await markStep('started');
         // The per-channel switch (Integrations → Messenger / Inbox) is the consent for
         // Messenger auto-replies. New stores start with workspace.aiSettings.enabled=false
         // (AI Employee page toggle), so that workspace flag must NOT silently block a
@@ -976,6 +989,8 @@ export async function processMetaMessengerWebhookPayload(
           const skipReason = formatMessengerReplyReasonAr(code);
           conv.lastError = skipReason;
           conv.lastErrorCode = code;
+          conv.processingStep = code;
+          conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInbox(inbox);
             summary.skipReason = skipReason;
             summary.aiRepliesSkipped += 1;
@@ -983,6 +998,7 @@ export async function processMetaMessengerWebhookPayload(
             return;
         }
 
+        await markStep('subscription_check');
         const subscriptionCheck = await enforceBusinessSubscription(businessId, 'ai_reply');
         if (!subscriptionCheck.allowed) {
           const detail =
@@ -991,6 +1007,8 @@ export async function processMetaMessengerWebhookPayload(
           const code = mapSubscriptionFailureCode(subscriptionCheck.reasonCode);
           conv.lastError = formatMessengerReplyReasonAr(code, detail);
           conv.lastErrorCode = code;
+          conv.processingStep = code;
+          conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInbox(inbox);
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
@@ -1091,6 +1109,7 @@ export async function processMetaMessengerWebhookPayload(
             text: m.text,
           }));
 
+        await markStep('ai_generation');
         const aiResult = await generateMessengerAiReply({
           businessId,
           systemInstruction,
@@ -1103,6 +1122,8 @@ export async function processMetaMessengerWebhookPayload(
           const detail = aiResult.error || 'AI service unavailable for auto-reply.';
           conv.lastError = formatMessengerReplyReasonAr('ai_provider_failed', detail);
           conv.lastErrorCode = 'ai_provider_failed';
+          conv.processingStep = 'ai_failed';
+          conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInbox(inbox);
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
@@ -1112,6 +1133,7 @@ export async function processMetaMessengerWebhookPayload(
         }
 
         const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
+        await markStep('sending_reply');
         const sendOutcome = await recordAndSendMessengerReply({
           businessId,
           recipientPsid: senderPsid,
@@ -1145,6 +1167,13 @@ export async function processMetaMessengerWebhookPayload(
         } else if (sendOutcome.error) {
           summary.errors.push(sendOutcome.error);
         }
+        if (sendOutcome.inbox) inbox = sendOutcome.inbox;
+        if (sendOutcome.conversation) {
+          // replace conv reference by mutating the captured variable is impossible;
+          // instead copy fields onto the existing conv object.
+          Object.assign(conv, sendOutcome.conversation);
+        }
+        await markStep(sendOutcome.ok ? 'completed' : 'send_failed');
         // A sent reply (or a definite Meta send failure) is terminal so a webhook
         // retry never sends the same AI response twice. Merchants can retry manually.
         await markEventHandled({
@@ -1157,6 +1186,9 @@ export async function processMetaMessengerWebhookPayload(
         try {
           conv.lastErrorCode = 'processing_interrupted';
           conv.lastError = formatMessengerReplyReasonAr('processing_interrupted', detail);
+          conv.processingStep = 'interrupted';
+          conv.processingError = detail;
+          conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInbox(inbox);
         } catch {
           // Best effort; never mask the original error.
