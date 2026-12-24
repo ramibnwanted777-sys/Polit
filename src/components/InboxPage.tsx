@@ -875,14 +875,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:min-h-[620px]">
         {/* Left: Conversation List */}
         <Card
-          className={`lg:col-span-3 flex-col max-h-[calc(100dvh-260px)] lg:max-h-[640px] ${
+          className={`lg:col-span-3 flex-col max-h-[640px] ${
             mobilePane === 'list' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"
         >
           <div className="p-3.5 border-b border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
             <div className="relative">
-              <Search className="w-4 h-4 text-[#667085] absolute top-3 ltr:left-3 rtl:right-3" />
+              <Search className="w-4 h-4 text-[#667085] absolute top-1/2 -translate-y-1/2 ltr:left-3 rtl:right-3 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -960,7 +960,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
         {/* Middle: Messages Stream + Composer */}
         <Card
-          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[calc(100dvh-185px)] lg:max-h-[640px] ${
+          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[640px] ${
             mobilePane === 'chat' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"

@@ -8,6 +8,7 @@ export type MessengerReplyReasonCode =
   | 'subscription_inactive'
   | 'subscription_business_suspended'
   | 'ai_provider_failed'
+  | 'processing_interrupted'
   | 'meta_send_failed'
   | 'image_not_found'
   | 'image_send_failed';
@@ -31,6 +32,8 @@ const REASON_AR: Record<MessengerReplyReasonCode, string> = {
     'حساب المتجر موقوف من الإدارة — راجع المشرف العام.',
   ai_provider_failed:
     'فشل مزود الذكاء الاصطناعي في توليد الرد — الرسالة محفوظة ويمكنك الضغط على «إعادة إرسال الرد بالذكاء».',
+  processing_interrupted:
+    'انقطع معالجة الرد (انتهت مهلة الخادم أو خطأ داخلي) — الرسالة محفوظة. اضغط «إعادة إرسال الرد بالذكاء» لإعادة المحاولة.',
   meta_send_failed:
     'رفضت Meta إرسال الرد إلى مسنجر — الرسالة لم تُرسل للزبون وتظهر بحالة فشل.',
   image_not_found:

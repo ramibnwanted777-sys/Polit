@@ -964,6 +964,7 @@ export async function processMetaMessengerWebhookPayload(
       // Cloudflare Worker it is handed to executionCtx.waitUntil so Meta gets a fast
       // 200 response; in tests/local dev it is awaited inline.
       const runReplyStage = async (): Promise<void> => {
+        try {
         // The per-channel switch (Integrations → Messenger / Inbox) is the consent for
         // Messenger auto-replies. New stores start with workspace.aiSettings.enabled=false
         // (AI Employee page toggle), so that workspace flag must NOT silently block a
@@ -1151,6 +1152,24 @@ export async function processMetaMessengerWebhookPayload(
           replyDelivery: sendOutcome.ok ? 'sent' : 'failed',
           note: sendOutcome.ok ? undefined : sendOutcome.error,
         });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Webhook reply processing failed.';
+        try {
+          conv.lastErrorCode = 'processing_interrupted';
+          conv.lastError = formatMessengerReplyReasonAr('processing_interrupted', detail);
+          await saveBusinessMessengerInbox(inbox);
+        } catch {
+          // Best effort; never mask the original error.
+        }
+        summary.aiRepliesSkipped += 1;
+        summary.errors.push(detail);
+        summary.skipReason = conv.lastError || detail;
+        try {
+          await markEventHandled({ status: 'failed', replyDelivery: 'none', note: detail });
+        } catch {
+          // Best effort.
+        }
+      }
       };
 
       if (options?.waitUntil) {

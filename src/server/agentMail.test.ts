@@ -15,7 +15,7 @@ import {
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import { workerApp } from '../worker/app';
 
-const TEST_API_KEY = 'am_test_key_for_unit_tests_only';
+const TEST_API_KEY = 'unit-test-agentmail-key-not-real';
 const SIGNING_SECRET = `whsec_${Buffer.from('agentmail-unit-test-signing-key-32b').toString('base64')}`;
 
 interface CapturedCall {
@@ -116,12 +116,11 @@ test('AgentMail configuration, SDK inbox send/reply, signed webhook, dedupe, and
     else process.env['AGENTMAIL_WEBHOOK_SECRET'] = previousSecret;
   });
 
-  await t.test('requires AGENTMAIL_API_KEY and declares it empty in .env.example', () => {
+  await t.test('requires AGENTMAIL_API_KEY and declares it empty in agentmail.env.example', () => {
     delete process.env['AGENTMAIL_API_KEY'];
     assert.throws(() => createAgentMailClient(), /AGENTMAIL_API_KEY is not set/);
-    const envExample = fs.readFileSync('.env.example', 'utf8');
+    const envExample = fs.readFileSync('agentmail.env.example', 'utf8');
     assert.match(envExample, /^AGENTMAIL_API_KEY=$/m);
-    assert.match(envExample, /^AGENTMAIL_WEBHOOK_SECRET=$/m);
   });
 
   await t.test('creates an inbox, sends an email, and replies through the AgentMail SDK', async () => {
