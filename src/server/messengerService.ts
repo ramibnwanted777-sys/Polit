@@ -666,7 +666,14 @@ async function generateMessengerAiReply(params: {
     // Cloudflare waitUntil budget (≈30s) or block the Meta 200 response.
     maxRetries: 0,
   }).catch(
-    (): { configured: boolean; ok: false; text?: string; providerId?: BusinessAiProviderId; error?: string } => ({
+    (): {
+      configured: boolean;
+      ok: false;
+      text?: string;
+      providerId?: BusinessAiProviderId;
+      error?: string;
+      errorClass?: string;
+    } => ({
       configured: false,
       ok: false,
     })
@@ -689,8 +696,15 @@ async function generateMessengerAiReply(params: {
     requestType: 'auto_reply',
     source: params.source,
     maxRetries: 0,
-    // Never fall back to the same provider that just failed (e.g. exhausted Gemini).
-    skipProviderIds: assigned.configured && assigned.providerId ? [assigned.providerId] : undefined,
+    // Only skip the assigned provider when it was rate-limited (429), so the
+    // fallback uses a different provider instead of the exhausted one. For other
+    // failures the platform route may still use that provider safely.
+    skipProviderIds:
+      assigned.configured &&
+      assigned.providerId &&
+      assigned.errorClass === 'RATE_LIMIT_OR_QUOTA'
+        ? [assigned.providerId]
+        : undefined,
   });
   if (aiResult.ok && aiResult.text) {
     return { ok: true, text: aiResult.text, providerUsed: 'platform_ai' };
