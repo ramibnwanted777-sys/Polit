@@ -21,6 +21,7 @@ import {
   fetchFacebookSenderProfile,
   findConnectionByPageId,
   getChannelConnectionRecord,
+  resetChannelStoresForTest,
   registerWebhookEventId,
   sendMessengerImageMessage,
   sendOfficialChannelMessage,
@@ -102,6 +103,8 @@ async function sha1HexShort(input: string): Promise<string> {
 
 export function resetMessengerServiceForTest(): void {
   storeContextCache.clear();
+  inboxCache.clear();
+  resetChannelStoresForTest();
   resetInMemoryServerStoreForTest();
 }
 
@@ -111,47 +114,63 @@ export async function upsertStoreContext(ctx: SyncedStoreContext): Promise<void>
     updatedAt: new Date().toISOString(),
   };
   await setServerDoc(STORE_CONTEXTS_COLLECTION, ctx.businessId, next);
-  storeContextCache.set(ctx.businessId, {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  storeContextCache.set(`${gen}:${ctx.businessId}`, {
     expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS,
     data: next,
   });
 }
 
 export async function getStoreContext(businessId: string): Promise<SyncedStoreContext | undefined> {
-  const cached = storeContextCache.get(businessId);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const key = `${gen}:${businessId}`;
+  const cached = storeContextCache.get(key);
   if (cached && Date.now() < cached.expiresAt) {
     return cached.data;
   }
   const doc = await getServerDoc<SyncedStoreContext>(STORE_CONTEXTS_COLLECTION, businessId);
   if (!doc || doc.businessId !== businessId) return undefined;
-  storeContextCache.set(businessId, {
+  storeContextCache.set(key, {
     expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS,
     data: doc,
   });
   return doc;
 }
 
+const inboxCache = new Map<string, { expiresAt: number; data: BusinessMessengerInbox }>();
+const INBOX_CACHE_TTL_MS = 30_000;
+
 export async function getBusinessMessengerInbox(
   businessId: string
 ): Promise<BusinessMessengerInbox> {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const cacheKey = `${gen}:${businessId}`;
+  const cached = inboxCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data;
+  }
   const existing = await getServerDoc<BusinessMessengerInbox>(
     MESSENGER_INBOXES_COLLECTION,
     businessId
   );
-  if (existing && existing.businessId === businessId) {
-    return existing;
-  }
-  const empty: BusinessMessengerInbox = {
-    businessId,
-    customers: [],
-    conversations: [],
-    updatedAt: new Date().toISOString(),
-  };
-  return empty;
+  const data =
+    existing && existing.businessId === businessId
+      ? existing
+      : {
+          businessId,
+          customers: [],
+          conversations: [],
+          updatedAt: new Date().toISOString(),
+        };
+  const gen2 = (globalThis as any).__opStoreGeneration || 0;
+  inboxCache.set(`${gen2}:${businessId}`, { expiresAt: Date.now() + INBOX_CACHE_TTL_MS, data });
+  return data;
 }
 
 async function saveBusinessMessengerInbox(inbox: BusinessMessengerInbox): Promise<void> {
   await setServerDoc(MESSENGER_INBOXES_COLLECTION, inbox.businessId, inbox);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  inboxCache.set(`${gen}:${inbox.businessId}`, { expiresAt: Date.now() + INBOX_CACHE_TTL_MS, data: inbox });
 }
 
 function channelKey(channel: ChannelType): string {
@@ -301,7 +320,7 @@ export async function recordAndSendMessengerReply(params: {
     text: params.text,
   });
 
-  const inbox = await getBusinessMessengerInbox(params.businessId);
+  const inbox = params.inbox ?? (await getBusinessMessengerInbox(params.businessId));
   let conv =
     (params.conversationId
       ? inbox.conversations.find((c) => c.id === params.conversationId)
@@ -660,32 +679,8 @@ async function generateMessengerAiReply(params: {
     };
   }
 
-  // Store owner's own AI provider keys (saved from the AI Providers page).
-  // One batch read finds all saved keys; stores without keys spend no provider call.
-  const providerIds = Object.keys(BUSINESS_AI_DEFAULT_MODELS);
-  const ownKeys = await getBusinessProviderKeys(params.businessId, providerIds).catch(
-    () => ({}) as Record<string, string | null>
-  );
-  for (const providerId of providerIds) {
-    const apiKey = ownKeys[providerId];
-    const ownModel = BUSINESS_AI_DEFAULT_MODELS[providerId as BusinessAiProviderId];
-    if (!apiKey || !ownModel) continue;
-    const ownResult = await invokeProviderChat({
-      businessId: params.businessId,
-      providerId: providerId as BusinessAiProviderId,
-      model: ownModel,
-      systemInstruction: params.systemInstruction,
-      userPrompt: params.userPrompt,
-      conversationHistory: params.conversationHistory,
-      overrideApiKey: apiKey,
-      // No retries: one failed free provider must not burn the Worker subrequest budget.
-      maxRetries: 0,
-    }).catch(() => null);
-    if (ownResult?.ok && ownResult.text) {
-      return { ok: true, text: ownResult.text, providerUsed: providerId };
-    }
-  }
-
+  // Use only the assigned provider plus at most one fallback (platform AI).
+  // Do not try every provider/key one by one — that exhausts the Worker subrequest budget.
   const aiResult = await runPlatformAiChat({
     businessId: params.businessId,
     systemInstruction: params.systemInstruction,
@@ -998,7 +993,8 @@ export async function processMetaMessengerWebhookPayload(
             return;
         }
 
-        await markStep('subscription_check');
+        conv.processingStep = 'subscription_check';
+        conv.processingUpdatedAt = new Date().toISOString();
         const subscriptionCheck = await enforceBusinessSubscription(businessId, 'ai_reply');
         if (!subscriptionCheck.allowed) {
           const detail =
@@ -1078,7 +1074,6 @@ export async function processMetaMessengerWebhookPayload(
             deliveryAreas: storeCtx?.deliveryAreas,
           });
           conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
-          await saveBusinessMessengerInbox(inbox);
           await maybeNotifyOrderDraft({
             businessId,
             conv,

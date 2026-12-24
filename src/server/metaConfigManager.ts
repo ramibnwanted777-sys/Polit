@@ -58,6 +58,7 @@ async function writeStoredConfig(
   businessId?: string
 ): Promise<void> {
   await setServerDoc(PLATFORM_CONFIG_COLLECTION, storedDocId(businessId), config);
+  metaCredsCache.clear();
 }
 
 async function decryptStored(
@@ -84,10 +85,23 @@ export function isValidGraphApiVersion(input: string): boolean {
   return GRAPH_VERSION_PATTERN.test(prefixed);
 }
 
+const metaCredsCache = new Map<string, { expiresAt: number; data: EffectiveMetaCredentials }>();
+
 export async function getEffectiveMetaCredentials(
   businessId?: string
 ): Promise<EffectiveMetaCredentials> {
   const cleanBusinessId = (businessId || '').trim() || undefined;
+  const envFingerprint = [
+    process.env['META_APP_ID'] || '',
+    process.env['META_APP_SECRET'] || '',
+    process.env['META_WEBHOOK_VERIFY_TOKEN'] || '',
+    process.env['META_GRAPH_API_VERSION'] || '',
+    process.env['APP_URL'] || '',
+  ].join('|');
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const cacheKey = `${gen}::` + (cleanBusinessId || '__platform__') + '::' + envFingerprint;
+  const cached = metaCredsCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
   const stored = await readStoredConfig(cleanBusinessId).catch(
     () => ({} as StoredMetaPlatformConfig)
   );
@@ -147,7 +161,7 @@ export async function getEffectiveMetaCredentials(
     ? 'env'
     : 'default';
 
-  return {
+  const result = {
     appId,
     appIdSource,
     appSecret,
@@ -157,6 +171,8 @@ export async function getEffectiveMetaCredentials(
     graphApiVersion,
     graphApiVersionSource,
   };
+  metaCredsCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: result });
+  return result;
 }
 
 export async function getSanitizedMetaConfig(

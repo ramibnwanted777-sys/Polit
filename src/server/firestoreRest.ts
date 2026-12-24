@@ -51,6 +51,7 @@ const FIRESTORE_TIMEOUT_MS = 10_000;
 const globalStoreHolder = globalThis as typeof globalThis & {
   __opServerMemoryStore?: Map<string, Map<string, string>>;
   __opAllowMemoryStoreForTest?: boolean;
+  __opStoreGeneration?: number;
 };
 
 function getMemoryStore(): Map<string, Map<string, string>> {
@@ -74,6 +75,7 @@ export function isInMemoryServerStoreEnabledForTest(): boolean {
 export function resetInMemoryServerStoreForTest(): void {
   globalStoreHolder.__opAllowMemoryStoreForTest = true;
   globalStoreHolder.__opServerMemoryStore = new Map();
+  globalStoreHolder.__opStoreGeneration = (globalStoreHolder.__opStoreGeneration || 0) + 1;
 }
 
 export function hasRealFirestoreWifBinding(): boolean {

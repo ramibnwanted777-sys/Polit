@@ -507,3 +507,147 @@ test('AI provider failure keeps the message retryable with Arabic reason and ret
     else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
   }
 });
+
+test('Subrequest budget: one Messenger reply with 3 product images stays under 40 subrequests', async () => {
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  let subrequests = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    subrequests += 1;
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('integrate.api.nvidia.com')) {
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'تفضل، هذي ساعة ذكية من الكتالوج.' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graph.facebook.com')) {
+      if (String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return new Response(JSON.stringify({ message_id: `m_sub_${subrequests}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ name: 'Subrequest Customer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const now = new Date().toISOString();
+    resetMessengerServiceForTest();
+    const bizId2 = `biz_sub_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const pageId2 = `page_sub_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    await registerOrUpdateBusiness({
+      id: bizId2,
+      ownerId: `uid_${bizId2}`,
+      ownerEmail: 'sub@example.com',
+      name: 'MOZAIK Sub Store',
+      category: 'Retail',
+      language: 'ar',
+      currency: 'DZD',
+    });
+    await activateSubscriptionManual({
+      businessId: bizId2,
+      planId: 'pro',
+      durationDays: 30,
+      adminEmail: 'ramimc679@gmail.com',
+      adminUid: 'uid_super_sub',
+    });
+    await saveChannelCredentials(bizId2, 'messenger', {
+      ownerUid: `uid_${bizId2}`,
+      pageOrPhoneId: pageId2,
+      accountName: 'MOZAIK Sub Page',
+      accessToken: 'EAAB_SUB_MOCK_TOKEN_123',
+      webhookVerified: true,
+    });
+    await setChannelAiAutoReply(bizId2, 'messenger', true);
+    const gProduct = {
+      ...makeProduct(bizId2, `prod_sub_${Date.now()}`, 'https://cdn.example.com/watch.jpg'),
+      images: ['https://cdn.example.com/watch2.jpg', 'https://cdn.example.com/watch3.jpg'],
+    };
+    // Build context using makeContext shape: import not exported, so reconstruct via upsertStoreContext with a cast.
+    const ctxObj: any = {
+      businessId: bizId2,
+      ownerUid: `uid_${bizId2}`,
+      businessName: 'MOZAIK Sub Store',
+      language: 'ar',
+      products: [gProduct],
+      knowledge: {
+        businessId: bizId2,
+        businessName: 'MOZAIK Sub Store',
+        description: 'Test store',
+        contactPhone: '0550000000',
+        contactEmail: 'store@example.com',
+        workingHours: '9-18',
+        deliveryPolicy: 'Delivery 2 days',
+        returnsPolicy: 'Returns 7 days',
+        refundPolicy: 'Refund 7 days',
+        customInstructions: 'Answer from catalog only.',
+        supportedLanguages: ['ar', 'fr', 'en'],
+        faqs: [],
+        updatedAt: now,
+      },
+      aiSettings: {
+        businessId: bizId2,
+        enabled: false,
+        autoReply: false,
+        suggestedReplies: true,
+        defaultLanguage: 'ar',
+        autoDetectCustomerLanguage: true,
+        tone: 'friendly',
+        maxResponseLength: 450,
+        welcomeMessage: '',
+        businessInstructions: '',
+        restrictedSubjects: 'Never invent prices.',
+        escalationRules: 'Escalate complaints.',
+        dailyMessageLimit: 100,
+        maxTurns: 15,
+        requireHumanApproval: true,
+        recommendProducts: true,
+        maxRecommendations: 3,
+        showProductPrices: true,
+        showProductImages: true,
+        hideOutOfStockRecommendations: true,
+        prioritizePromos: false,
+        updatedAt: now,
+      },
+      deliveryAreas: [],
+      updatedAt: now,
+    };
+    await upsertStoreContext(ctxObj);
+    const provider = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA Sub Test',
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+      apiKey: 'nvapi-sub-test-key-123456',
+      priority: 1,
+      enabled: true,
+    });
+    assert.equal(provider.ok, true, provider.error);
+
+    const backgroundTasks: Promise<unknown>[] = [];
+    const summary = await processMetaMessengerWebhookPayload(
+      buildPayload(pageId2, `m_sub_${Date.now()}`, 'وريني صورة ساعة ذكية'),
+      {
+        origin: 'https://shop.example.com',
+        waitUntil: (task) => {
+          backgroundTasks.push(task);
+        },
+      }
+    );
+    assert.equal(summary.processedMessages, 1);
+    await Promise.all(backgroundTasks);
+
+    assert.ok(subrequests <= 40, `subrequests=${subrequests} exceeded 40`);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
