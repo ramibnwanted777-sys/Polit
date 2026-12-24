@@ -637,8 +637,9 @@ function delayMs(ms: number): Promise<void> {
 }
 
 function shouldRetryProviderError(errorClass?: ProviderErrorClass): boolean {
+  // A 429 must never be retried against the same provider — callers fall back
+  // to a DIFFERENT configured provider instead.
   return (
-    errorClass === 'RATE_LIMIT_OR_QUOTA' ||
     errorClass === 'PROVIDER_SERVER_ERROR' ||
     errorClass === 'NETWORK_ERROR'
   );

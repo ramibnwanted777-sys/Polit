@@ -1191,7 +1191,17 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? 'لم يُرسل الرد التلقائي لهذه الرسالة بعد'
                             : 'The automatic reply was not sent for this message yet'}
                         </div>
-                        <div className="text-[11px] break-words opacity-90">{activeConv.lastError}</div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {String(activeConv.lastError || '').split(' — التفصيل:')[0]}
+                        </div>
+                        <details className="mt-1 text-[10px] opacity-80">
+                          <summary className="cursor-pointer select-none">
+                            {language === 'ar' ? 'التفاصيل (للإدارة)' : 'Details (admins)'}
+                          </summary>
+                          <pre className="whitespace-pre-wrap break-words mt-1 max-h-32 overflow-auto">
+                            {activeConv.lastError}
+                          </pre>
+                        </details>
                       </div>
                     </div>
                     <Button

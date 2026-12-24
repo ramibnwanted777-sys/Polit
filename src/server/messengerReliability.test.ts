@@ -12,6 +12,7 @@ import {
   type SyncedStoreContext,
 } from './messengerService';
 import { resetPlatformAiForTest, upsertAdminPlatformProvider } from './platformAiManager';
+import { setWorkerEnv } from './runtimeEnv';
 import {
   activateSubscriptionManual,
   registerOrUpdateBusiness,
@@ -649,5 +650,118 @@ test('Subrequest budget: one Messenger reply with 3 product images stays under 4
     globalThis.fetch = originalFetch;
     if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
     else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('Worker runtime: full Messenger reply and image send succeed with process undefined', async () => {
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const originalProcess = globalThis.process;
+  setWorkerEnv({ API_KEY_ENCRYPTION_SECRET: 'test_encryption_secret_min_32_chars_long', APP_URL: 'https://shop.example.com' });
+
+  let subrequests = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    subrequests += 1;
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('integrate.api.nvidia.com')) {
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'تفضل، هذي ساعة ذكية من الكتالوج.' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graph.facebook.com')) {
+      if (String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return new Response(JSON.stringify({ message_id: `m_worker_${subrequests}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ name: 'Worker Runtime Customer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  // Simulate the Cloudflare Worker runtime where `process` is not defined.
+  (globalThis as { process?: unknown }).process = undefined;
+
+  try {
+    const now = new Date().toISOString();
+    resetMessengerServiceForTest();
+    const bizId = `biz_worker_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const pageId = `page_worker_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    await registerOrUpdateBusiness({
+      id: bizId,
+      ownerId: `uid_${bizId}`,
+      ownerEmail: 'worker@example.com',
+      name: 'MOZAIK Worker Store',
+      category: 'Retail',
+      language: 'ar',
+      currency: 'DZD',
+    });
+    await activateSubscriptionManual({
+      businessId: bizId,
+      planId: 'pro',
+      durationDays: 30,
+      adminEmail: 'ramimc679@gmail.com',
+      adminUid: 'uid_super_worker',
+    });
+    await saveChannelCredentials(bizId, 'messenger', {
+      ownerUid: `uid_${bizId}`,
+      pageOrPhoneId: pageId,
+      accountName: 'MOZAIK Worker Page',
+      accessToken: 'EAAB_WORKER_MOCK_TOKEN_123',
+      webhookVerified: true,
+    });
+    await setChannelAiAutoReply(bizId, 'messenger', true);
+    const product = makeProduct(bizId, `prod_worker_${Date.now()}`, 'https://cdn.example.com/watch.jpg');
+    product.images = ['https://cdn.example.com/watch2.jpg'];
+    await upsertStoreContext({
+      businessId: bizId,
+      ownerUid: `uid_${bizId}`,
+      businessName: 'MOZAIK Worker Store',
+      language: 'ar',
+      products: [product],
+      knowledge: makeContext(bizId, [product]).knowledge,
+      aiSettings: makeContext(bizId, [product]).aiSettings,
+      deliveryAreas: [],
+      updatedAt: now,
+    });
+    const provider = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA Worker Test',
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+      apiKey: 'nvapi-worker-test-key-123456',
+      priority: 1,
+      enabled: true,
+    });
+    assert.equal(provider.ok, true, provider.error);
+
+    const backgroundTasks: Promise<unknown>[] = [];
+    const summary = await processMetaMessengerWebhookPayload(
+      buildPayload(pageId, `m_worker_${Date.now()}`, 'وريني صورة ساعة ذكية'),
+      {
+        origin: 'https://shop.example.com',
+        waitUntil: (task) => {
+          backgroundTasks.push(task);
+        },
+      }
+    );
+    assert.equal(summary.processedMessages, 1);
+    await Promise.all(backgroundTasks);
+
+    const inbox = await getBusinessMessengerInbox(bizId);
+    const conv = inbox.conversations[0];
+    assert.equal(conv.lastErrorCode, undefined, conv.lastError);
+    assert.ok(conv.messages.some((m) => m.senderType === 'ai' && m.deliveryStatus === 'sent'));
+  } finally {
+    (globalThis as { process?: unknown }).process = originalProcess;
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+    setWorkerEnv({});
   }
 });

@@ -92,11 +92,11 @@ export async function getEffectiveMetaCredentials(
 ): Promise<EffectiveMetaCredentials> {
   const cleanBusinessId = (businessId || '').trim() || undefined;
   const envFingerprint = [
-    process.env['META_APP_ID'] || '',
-    process.env['META_APP_SECRET'] || '',
-    process.env['META_WEBHOOK_VERIFY_TOKEN'] || '',
-    process.env['META_GRAPH_API_VERSION'] || '',
-    process.env['APP_URL'] || '',
+    getEnvVar('META_APP_ID') || '',
+    getEnvVar('META_APP_SECRET') || '',
+    getEnvVar('META_WEBHOOK_VERIFY_TOKEN') || '',
+    getEnvVar('META_GRAPH_API_VERSION') || '',
+    getEnvVar('APP_URL') || '',
   ].join('|');
   const gen = (globalThis as any).__opStoreGeneration || 0;
   const cacheKey = `${gen}::` + (cleanBusinessId || '__platform__') + '::' + envFingerprint;

@@ -1412,6 +1412,19 @@ export function buildGroundedSystemInstruction(params: {
     .join('\n');
 }
 
+/** Parse a retry delay (ms) from a provider 429 error message; default 5 minutes. */
+function parseRetryDelayMs(message?: string): number {
+  const text = String(message || '');
+  // Gemini: "Please retry in 53.484s." or JSON "retryDelay": "53s"
+  let match = text.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (match) return Math.max(60_000, Math.round(Number(match[1]) * 1000));
+  match = text.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  if (match) return Math.max(60_000, Number(match[1]) * 1000);
+  match = text.match(/retry-after[^\d]*(\d+)/i);
+  if (match) return Math.max(60_000, Number(match[1]) * 1000);
+  return 5 * 60_000;
+}
+
 // ── Platform-Managed Chat Execution with Automatic Free Fallback ────────────
 
 export async function runPlatformAiChat(params: {
@@ -1422,6 +1435,7 @@ export async function runPlatformAiChat(params: {
   requestType?: AiUsageRequestType;
   source?: string;
   onlyProviderId?: string;
+  skipProviderIds?: string[];
   maxRetries?: number;
 }): Promise<{
   ok: boolean;
@@ -1485,9 +1499,11 @@ export async function runPlatformAiChat(params: {
   const nowIso = new Date().toISOString();
   await setLastGlobalHealthCheckAt(nowIso);
 
-  const eligibleCandidates = params.onlyProviderId
+  const skipIds = new Set(params.skipProviderIds || []);
+  const eligibleCandidates = (params.onlyProviderId
     ? route.eligible.filter((c) => c.id === params.onlyProviderId)
-    : route.eligible;
+    : route.eligible
+  ).filter((c) => !skipIds.has(c.id) && !skipIds.has(c.providerId));
 
   const failures: string[] = [];
   for (const candidate of eligibleCandidates) {
@@ -1508,7 +1524,7 @@ export async function runPlatformAiChat(params: {
       conversationHistory: params.conversationHistory,
       ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
-      maxRetries: typeof params.maxRetries === 'number' ? params.maxRetries : undefined,
+      maxRetries: typeof params.maxRetries === 'number' ? params.maxRetries : 0,
     });
 
     const latencyMs = Date.now() - startedAt;
@@ -1560,7 +1576,8 @@ export async function runPlatformAiChat(params: {
     failures.push(`${stored.providerId}: ${result.errorMessage || result.errorClass || 'failed'}`);
     if (result.errorClass === 'RATE_LIMIT_OR_QUOTA') {
       stored.status = 'rate_limited';
-      stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+      const retryMs = parseRetryDelayMs(result.errorMessage);
+      stored.cooldownUntil = new Date(Date.now() + retryMs).toISOString();
     } else {
       stored.status = 'error';
     }
@@ -1747,7 +1764,7 @@ export async function* runPlatformAiChatStream(params: {
         failures.push(`${stored.providerId}: ${evt.errorMessage || evt.errorClass || 'failed'}`);
         stored.status = evt.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
         if (evt.errorClass === 'RATE_LIMIT_OR_QUOTA') {
-          stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+          stored.cooldownUntil = new Date(Date.now() + parseRetryDelayMs(evt.errorMessage)).toISOString();
         }
         stored.updatedAt = nowIso;
         await Promise.all([

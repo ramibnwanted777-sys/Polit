@@ -689,6 +689,8 @@ async function generateMessengerAiReply(params: {
     requestType: 'auto_reply',
     source: params.source,
     maxRetries: 0,
+    // Never fall back to the same provider that just failed (e.g. exhausted Gemini).
+    skipProviderIds: assigned.configured && assigned.providerId ? [assigned.providerId] : undefined,
   });
   if (aiResult.ok && aiResult.text) {
     return { ok: true, text: aiResult.text, providerUsed: 'platform_ai' };
