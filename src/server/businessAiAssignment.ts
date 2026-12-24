@@ -6,18 +6,26 @@ import { invokeProviderChat } from './providers';
 
 const ASSIGNMENTS_COLLECTION = 'businessAiAssignments';
 
-export type BusinessAiProviderId = 'openrouter' | 'groq' | 'deepseek';
+export type BusinessAiProviderId =
+  | 'openrouter'
+  | 'groq'
+  | 'deepseek'
+  | 'nvidia'
+  | 'custom';
 
 export const BUSINESS_AI_DEFAULT_MODELS: Record<BusinessAiProviderId, string> = {
   openrouter: 'openrouter/free',
   groq: 'llama-3.3-70b-versatile',
   deepseek: 'deepseek-chat',
+  nvidia: 'meta/llama-3.3-70b-instruct',
+  custom: '',
 };
 
 export interface BusinessAiAssignment {
   businessId: string;
   providerId: BusinessAiProviderId;
   model: string;
+  endpointUrl?: string;
   enabled: boolean;
   updatedAt: string;
 }
@@ -32,7 +40,13 @@ interface StoredBusinessAiAssignment extends BusinessAiAssignment {
 }
 
 export function isBusinessAiProviderId(value: unknown): value is BusinessAiProviderId {
-  return value === 'openrouter' || value === 'groq' || value === 'deepseek';
+  return (
+    value === 'openrouter' ||
+    value === 'groq' ||
+    value === 'deepseek' ||
+    value === 'nvidia' ||
+    value === 'custom'
+  );
 }
 
 export async function getBusinessAiAssignment(
@@ -47,6 +61,7 @@ export async function getBusinessAiAssignment(
     businessId: doc.businessId,
     providerId: doc.providerId,
     model: doc.model,
+    ...(doc.endpointUrl ? { endpointUrl: doc.endpointUrl } : {}),
     enabled: doc.enabled !== false,
     updatedAt: doc.updatedAt,
   };
@@ -65,6 +80,7 @@ export async function listBusinessAiAssignments(): Promise<BusinessAiAssignmentV
       businessId: data.businessId,
       providerId: data.providerId,
       model: data.model,
+      ...(data.endpointUrl ? { endpointUrl: data.endpointUrl } : {}),
       enabled: data.enabled !== false,
       updatedAt: data.updatedAt,
       hasApiKey: Boolean(key),
@@ -78,17 +94,29 @@ export async function saveBusinessAiAssignment(params: {
   businessId: string;
   providerId: BusinessAiProviderId;
   model?: string;
+  endpointUrl?: string;
   apiKey?: string;
   enabled?: boolean;
 }): Promise<{ ok: boolean; assignment?: BusinessAiAssignmentView; error?: string }> {
   const businessId = params.businessId.trim();
   if (!businessId) return { ok: false, error: 'businessId is required.' };
   if (!isBusinessAiProviderId(params.providerId)) {
-    return { ok: false, error: 'Provider must be openrouter, groq, or deepseek.' };
+    return {
+      ok: false,
+      error: 'Provider must be openrouter, groq, deepseek, nvidia, or custom.',
+    };
   }
   const model = (params.model || '').trim() || BUSINESS_AI_DEFAULT_MODELS[params.providerId];
+  if (!model) {
+    return { ok: false, error: 'A model ID is required for this provider.' };
+  }
   if (!isModelAllowedFree(params.providerId as AiProviderId, model)) {
     return { ok: false, error: `Model "${model}" is not allowed for ${params.providerId}.` };
+  }
+  const { normalizeProviderBaseUrl } = await import('./providers');
+  const endpoint = normalizeProviderBaseUrl(params.providerId, params.endpointUrl);
+  if (!endpoint.ok) {
+    return { ok: false, error: endpoint.error };
   }
 
   let maskedKey: string | undefined;
@@ -107,6 +135,7 @@ export async function saveBusinessAiAssignment(params: {
     businessId,
     providerId: params.providerId,
     model,
+    ...(endpoint.baseUrl ? { endpointUrl: endpoint.baseUrl } : {}),
     enabled: params.enabled !== false,
     updatedAt: now,
     ...(maskedKey ? { maskedKey } : {}),
@@ -119,6 +148,7 @@ export async function saveBusinessAiAssignment(params: {
       businessId,
       providerId: doc.providerId,
       model: doc.model,
+      ...(doc.endpointUrl ? { endpointUrl: doc.endpointUrl } : {}),
       enabled: doc.enabled,
       updatedAt: doc.updatedAt,
       hasApiKey: true,
@@ -175,6 +205,7 @@ export async function runAssignedBusinessAiChat(params: {
     systemInstruction: params.systemInstruction,
     userPrompt: params.userPrompt,
     conversationHistory: params.conversationHistory,
+    ollamaEndpoint: assignment.endpointUrl,
     overrideApiKey: apiKey,
     maxRetries: params.maxRetries,
   });

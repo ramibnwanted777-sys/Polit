@@ -48,6 +48,12 @@ export function isModelAllowedFree(providerId: AiProviderId, modelId: string): b
     return true;
   }
 
+  if (providerId === 'nvidia' || providerId === 'custom') {
+    // OpenAI-compatible providers are added explicitly by the platform admin
+    // with their own key, model, and (for custom) base URL.
+    return true;
+  }
+
   return false;
 }
 

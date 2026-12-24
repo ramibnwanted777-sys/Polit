@@ -61,7 +61,66 @@ const PROVIDER_ENV_VAR_BY_ID: Record<AiProviderId, string> = {
   groq: 'GROQ_API_KEY',
   deepseek: 'DEEPSEEK_API_KEY',
   ollama: '',
+  nvidia: 'NVIDIA_API_KEY',
+  custom: '',
 };
+
+export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+
+/**
+ * Validates and normalizes the base URL for OpenAI-compatible providers.
+ * NVIDIA has a fixed default base URL. Custom providers must supply their own
+ * public HTTPS base URL; private and loopback hosts are rejected (SSRF guard).
+ */
+export function normalizeProviderBaseUrl(
+  providerId: AiProviderId,
+  rawEndpoint?: string
+): { ok: true; baseUrl?: string } | { ok: false; error: string } {
+  if (providerId !== 'nvidia' && providerId !== 'custom') {
+    return { ok: true, baseUrl: rawEndpoint?.trim() || undefined };
+  }
+  const raw = (rawEndpoint || '').trim();
+  if (!raw) {
+    if (providerId === 'nvidia') return { ok: true, baseUrl: NVIDIA_BASE_URL };
+    return { ok: false, error: 'Base URL is required for a custom OpenAI-compatible provider.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, error: 'Base URL is not a valid URL.' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Base URL must use https://.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Base URL must not include a username or password.' };
+  }
+  if (isPrivateOrLocalHostname(parsed.hostname)) {
+    return { ok: false, error: 'Base URL must point to a public host, not localhost or a private network.' };
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const base = `${parsed.origin}${cleanPath}`;
+  return { ok: true, baseUrl: base === parsed.origin && !cleanPath ? parsed.origin : base };
+}
+
+/** Resolves the OpenAI-compatible chat completions URL for a provider. */
+export function resolveChatCompletionsUrl(
+  providerId: AiProviderId,
+  endpointOrBaseUrl?: string,
+  modelBase?: string
+): string | undefined {
+  if (providerId === 'openrouter') return 'https://openrouter.ai/api/v1/chat/completions';
+  if (providerId === 'groq') return 'https://api.groq.com/openai/v1/chat/completions';
+  if (providerId === 'deepseek') return modelBase;
+  if (providerId === 'nvidia' || providerId === 'custom') {
+    const norm = normalizeProviderBaseUrl(providerId, endpointOrBaseUrl);
+    if (!norm.ok || !norm.baseUrl) return undefined;
+    const base = norm.baseUrl.replace(/\/+$/, '');
+    return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+  }
+  return undefined;
+}
 
 export function getProviderEnvVarName(providerId: AiProviderId): string {
   return PROVIDER_ENV_VAR_BY_ID[providerId] || '';
@@ -92,6 +151,69 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Reads a short, secret-free provider error message from a failed response. */
+async function readProviderErrorDetail(res: Response): Promise<string> {
+  try {
+    const data = (await res.json()) as {
+      error?: { message?: string } | string;
+      message?: string;
+      detail?: string;
+    };
+    const raw =
+      typeof data?.error === 'string'
+        ? data.error
+        : data?.error?.message || data?.message || data?.detail || '';
+    return String(raw).replace(/\s+/g, ' ').trim().slice(0, 180);
+  } catch {
+    return '';
+  }
+}
+
+function describeHttpFailure(providerLabel: string, status: number, detail: string): {
+  errorClass: ProviderErrorClass;
+  errorMessage: string;
+} {
+  const errorClass = classifyProviderHttpError(status);
+  const suffix = detail ? ` (${detail})` : '';
+  if (status === 401) {
+    return {
+      errorClass,
+      errorMessage: `${providerLabel} rejected the API key (HTTP 401). Check the saved key.${suffix}`,
+    };
+  }
+  if (status === 403) {
+    return {
+      errorClass,
+      errorMessage: `${providerLabel} denied access (HTTP 403). Check key permissions.${suffix}`,
+    };
+  }
+  if (status === 404) {
+    return {
+      errorClass,
+      errorMessage: `${providerLabel} model or endpoint is not available (HTTP 404). Check the model ID and base URL.${suffix}`,
+    };
+  }
+  if (status === 429) {
+    return {
+      errorClass,
+      errorMessage: `${providerLabel} rate limit or quota reached (HTTP 429).${suffix}`,
+    };
+  }
+  return {
+    errorClass,
+    errorMessage: `${providerLabel} returned HTTP ${status}.${suffix}`,
+  };
+}
+
+function describeFetchError(providerLabel: string, err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  const message = err instanceof Error ? err.message : '';
+  if (name === 'AbortError' || /abort/i.test(message)) {
+    return `${providerLabel} request timed out.`;
+  }
+  return `${providerLabel} network error: ${message || 'request failed'}`;
 }
 
 export async function discoverFreeModels(
@@ -261,6 +383,93 @@ export async function discoverFreeModels(
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
         errorMessage: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  }
+
+  if (providerId === 'nvidia' || providerId === 'custom') {
+    const label = providerId === 'nvidia' ? 'NVIDIA' : 'Custom provider';
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
+    if (!key) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: `${label} API key is required before model discovery.`,
+      };
+    }
+    const norm = normalizeProviderBaseUrl(providerId, ollamaEndpoint);
+    if (!norm.ok || !norm.baseUrl) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: norm.ok ? `${label} base URL is missing.` : norm.error,
+      };
+    }
+    const base = norm.baseUrl.replace(/\/+$/, '');
+    const modelsUrl = /\/models$/i.test(base) ? base : `${base}/models`;
+    try {
+      const res = await fetchWithTimeout(modelsUrl, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure(label, res.status, detail);
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage:
+            res.status === 404
+              ? `${label} model list endpoint was not found (HTTP 404). Enter the model ID manually if you know it.${detail ? ` (${detail})` : ''}`
+              : failure.errorMessage,
+        };
+      }
+      const data = (await res.json()) as {
+        data?: { id?: string; name?: string; context_length?: number }[];
+        models?: { id?: string; name?: string }[];
+      };
+      const rows = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
+      const models: AiProviderModel[] = rows
+        .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+        .map((m) => ({
+          id: String(m.id).trim(),
+          name: m.name ? String(m.name) : String(m.id).trim(),
+          isFree: true,
+          ...(typeof m.context_length === 'number' ? { contextLength: m.context_length } : {}),
+        }));
+      if (models.length === 0) {
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: `${label} returned an empty model list. Enter the model ID manually.`,
+        };
+      }
+      return {
+        ok: true,
+        models,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: describeFetchError(label, err),
       };
     }
   }
@@ -573,7 +782,23 @@ async function invokeProviderChatOnce(params: {
     }
   }
 
-  if (providerId === 'openrouter' || providerId === 'groq' || providerId === 'deepseek') {
+  if (
+    providerId === 'openrouter' ||
+    providerId === 'groq' ||
+    providerId === 'deepseek' ||
+    providerId === 'nvidia' ||
+    providerId === 'custom'
+  ) {
+    const label =
+      providerId === 'openrouter'
+        ? 'OpenRouter'
+        : providerId === 'groq'
+        ? 'Groq'
+        : providerId === 'deepseek'
+        ? 'DeepSeek'
+        : providerId === 'nvidia'
+        ? 'NVIDIA'
+        : 'Custom provider';
     const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
     if (!key) {
       return {
@@ -584,15 +809,27 @@ async function invokeProviderChatOnce(params: {
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
         errorClass: 'AUTH_ERROR',
-        errorMessage: `Missing API key for ${providerId}.`,
+        errorMessage: `${label} API key is not configured.`,
       };
     }
-    const url =
-      providerId === 'openrouter'
-        ? 'https://openrouter.ai/api/v1/chat/completions'
-        : providerId === 'groq'
-        ? 'https://api.groq.com/openai/v1/chat/completions'
-        : 'https://api.deepseek.com/chat/completions';
+    const url = resolveChatCompletionsUrl(
+      providerId,
+      ollamaEndpoint,
+      'https://api.deepseek.com/chat/completions'
+    );
+    if (!url) {
+      const norm = normalizeProviderBaseUrl(providerId, ollamaEndpoint);
+      return {
+        ok: false,
+        providerId,
+        model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: 'INVALID_RESPONSE',
+        errorMessage: norm.ok ? `${label} base URL is missing.` : norm.error,
+      };
+    }
 
     try {
       const res = await fetchWithTimeout(url, {
@@ -614,17 +851,19 @@ async function invokeProviderChatOnce(params: {
       });
 
       if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure(label, res.status, detail);
         return {
           ok: false,
           providerId,
           model,
           ...rl,
-          errorClass: classifyProviderHttpError(res.status),
-          errorMessage: `${providerId} returned HTTP ${res.status}`,
+          errorClass: failure.errorClass,
+          errorMessage: failure.errorMessage,
         };
       }
 
-      const json = (await res.json()) as {
+      const json = (await res.json().catch(() => ({}))) as {
         choices?: { message?: { content?: string } }[];
         usage?: { total_tokens?: number };
       };
@@ -636,7 +875,7 @@ async function invokeProviderChatOnce(params: {
           model,
           ...rl,
           errorClass: 'INVALID_RESPONSE',
-          errorMessage: `Invalid response payload from ${providerId}.`,
+          errorMessage: `Invalid or empty response payload from ${label} for model "${model}".`,
         };
       }
       return {
@@ -648,6 +887,8 @@ async function invokeProviderChatOnce(params: {
         ...rl,
       };
     } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      const isTimeout = name === 'AbortError';
       return {
         ok: false,
         providerId,
@@ -655,8 +896,8 @@ async function invokeProviderChatOnce(params: {
         remainingQuota: 'Not provided by provider',
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
-        errorClass: 'NETWORK_ERROR',
-        errorMessage: err instanceof Error ? err.message : 'Network error',
+        errorClass: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+        errorMessage: describeFetchError(label, err),
       };
     }
   }
@@ -763,7 +1004,9 @@ export async function invokeProviderChat(params: {
   const usesVaultKey =
     params.providerId === 'openrouter' ||
     params.providerId === 'groq' ||
-    params.providerId === 'deepseek';
+    params.providerId === 'deepseek' ||
+    params.providerId === 'nvidia' ||
+    params.providerId === 'custom';
   if (!overrideApiKey && usesVaultKey) {
     const vaultKey = await getBusinessProviderKey(params.businessId, params.providerId).catch(() => null);
     if (!vaultKey?.trim()) {

@@ -654,11 +654,12 @@ async function generateMessengerAiReply(params: {
   );
   for (const providerId of providerIds) {
     const apiKey = ownKeys[providerId];
-    if (!apiKey) continue;
+    const ownModel = BUSINESS_AI_DEFAULT_MODELS[providerId as BusinessAiProviderId];
+    if (!apiKey || !ownModel) continue;
     const ownResult = await invokeProviderChat({
       businessId: params.businessId,
       providerId: providerId as BusinessAiProviderId,
-      model: BUSINESS_AI_DEFAULT_MODELS[providerId as BusinessAiProviderId],
+      model: ownModel,
       systemInstruction: params.systemInstruction,
       userPrompt: params.userPrompt,
       conversationHistory: params.conversationHistory,
@@ -938,17 +939,15 @@ export async function processMetaMessengerWebhookPayload(
       }
 
       // The per-channel switch (Integrations → Messenger / Inbox) is the consent for
-      // Messenger auto-replies. The AI Employee "autoReply" default must not silently
-      // block a channel the store owner explicitly switched on.
+      // Messenger auto-replies. New stores start with workspace.aiSettings.enabled=false
+      // (AI Employee page toggle), so that workspace flag must NOT silently block a
+      // channel the store owner explicitly switched on.
       const aiEnabledGlobal = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
-      const aiSettingsEnabled = !storeCtx?.aiSettings || storeCtx.aiSettings.enabled !== false;
 
-      if (!aiEnabledGlobal || conv.aiPaused || !aiSettingsEnabled) {
+      if (!aiEnabledGlobal || conv.aiPaused) {
         const skipReason = !aiEnabledGlobal
           ? 'AI auto-reply is OFF for the Messenger channel.'
-          : conv.aiPaused
-          ? 'AI is paused for this conversation.'
-          : 'AI Employee is disabled in AI settings.';
+          : 'AI is paused for this conversation.';
         conv.lastError = skipReason;
         await saveBusinessMessengerInbox(inbox);
         summary.skipReason = skipReason;
@@ -1126,7 +1125,33 @@ export async function processMetaMessengerWebhookPayload(
   return summary;
 }
 
+const retryInFlight = new Set<string>();
+
 export async function retryMessengerAiReply(params: {
+  businessId: string;
+  conversationId: string;
+  origin?: string;
+}): Promise<{
+  ok: boolean;
+  alreadyReplied?: boolean;
+  text?: string;
+  providerUsed?: string;
+  error?: string;
+  conversation?: Conversation;
+}> {
+  const retryKey = `${params.businessId}:${params.conversationId}`;
+  if (retryInFlight.has(retryKey)) {
+    return { ok: false, error: 'A retry for this conversation is already in progress.' };
+  }
+  retryInFlight.add(retryKey);
+  try {
+    return await retryMessengerAiReplyUnlocked(params);
+  } finally {
+    retryInFlight.delete(retryKey);
+  }
+}
+
+async function retryMessengerAiReplyUnlocked(params: {
   businessId: string;
   conversationId: string;
   origin?: string;
@@ -1172,13 +1197,10 @@ export async function retryMessengerAiReply(params: {
     getStoreContext(params.businessId),
   ]);
   const aiEnabled = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
-  const aiSettingsEnabled = !storeCtx?.aiSettings || storeCtx.aiSettings.enabled !== false;
-  if (!aiEnabled || conv.aiPaused || !aiSettingsEnabled) {
+  if (!aiEnabled || conv.aiPaused) {
     const skipReason = !aiEnabled
       ? 'AI auto-reply is OFF for the Messenger channel.'
-      : conv.aiPaused
-      ? 'AI is paused for this conversation.'
-      : 'AI Employee is disabled in AI settings.';
+      : 'AI is paused for this conversation.';
     conv.lastError = skipReason;
     await saveBusinessMessengerInbox(inbox);
     return { ok: false, error: skipReason, conversation: conv };

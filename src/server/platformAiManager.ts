@@ -20,6 +20,7 @@ import type {
   ActivationTestTranscript,
   AdminPlatformProvider,
   AiLatencyMetric,
+  AiProviderCapability,
   AiProviderId,
   AiProviderModel,
   AiSettings,
@@ -55,6 +56,7 @@ import {
   invokeProviderChatStream,
   isGeminiConfiguredOnServer,
   isProviderEnvConfigured,
+  normalizeProviderBaseUrl,
 } from './providers';
 import {
   normalizeExtractedImageAttributes,
@@ -83,6 +85,7 @@ interface StoredPlatformProvider {
   encryptedKey?: EncryptedSecret;
   managedViaEnv?: boolean;
   endpointUrl?: string;
+  capabilities?: AiProviderCapability[];
   status: ProviderStatus;
   remainingQuota: string;
   rateLimitInfo: string;
@@ -294,6 +297,17 @@ async function setLastGlobalHealthCheckAt(timestampIso: string): Promise<void> {
 }
 
 async function hasValidCredentials(p: StoredPlatformProvider): Promise<boolean> {
+  if (p.providerId === 'custom' && !p.endpointUrl?.trim()) {
+    return false;
+  }
+  if (p.providerId === 'nvidia') {
+    const norm = normalizeProviderBaseUrl('nvidia', p.endpointUrl);
+    if (!norm.ok) return false;
+  }
+  if (p.providerId === 'custom') {
+    const norm = normalizeProviderBaseUrl('custom', p.endpointUrl);
+    if (!norm.ok) return false;
+  }
   if (p.encryptedKey) {
     try {
       return (await decryptSecret(p.encryptedKey)).trim().length >= 8;
@@ -508,6 +522,7 @@ async function toAdminView(p: StoredPlatformProvider): Promise<AdminPlatformProv
       (credentialSource === 'env' && envVarName ? `ENV:${envVarName}` : undefined),
     managedViaEnv: Boolean(p.managedViaEnv),
     endpointUrl: p.endpointUrl,
+    capabilities: Array.isArray(p.capabilities) && p.capabilities.length > 0 ? p.capabilities : ['chat'],
     status: p.paused
       ? 'paused'
       : hasCreds
@@ -955,6 +970,16 @@ export async function listAdminPlatformProviders(): Promise<{
   };
 }
 
+function normalizeCapabilities(input?: unknown): AiProviderCapability[] {
+  const allowed: AiProviderCapability[] = ['chat', 'vision', 'transcription'];
+  const rows = Array.isArray(input) ? input : [];
+  const out = rows.filter((c): c is AiProviderCapability =>
+    typeof c === 'string' && (allowed as string[]).includes(c)
+  );
+  if (!out.includes('chat')) out.unshift('chat');
+  return Array.from(new Set(out));
+}
+
 export async function upsertAdminPlatformProvider(input: {
   id?: string;
   providerId: AiProviderId;
@@ -963,31 +988,58 @@ export async function upsertAdminPlatformProvider(input: {
   selectedModel?: string;
   apiKey?: string;
   endpointUrl?: string;
+  capabilities?: AiProviderCapability[];
   enabled?: boolean;
   paused?: boolean;
 }): Promise<{ ok: boolean; provider?: AdminPlatformProvider; error?: string }> {
-  const chosenModel =
-    input.selectedModel?.trim() ||
-    (input.providerId === 'openrouter'
-      ? 'openrouter/free'
-      : input.providerId === 'gemini'
-      ? 'gemini-4-hydrogen'
-      : input.providerId === 'groq'
-      ? 'llama-3.3-70b-versatile'
-      : input.providerId === 'deepseek'
-      ? 'deepseek-chat'
-      : 'llama3.2');
-
-  if (!isModelAllowedFree(input.providerId, chosenModel)) {
-    return {
-      ok: false,
-      error: `Model "${chosenModel}" is not allowed for ${input.providerId}. Use an eligible free model or an explicitly allowed DeepSeek model.`,
-    };
-  }
-
   const providers = await loadPlatformProviders();
   const now = new Date().toISOString();
   const existing = input.id ? providers.find((p) => p.id === input.id) : undefined;
+  const isOpenAiCompatible = input.providerId === 'nvidia' || input.providerId === 'custom';
+  const label =
+    input.providerId === 'nvidia'
+      ? 'NVIDIA'
+      : input.providerId === 'custom'
+      ? 'Custom provider'
+      : input.providerId;
+
+  const defaultModel = (id: AiProviderId, model: string): string =>
+    model ||
+    (id === 'openrouter'
+      ? 'openrouter/free'
+      : id === 'gemini'
+      ? 'gemini-4-hydrogen'
+      : id === 'groq'
+      ? 'llama-3.3-70b-versatile'
+      : id === 'deepseek'
+      ? 'deepseek-chat'
+      : id === 'nvidia'
+      ? 'meta/llama-3.3-70b-instruct'
+      : 'llama3.2');
+
+  const chosenModel = input.selectedModel?.trim() || (existing ? existing.selectedModel : '');
+  const resolvedModel = defaultModel(input.providerId, chosenModel);
+  if (isOpenAiCompatible && !resolvedModel) {
+    return { ok: false, error: `A model ID is required for ${label}.` };
+  }
+
+  if (!isModelAllowedFree(input.providerId, resolvedModel)) {
+    return {
+      ok: false,
+      error: `Model "${resolvedModel}" is not allowed for ${input.providerId}. Use an eligible free model or an explicitly allowed DeepSeek model.`,
+    };
+  }
+
+  const endpointCheck = normalizeProviderBaseUrl(
+    input.providerId,
+    input.endpointUrl !== undefined ? input.endpointUrl : existing?.endpointUrl
+  );
+  if (!endpointCheck.ok) {
+    return { ok: false, error: endpointCheck.error };
+  }
+  const capabilities = normalizeCapabilities(
+    input.capabilities !== undefined ? input.capabilities : existing?.capabilities
+  );
 
   if (existing) {
     if (existing.providerId !== input.providerId) {
@@ -997,17 +1049,21 @@ export async function upsertAdminPlatformProvider(input: {
     if (typeof input.priority === 'number' && input.priority >= 1) {
       existing.priority = input.priority;
     }
-    existing.selectedModel = chosenModel;
-    if (!existing.availableModels.some((m) => m.id === chosenModel)) {
+    existing.selectedModel = resolvedModel;
+    if (!existing.availableModels.some((m) => m.id === resolvedModel)) {
       existing.availableModels.unshift({
-        id: chosenModel,
-        name: chosenModel,
+        id: resolvedModel,
+        name: resolvedModel,
         isFree: input.providerId !== 'deepseek',
       });
     }
     if (typeof input.enabled === 'boolean') existing.enabled = input.enabled;
     if (typeof input.paused === 'boolean') existing.paused = input.paused;
-    if (input.endpointUrl !== undefined) existing.endpointUrl = input.endpointUrl.trim();
+    existing.endpointUrl =
+      input.providerId === 'ollama'
+        ? input.endpointUrl?.trim()
+        : endpointCheck.baseUrl || existing.endpointUrl;
+    existing.capabilities = capabilities;
     if (input.apiKey && input.apiKey.trim().length >= 8) {
       existing.encryptedKey = await encryptSecret(input.apiKey.trim());
       existing.managedViaEnv = false;
@@ -1020,32 +1076,38 @@ export async function upsertAdminPlatformProvider(input: {
     return { ok: true, provider: await toAdminView(existing) };
   }
 
+  const suppliedKey = input.apiKey && input.apiKey.trim().length >= 8 ? input.apiKey.trim() : '';
+  if (isOpenAiCompatible && !suppliedKey && !isProviderEnvConfigured(input.providerId)) {
+    return { ok: false, error: `An API key is required to add ${label}.` };
+  }
+
   const nextPriority =
     typeof input.priority === 'number' && input.priority >= 1
       ? input.priority
       : providers.length + 1;
 
   const created: StoredPlatformProvider = {
-    id: `plat_${input.providerId}_${Date.now().toString(36)}`,
+    id:
+      input.providerId === 'custom'
+        ? `plat_custom_${Date.now().toString(36)}`
+        : `plat_${input.providerId}_${Date.now().toString(36)}`,
     providerId: input.providerId,
-    name: input.name.trim() || `Platform ${input.providerId} Free`,
+    name: input.name.trim() || `Platform ${label} Free`,
     enabled: input.enabled ?? true,
     paused: input.paused ?? false,
     priority: nextPriority,
-    selectedModel: chosenModel,
+    selectedModel: resolvedModel,
     availableModels: [
-      { id: chosenModel, name: chosenModel, isFree: input.providerId !== 'deepseek' },
+      { id: resolvedModel, name: resolvedModel, isFree: input.providerId !== 'deepseek' },
     ],
-    encryptedKey:
-      input.apiKey && input.apiKey.trim().length >= 8
-        ? await encryptSecret(input.apiKey.trim())
-        : undefined,
-    managedViaEnv: !(input.apiKey && input.apiKey.trim()) && isProviderEnvConfigured(input.providerId),
-    endpointUrl: input.endpointUrl?.trim(),
-    status:
-      input.apiKey?.trim() || isProviderEnvConfigured(input.providerId)
-        ? 'connected'
-        : 'not_configured',
+    encryptedKey: suppliedKey ? await encryptSecret(suppliedKey) : undefined,
+    managedViaEnv: !suppliedKey && isProviderEnvConfigured(input.providerId),
+    endpointUrl:
+      input.providerId === 'ollama'
+        ? input.endpointUrl?.trim()
+        : endpointCheck.baseUrl,
+    capabilities,
+    status: suppliedKey || isProviderEnvConfigured(input.providerId) ? 'connected' : 'not_configured',
     remainingQuota: 'Not provided by provider',
     rateLimitInfo: 'Not provided by provider',
     resetTimeInfo: 'Reset time unknown',
@@ -1168,6 +1230,7 @@ export async function testAdminProviderHealth(id: string): Promise<{
     userPrompt: 'Platform provider health check.',
     ollamaEndpoint: target.endpointUrl,
     overrideApiKey: key,
+    maxRetries: 0,
   });
 
   target.remainingQuota = res.remainingQuota;

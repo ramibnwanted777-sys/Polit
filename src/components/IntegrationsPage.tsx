@@ -1527,11 +1527,15 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                           }
                         >
                           {aiReadiness.aiEmployeeEnabled
-                            ? tx('الموظف الذكي: مفعّل', 'Employé IA : activé', 'AI employee: ON')
+                            ? tx(
+                                'جاهزية الموظف الذكي لمسنجر: جاهز للرد',
+                                'Employé IA pour Messenger : prêt',
+                                'AI employee for Messenger: ready to reply'
+                              )
                             : tx(
-                                'الموظف الذكي: متوقف — فعّل «تفعيل موظفك الذكي» في صفحة الموظف الذكي.',
-                                'Employé IA : désactivé — activez-le dans la page Employé IA.',
-                                'AI employee: OFF — enable it in the AI Employee page.'
+                                'جاهزية الموظف الذكي لمسنجر: غير جاهز — فعّل مفتاح الرد التلقائي أعلاه.',
+                                'Employé IA pour Messenger : non prêt — activez l’interrupteur ci-dessus.',
+                                'AI employee for Messenger: not ready — turn on the auto-reply switch above.'
                               )}
                         </div>
                         <div

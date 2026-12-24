@@ -30,7 +30,15 @@ export type AiTone =
   | 'formal'
   | 'sales_oriented';
 
-export type AiProviderId = 'openrouter' | 'gemini' | 'groq' | 'deepseek' | 'ollama';
+export type AiProviderId =
+  | 'openrouter'
+  | 'gemini'
+  | 'groq'
+  | 'deepseek'
+  | 'ollama'
+  | 'nvidia'
+  | 'custom';
+export type AiProviderCapability = 'chat' | 'vision' | 'transcription';
 export type GeminiChatModelId = string;
 export type ProviderRole = 'primary' | 'backup' | 'disabled';
 export type ProviderStatus =
@@ -471,6 +479,7 @@ export interface AdminPlatformProvider {
   maskedKey?: string;
   managedViaEnv?: boolean;
   endpointUrl?: string;
+  capabilities?: AiProviderCapability[];
   status: ProviderStatus;
   remainingQuota: string;
   rateLimitInfo: string;

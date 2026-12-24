@@ -18,6 +18,7 @@ import {
 import type {
   AdminAiUsageSummary,
   AdminPlatformProvider,
+  AiProviderCapability,
   AiProviderId,
   Language,
   NavSectionId,
@@ -38,20 +39,25 @@ interface StoreUsageRow {
   dailyLimit: number;
 }
 
+type AssignmentProviderId = 'openrouter' | 'groq' | 'deepseek' | 'nvidia' | 'custom';
+
 interface BusinessAiAssignmentRow {
   businessId: string;
-  providerId: 'openrouter' | 'groq' | 'deepseek';
+  providerId: AssignmentProviderId;
   model: string;
+  endpointUrl?: string;
   enabled: boolean;
   updatedAt: string;
   hasApiKey: boolean;
   maskedKey?: string;
 }
 
-const ASSIGNMENT_DEFAULT_MODELS: Record<'openrouter' | 'groq' | 'deepseek', string> = {
+const ASSIGNMENT_DEFAULT_MODELS: Record<AssignmentProviderId, string> = {
   openrouter: 'openrouter/free',
   groq: 'llama-3.3-70b-versatile',
   deepseek: 'deepseek-chat',
+  nvidia: 'meta/llama-3.3-70b-instruct',
+  custom: '',
 };
 
 export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
@@ -77,13 +83,15 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   const [formModel, setFormModel] = useState('openrouter/free');
   const [formApiKey, setFormApiKey] = useState('');
   const [formEndpoint, setFormEndpoint] = useState('');
+  const [formCapabilities, setFormCapabilities] = useState<AiProviderCapability[]>(['chat']);
   const [saving, setSaving] = useState(false);
 
   // Per-account dedicated AI provider & key
   const [assignments, setAssignments] = useState<BusinessAiAssignmentRow[]>([]);
   const [assignBusinessId, setAssignBusinessId] = useState('');
-  const [assignProvider, setAssignProvider] = useState<'openrouter' | 'groq' | 'deepseek'>('openrouter');
+  const [assignProvider, setAssignProvider] = useState<AssignmentProviderId>('openrouter');
   const [assignModel, setAssignModel] = useState('openrouter/free');
+  const [assignEndpoint, setAssignEndpoint] = useState('');
   const [assignKey, setAssignKey] = useState('');
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignBusyId, setAssignBusyId] = useState<string | null>(null);
@@ -156,6 +164,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           businessId: assignBusinessId.trim(),
           providerId: assignProvider,
           model: assignModel.trim() || ASSIGNMENT_DEFAULT_MODELS[assignProvider],
+          endpointUrl: assignProvider === 'custom' ? assignEndpoint.trim() : undefined,
           apiKey: assignKey.trim() || undefined,
           enabled: true,
         }),
@@ -207,6 +216,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     setFormModel('openrouter/free');
     setFormApiKey('');
     setFormEndpoint('');
+    setFormCapabilities(['chat']);
     setModalOpen(true);
   };
 
@@ -217,7 +227,17 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     setFormModel(p.selectedModel);
     setFormApiKey('');
     setFormEndpoint(p.endpointUrl || '');
+    setFormCapabilities(
+      Array.isArray(p.capabilities) && p.capabilities.length > 0 ? p.capabilities : ['chat']
+    );
     setModalOpen(true);
+  };
+
+  const toggleCapability = (cap: AiProviderCapability) => {
+    if (cap === 'chat') return;
+    setFormCapabilities((prev) =>
+      prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]
+    );
   };
 
   const handleSaveProvider = async (e: React.FormEvent) => {
@@ -234,6 +254,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           selectedModel: formModel.trim(),
           apiKey: formApiKey.trim() || undefined,
           endpointUrl: formEndpoint.trim() || undefined,
+          capabilities: formCapabilities,
           enabled: existing ? existing.enabled : true,
           paused: existing ? existing.paused : false,
         }),
@@ -549,8 +570,13 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
                     <Cpu className="w-4 h-4 text-[#7C3AED]" />
                     <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</h2>
                   </div>
-                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num">
+                  <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num break-all">
                     {p.providerId} · {p.maskedKey || (p.hasCredentials ? 'Configured' : 'No Key')}
+                    {p.endpointUrl ? ` · ${p.endpointUrl}` : ''}
+                  </div>
+                  <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                    {language === 'ar' ? 'القدرات: ' : 'Capabilities: '}
+                    {(p.capabilities && p.capabilities.length > 0 ? p.capabilities : ['chat']).join(', ')}
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-1">
@@ -742,7 +768,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             label={language === 'ar' ? 'المزود' : 'Provider'}
             value={assignProvider}
             onChange={(e) => {
-              const id = e.target.value as 'openrouter' | 'groq' | 'deepseek';
+              const id = e.target.value as AssignmentProviderId;
               setAssignProvider(id);
               setAssignModel(ASSIGNMENT_DEFAULT_MODELS[id]);
             }}
@@ -750,12 +776,24 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             <option value="openrouter">OpenRouter (:free only)</option>
             <option value="groq">Groq Free Tier</option>
             <option value="deepseek">DeepSeek</option>
+            <option value="nvidia">NVIDIA</option>
+            <option value="custom">Custom OpenAI-compatible</option>
           </SelectField>
           <InputField
             label={language === 'ar' ? 'النموذج' : 'Model'}
             value={assignModel}
             onChange={(e) => setAssignModel(e.target.value)}
+            required
           />
+          {assignProvider === 'custom' && (
+            <InputField
+              label={language === 'ar' ? 'عنوان Base URL' : 'Base URL'}
+              value={assignEndpoint}
+              onChange={(e) => setAssignEndpoint(e.target.value)}
+              placeholder="https://api.example.com/v1"
+              required
+            />
+          )}
           <InputField
             label={language === 'ar' ? 'مفتاح API الخاص بالحساب' : 'Account API Key'}
             type="password"
@@ -782,7 +820,11 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               <div key={a.businessId} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <span className="font-mono-num font-semibold">{a.businessId}</span>
-                  <span className="text-[#667085] dark:text-[#A8B3C7]"> · {a.providerId} · {a.model}</span>
+                  <span className="text-[#667085] dark:text-[#A8B3C7]">
+                    {' '}
+                    · {a.providerId} · {a.model}
+                    {a.endpointUrl ? ` · ${a.endpointUrl}` : ''}
+                  </span>
                   {a.maskedKey && (
                     <span className="text-[#667085] dark:text-[#A8B3C7] font-mono-num"> · {a.maskedKey}</span>
                   )}
@@ -934,13 +976,23 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               else if (id === 'gemini') setFormModel('gemini-4-hydrogen');
               else if (id === 'groq') setFormModel('llama-3.3-70b-versatile');
               else if (id === 'deepseek') setFormModel('deepseek-chat');
-              else setFormModel('llama3.2');
+              else if (id === 'nvidia') {
+                setFormModel('meta/llama-3.3-70b-instruct');
+                setFormName('Platform NVIDIA');
+                setFormEndpoint('');
+              } else if (id === 'custom') {
+                setFormModel('');
+                setFormName('');
+                setFormEndpoint('');
+              } else setFormModel('llama3.2');
             }}
           >
             <option value="gemini">Google Gemini Free Tier</option>
             <option value="openrouter">OpenRouter (:free only)</option>
             <option value="groq">Groq Free Tier</option>
             <option value="deepseek">DeepSeek (operator key, disabled by default)</option>
+            <option value="nvidia">NVIDIA (OpenAI-compatible API)</option>
+            <option value="custom">Custom OpenAI-compatible provider</option>
             <option value="ollama">Self-Hosted Ollama</option>
           </SelectField>
           <InputField
@@ -949,12 +1001,62 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             onChange={(e) => setFormName(e.target.value)}
             required
           />
+          {(formProviderId === 'nvidia' || formProviderId === 'custom') && (
+            <InputField
+              label={
+                formProviderId === 'nvidia'
+                  ? language === 'ar'
+                    ? 'عنوان Base URL (اختياري — الافتراضي NVIDIA)'
+                    : 'Base URL (optional — defaults to NVIDIA)'
+                  : language === 'ar'
+                  ? 'عنوان Base URL (مطلوب)'
+                  : 'Base URL (required)'
+              }
+              value={formEndpoint}
+              onChange={(e) => setFormEndpoint(e.target.value)}
+              placeholder="https://integrate.api.nvidia.com/v1"
+              required={formProviderId === 'custom'}
+            />
+          )}
           <InputField
-            label={language === 'ar' ? 'معرّف النموذج المسموح' : 'Allowed Model ID (free-tier list; DeepSeek models are opt-in)'}
+            label={
+              formProviderId === 'nvidia' || formProviderId === 'custom'
+                ? language === 'ar'
+                  ? 'معرّف النموذج'
+                  : 'Model ID'
+                : language === 'ar'
+                ? 'معرّف النموذج المسموح'
+                : 'Allowed Model ID (free-tier list; DeepSeek models are opt-in)'
+            }
             value={formModel}
             onChange={(e) => setFormModel(e.target.value)}
             required
           />
+          {formProviderId !== 'ollama' && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'القدرات المدعومة' : 'Supported Capabilities'}
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs">
+                {(['chat', 'vision', 'transcription'] as AiProviderCapability[]).map((cap) => (
+                  <label key={cap} className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={cap === 'chat' || formCapabilities.includes(cap)}
+                      disabled={cap === 'chat'}
+                      onChange={() => toggleCapability(cap)}
+                    />
+                    <span>{cap}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'المحادثة مدعومة دائماً لمزودي OpenAI-compatible. الصور والصوت تحتاج محولاً مخصصاً.'
+                  : 'Chat is always supported for OpenAI-compatible providers. Vision and transcription need a dedicated adapter.'}
+              </div>
+            </div>
+          )}
           {formProviderId === 'ollama' ? (
             <InputField
               label="Ollama Endpoint URL"
@@ -970,13 +1072,13 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
                     ? 'مفتاح API جديد (اتركه فارغاً للإبقاء على الحالي)'
                     : 'New API Key (leave blank to keep current encrypted key)'
                   : language === 'ar'
-                  ? 'مفتاح API المجاني (يُشفّر AES-256-GCM على الخادم)'
+                  ? 'مفتاح API (يُشفّر AES-256-GCM على الخادم)'
                   : 'Provider API Key (encrypted AES-256-GCM on backend)'
               }
               type="password"
               value={formApiKey}
               onChange={(e) => setFormApiKey(e.target.value)}
-              placeholder="sk-... / AIza... / gsk_..."
+              placeholder="nvapi-... / sk-... / AIza... / gsk_..."
             />
           )}
           <div className="flex justify-end gap-2">

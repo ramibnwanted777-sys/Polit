@@ -6,6 +6,7 @@ import { sanitizeCustomerMessage } from '../shared/security';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import type { ChatTurnPayload } from '../shared/geminiChat';
 import type {
+  AiProviderCapability,
   AiProviderId,
   AiProviderState,
   AiSettings,
@@ -236,7 +237,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-memory-dedup-1';
+const WORKER_BUILD_TAG = '2026-12-24-ai-provider-favicon-1';
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -906,6 +907,7 @@ export function createWorkerApp() {
       selectedModel?: string;
       apiKey?: string;
       endpointUrl?: string;
+      capabilities?: AiProviderCapability[];
       enabled?: boolean;
       paused?: boolean;
     }>(c);
@@ -920,6 +922,7 @@ export function createWorkerApp() {
       selectedModel: body.selectedModel,
       apiKey: body.apiKey,
       endpointUrl: body.endpointUrl,
+      capabilities: body.capabilities,
       enabled: body.enabled,
       paused: body.paused,
     });
@@ -973,6 +976,7 @@ export function createWorkerApp() {
       businessId?: string;
       providerId?: string;
       model?: string;
+      endpointUrl?: string;
       apiKey?: string;
       enabled?: boolean;
     }>(c);
@@ -980,12 +984,16 @@ export function createWorkerApp() {
       return c.json({ ok: false, error: 'businessId is required.' }, 400);
     }
     if (!isBusinessAiProviderId(body.providerId)) {
-      return c.json({ ok: false, error: 'Provider must be openrouter, groq, or deepseek.' }, 400);
+      return c.json(
+        { ok: false, error: 'Provider must be openrouter, groq, deepseek, nvidia, or custom.' },
+        400
+      );
     }
     const result = await saveBusinessAiAssignment({
       businessId: body.businessId,
       providerId: body.providerId,
       model: body.model,
+      endpointUrl: body.endpointUrl,
       apiKey: body.apiKey,
       enabled: body.enabled,
     });
@@ -2854,7 +2862,12 @@ export function createWorkerApp() {
       ok: true,
       channelConnected: Boolean(conn),
       channelAiEnabled: conn ? conn.aiAutoReplyEnabled !== false : false,
-      aiEmployeeEnabled: storeCtx?.aiSettings ? storeCtx.aiSettings.enabled !== false : true,
+      // The Messenger channel switch is the authoritative auto-reply consent.
+      aiEmployeeEnabled: conn
+        ? conn.aiAutoReplyEnabled !== false
+        : storeCtx?.aiSettings
+        ? storeCtx.aiSettings.enabled !== false
+        : true,
       subscription: {
         allowed: enforcement.allowed,
         message: enforcement.errorMessage,

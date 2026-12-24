@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { selectPlatformProviderRoute } from '../shared/aiRouter';
+import {
+  isBusinessAiProviderId,
+  runAssignedBusinessAiChat,
+  saveBusinessAiAssignment,
+} from './businessAiAssignment';
+import { resetInMemoryServerStoreForTest } from './firestoreRest';
+import {
+  discoverAdminProviderModels,
+  resetPlatformAiForTest,
+  runPlatformAiChat,
+  testAdminProviderHealth,
+  upsertAdminPlatformProvider,
+} from './platformAiManager';
+import { normalizeProviderBaseUrl } from './providers';
+
+test('provider routing accepts NVIDIA and custom OpenAI-compatible models', () => {
+  const decision = selectPlatformProviderRoute([
+    {
+      id: 'p_custom',
+      providerId: 'custom',
+      enabled: true,
+      paused: false,
+      priority: 1,
+      selectedModel: 'my-org/my-model',
+      hasCredentials: true,
+      status: 'connected',
+    },
+    {
+      id: 'p_nvidia',
+      providerId: 'nvidia',
+      enabled: true,
+      paused: false,
+      priority: 2,
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+      hasCredentials: true,
+      status: 'connected',
+    },
+  ]);
+  assert.equal(decision.reasonCode, 'OK');
+  assert.deepEqual(
+    decision.eligible.map((p) => p.id),
+    ['p_custom', 'p_nvidia']
+  );
+});
+
+test('base URL validation requires public HTTPS for custom providers', () => {
+  assert.equal(normalizeProviderBaseUrl('custom', '').ok, false);
+  assert.equal(normalizeProviderBaseUrl('custom', 'http://api.example.com/v1').ok, false);
+  assert.equal(normalizeProviderBaseUrl('custom', 'https://localhost/v1').ok, false);
+  assert.equal(normalizeProviderBaseUrl('custom', 'https://127.0.0.1/v1').ok, false);
+  assert.equal(normalizeProviderBaseUrl('custom', 'https://169.254.169.254/v1').ok, false);
+  const ok = normalizeProviderBaseUrl('custom', 'https://api.example.com/v1/');
+  assert.deepEqual(ok, { ok: true, baseUrl: 'https://api.example.com/v1' });
+  assert.deepEqual(normalizeProviderBaseUrl('nvidia', ''), {
+    ok: true,
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+  });
+});
+
+test('NVIDIA provider: validation, model discovery, live chat test and error messages', async () => {
+  resetPlatformAiForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+
+  const calls: { url: string; method: string; auth: string; body?: string }[] = [];
+  let chatMode: 'ok' | 'bad_key' | 'bad_model' | 'rate' = 'ok';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers || {});
+    const method = String(init?.method || 'GET').toUpperCase();
+    calls.push({ url, method, auth: headers.get('authorization') || '', body: init?.body ? String(init.body) : undefined });
+    if (url === 'https://integrate.api.nvidia.com/v1/models') {
+      return new Response(
+        JSON.stringify({ data: [{ id: 'meta/llama-3.3-70b-instruct' }, { id: 'nvidia/other-model' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://integrate.api.nvidia.com/v1/chat/completions') {
+      if (chatMode === 'bad_key') {
+        return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (chatMode === 'bad_model') {
+        return new Response(JSON.stringify({ error: { message: 'Model not found' } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (chatMode === 'rate') {
+        return new Response(JSON.stringify({ error: { message: 'Too many requests' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    // Missing key must be rejected at creation.
+    const noKey = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA',
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+    });
+    assert.equal(noKey.ok, false);
+    assert.match(noKey.error || '', /API key is required/i);
+
+    const saved = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA Build',
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+      apiKey: 'nvapi-live-test-key-123456',
+      priority: 1,
+      capabilities: ['chat'],
+    });
+    assert.equal(saved.ok, true, saved.error);
+    assert.equal(saved.provider?.hasCredentials, true);
+    assert.equal(saved.provider?.endpointUrl, 'https://integrate.api.nvidia.com/v1');
+    assert.deepEqual(saved.provider?.capabilities, ['chat']);
+    const id = saved.provider!.id;
+
+    // Model discovery: a successful model list is NOT a chat test.
+    const discovered = await discoverAdminProviderModels(id);
+    assert.equal(discovered.ok, true, discovered.errorMessage);
+    assert.equal(discovered.provider?.availableModels.length, 2);
+    assert.equal(
+      calls.filter((c) => c.url.endsWith('/chat/completions')).length,
+      0,
+      'Discovery must not call chat completions'
+    );
+
+    // Real chat completions test.
+    chatMode = 'ok';
+    const tested = await testAdminProviderHealth(id);
+    assert.equal(tested.ok, true, tested.errorMessage);
+    assert.equal(tested.provider?.connectionVerified, true);
+    const chatCall = calls.find((c) => c.url.endsWith('/chat/completions'));
+    assert.ok(chatCall);
+    assert.equal(chatCall.method, 'POST');
+    assert.equal(chatCall.auth, 'Bearer nvapi-live-test-key-123456');
+    assert.match(chatCall.body || '', /meta\/llama-3\.3-70b-instruct/);
+
+    // Clear error messages for invalid key, unavailable model, rate limit.
+    chatMode = 'bad_key';
+    const badKey = await testAdminProviderHealth(id);
+    assert.equal(badKey.ok, false);
+    assert.match(badKey.errorMessage || '', /rejected the API key/i);
+
+    chatMode = 'bad_model';
+    const badModel = await testAdminProviderHealth(id);
+    assert.equal(badModel.ok, false);
+    assert.match(badModel.errorMessage || '', /not available \(HTTP 404\)/i);
+
+    chatMode = 'rate';
+    const rate = await testAdminProviderHealth(id);
+    assert.equal(rate.ok, false);
+    assert.match(rate.errorMessage || '', /rate limit or quota/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('custom OpenAI-compatible provider answers chat and is used before fallback', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+
+  const order: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers || {});
+    if (url === 'https://api.custom-host.example/v1/chat/completions') {
+      order.push('custom');
+      assert.equal(headers.get('authorization'), 'Bearer custom-key-1234567890');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'custom failed' } }] }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === 'https://integrate.api.nvidia.com/v1/chat/completions') {
+      order.push('nvidia');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'NVIDIA reply' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const missingBase = await upsertAdminPlatformProvider({
+      providerId: 'custom',
+      name: 'Custom',
+      selectedModel: 'my-model',
+      apiKey: 'custom-key-1234567890',
+    });
+    assert.equal(missingBase.ok, false);
+    assert.match(missingBase.error || '', /Base URL is required/i);
+
+    const custom = await upsertAdminPlatformProvider({
+      providerId: 'custom',
+      name: 'My Custom AI',
+      selectedModel: 'my-model',
+      endpointUrl: 'https://api.custom-host.example/v1/',
+      apiKey: 'custom-key-1234567890',
+      priority: 1,
+      capabilities: ['chat', 'vision'],
+    });
+    assert.equal(custom.ok, true, custom.error);
+    assert.equal(custom.provider?.endpointUrl, 'https://api.custom-host.example/v1');
+
+    const nvidia = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA',
+      selectedModel: 'meta/llama-3.3-70b-instruct',
+      apiKey: 'nvapi-key-1234567890',
+      priority: 2,
+    });
+    assert.equal(nvidia.ok, true, nvidia.error);
+
+    const result = await runPlatformAiChat({
+      businessId: 'biz_route_custom',
+      systemInstruction: 'You are a test bot.',
+      userPrompt: 'hello',
+      maxRetries: 0,
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.text, 'NVIDIA reply');
+    assert.deepEqual(order, ['custom', 'nvidia'], 'Priority provider fails, fallback answers');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('per-store assignment accepts NVIDIA and runs a real chat through it', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  let calledUrl = '';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calledUrl = url;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Assigned AI reply' } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    assert.equal(isBusinessAiProviderId('nvidia'), true);
+    assert.equal(isBusinessAiProviderId('custom'), true);
+    assert.equal(isBusinessAiProviderId('other'), false);
+
+    const customNoEndpoint = await saveBusinessAiAssignment({
+      businessId: 'biz_assign_1',
+      providerId: 'custom',
+      model: 'my-model',
+      apiKey: 'custom-key-1234567890',
+    });
+    assert.equal(customNoEndpoint.ok, false);
+    assert.match(customNoEndpoint.error || '', /Base URL is required/i);
+
+    const saved = await saveBusinessAiAssignment({
+      businessId: 'biz_assign_1',
+      providerId: 'nvidia',
+      model: 'meta/llama-3.3-70b-instruct',
+      apiKey: 'nvapi-assign-key-1234567890',
+    });
+    assert.equal(saved.ok, true, saved.error);
+    assert.equal(saved.assignment?.providerId, 'nvidia');
+
+    const chat = await runAssignedBusinessAiChat({
+      businessId: 'biz_assign_1',
+      systemInstruction: 'Test',
+      userPrompt: 'hi',
+    });
+    assert.equal(chat.ok, true, chat.error);
+    assert.equal(chat.text, 'Assigned AI reply');
+    assert.equal(calledUrl, 'https://integrate.api.nvidia.com/v1/chat/completions');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});

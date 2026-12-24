@@ -656,6 +656,7 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
     selectedModel?: string;
     apiKey?: string;
     endpointUrl?: string;
+    capabilities?: import('./src/shared/types').AiProviderCapability[];
     enabled?: boolean;
     paused?: boolean;
   };
@@ -670,6 +671,7 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
     selectedModel: body.selectedModel,
     apiKey: body.apiKey,
     endpointUrl: body.endpointUrl,
+    capabilities: body.capabilities,
     enabled: body.enabled,
     paused: body.paused,
   });
@@ -723,6 +725,7 @@ app.post('/api/admin/ai/business-assignments', requirePlatformAdmin, async (req,
     businessId?: string;
     providerId?: string;
     model?: string;
+    endpointUrl?: string;
     apiKey?: string;
     enabled?: boolean;
   };
@@ -730,12 +733,16 @@ app.post('/api/admin/ai/business-assignments', requirePlatformAdmin, async (req,
     return res.status(400).json({ ok: false, error: 'businessId is required.' });
   }
   if (!isBusinessAiProviderId(body.providerId)) {
-    return res.status(400).json({ ok: false, error: 'Provider must be openrouter, groq, or deepseek.' });
+    return res.status(400).json({
+      ok: false,
+      error: 'Provider must be openrouter, groq, deepseek, nvidia, or custom.',
+    });
   }
   const result = await saveBusinessAiAssignment({
     businessId: body.businessId,
     providerId: body.providerId,
     model: body.model,
+    endpointUrl: body.endpointUrl,
     apiKey: body.apiKey,
     enabled: body.enabled,
   });
@@ -2663,7 +2670,11 @@ app.get(
       ok: true,
       channelConnected: Boolean(conn),
       channelAiEnabled: conn ? conn.aiAutoReplyEnabled !== false : false,
-      aiEmployeeEnabled: storeCtx?.aiSettings ? storeCtx.aiSettings.enabled !== false : true,
+      aiEmployeeEnabled: conn
+        ? conn.aiAutoReplyEnabled !== false
+        : storeCtx?.aiSettings
+        ? storeCtx.aiSettings.enabled !== false
+        : true,
       subscription: {
         allowed: enforcement.allowed,
         message: enforcement.errorMessage,
