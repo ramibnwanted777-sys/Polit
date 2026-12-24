@@ -249,6 +249,8 @@ export interface Conversation {
   unreadCount: number;
   lastMessage: string;
   lastError?: string;
+  /** Structured reason code for the last failed/skipped Messenger AI reply. */
+  lastErrorCode?: string;
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];

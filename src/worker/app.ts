@@ -28,6 +28,11 @@ import {
   type VerifiedAdminContext,
 } from '../server/adminAuth';
 import {
+  AgentMailWebhookError,
+  formatAgentMailError,
+  handleAgentMailWebhook,
+} from '../server/agentMail';
+import {
   appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
@@ -116,6 +121,10 @@ import {
   type MinimalHttpRequest,
   type PendingMetaPage,
 } from '../server/metaOAuth';
+import {
+  formatMessengerReplyReasonAr,
+  mapSubscriptionFailureCode,
+} from '../shared/messengerReplyReasons';
 import {
   getBusinessMessengerInbox,
   getStoreContext,
@@ -237,7 +246,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-ai-provider-favicon-1';
+const WORKER_BUILD_TAG = '2026-12-24-messenger-reliability-1';
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -2870,7 +2879,14 @@ export function createWorkerApp() {
         : true,
       subscription: {
         allowed: enforcement.allowed,
-        message: enforcement.errorMessage,
+        reasonCode: enforcement.reasonCode,
+        message: enforcement.allowed
+          ? undefined
+          : formatMessengerReplyReasonAr(
+              mapSubscriptionFailureCode(enforcement.reasonCode),
+              enforcement.errorMessage
+            ),
+        technicalMessage: enforcement.errorMessage,
       },
       platformAi: {
         aiAvailable: platformAi.aiAvailable,
@@ -2883,6 +2899,7 @@ export function createWorkerApp() {
             id: lastConv.id,
             aiPaused: Boolean(lastConv.aiPaused),
             lastError: lastConv.lastError,
+            lastErrorCode: lastConv.lastErrorCode,
             lastCustomerText: lastCustomerMessage?.text,
             awaitingReply:
               (lastConv.messages || []).length > 0 &&
@@ -3313,6 +3330,18 @@ export function createWorkerApp() {
     }
   });
 
+  // AgentMail Webhook Receiver (Svix signature verification on the raw body)
+  app.post('/api/webhooks/agentmail', async (c) => {
+    const rawBody = await c.req.text();
+    try {
+      const result = await handleAgentMailWebhook({ rawBody, headers: c.req.raw.headers });
+      return c.json(result, asStatus(result.httpStatus, 200));
+    } catch (err) {
+      const status = err instanceof AgentMailWebhookError ? err.statusCode : 500;
+      return c.json({ ok: false, error: formatAgentMailError(err) }, asStatus(status, 500));
+    }
+  });
+
   // Meta Webhook Verification Handshake
   app.get('/api/webhooks/:channel', async (c) => {
     const channel = reqParam(c, 'channel');
@@ -3406,26 +3435,52 @@ export function createWorkerApp() {
 
     if (channel === 'messenger') {
       try {
+        let backgroundScheduled = false;
+        let executionCtx: { waitUntil: (task: Promise<unknown>) => void } | undefined;
+        try {
+          executionCtx = c.executionCtx as unknown as { waitUntil: (task: Promise<unknown>) => void };
+        } catch {
+          executionCtx = undefined;
+        }
+        const appendDiagFromSummary = async (
+          summary: Awaited<ReturnType<typeof processMetaMessengerWebhookPayload>>
+        ) => {
+          let stage: MessengerWebhookDiagStage = 'ignored_no_message';
+          if (summary.processedMessages > 0) {
+            if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
+            else if (summary.aiRepliesSkipped > 0) stage = 'message_stored_ai_skipped';
+            else if (summary.errors.length > 0) stage = 'message_stored_error';
+            else stage = 'message_stored_ai_skipped';
+          } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
+          else if (summary.deduplicatedEvents > 0) stage = 'duplicate_event';
+          await appendMessengerWebhookDiag({
+            stage,
+            signatureValid: true,
+            pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+            events: eventCount,
+            processedMessages: summary.processedMessages,
+            aiRepliesSent: summary.aiRepliesSent,
+            aiRepliesSkipped: summary.aiRepliesSkipped,
+            error: summary.skipReason || summary.errors[0],
+          });
+        };
         const summary = await processMetaMessengerWebhookPayload(body, {
           origin: new URL(c.req.url).origin,
+          // Return 200 to Meta immediately; the AI reply, send and diagnostics run
+          // inside executionCtx.waitUntil so Meta never times out the webhook.
+          waitUntil: executionCtx
+            ? (task) => {
+                backgroundScheduled = true;
+                executionCtx!.waitUntil(task);
+              }
+            : undefined,
+          onBackgroundDone: async (bgSummary) => {
+            await appendDiagFromSummary(bgSummary);
+          },
         });
-        let stage: MessengerWebhookDiagStage = 'ignored_no_message';
-        if (summary.processedMessages > 0) {
-          if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
-          else if (summary.errors.length > 0) stage = 'message_stored_error';
-          else stage = 'message_stored_ai_skipped';
-        } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
-        else if (summary.deduplicatedEvents > 0) stage = 'duplicate_event';
-        await appendMessengerWebhookDiag({
-          stage,
-          signatureValid: true,
-          pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
-          events: eventCount,
-          processedMessages: summary.processedMessages,
-          aiRepliesSent: summary.aiRepliesSent,
-          aiRepliesSkipped: summary.aiRepliesSkipped,
-          error: summary.errors[0],
-        });
+        if (!backgroundScheduled) {
+          await appendDiagFromSummary(summary);
+        }
         return c.json({ ok: true, ...summary }, 200);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Webhook processing failed.';

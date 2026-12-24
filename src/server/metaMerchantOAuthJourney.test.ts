@@ -6,6 +6,7 @@ import { setTokenVerifierForTest } from './adminAuth';
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import { resetPlatformAiForTest } from './platformAiManager';
 import { getStoreContext, resetMessengerServiceForTest } from './messengerService';
+import { activateSubscriptionManual } from './superAdminSystem';
 
 const META_APP_ID = '123456789012345';
 const META_APP_SECRET = 'meta_oauth_journey_test_secret_32chars';
@@ -315,6 +316,18 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
       }),
     });
     assert.equal(ctxRes.status, 200);
+
+    // Test setup: new stores start on pending_payment by design. Activate the plan
+    // as a Super Admin would, so channel connection tests cover paid features.
+    await activateSubscriptionManual({
+      businessId: m.businessId,
+      businessName: m.name,
+      ownerEmail: m.email,
+      planId: 'pro',
+      durationDays: 30,
+      adminEmail: 'ramimc679@gmail.com',
+      adminUid: 'uid_super_meta_journey',
+    });
 
     // Merchant edits their own store information without any Super Admin action.
     const editRes = await workerApp.request('http://localhost/api/sync/business', {

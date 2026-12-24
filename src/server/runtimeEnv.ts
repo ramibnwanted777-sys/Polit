@@ -30,6 +30,8 @@ export interface WorkerEnv {
   OPENROUTER_API_KEY?: string;
   GROQ_API_KEY?: string;
   DEEPSEEK_API_KEY?: string;
+  AGENTMAIL_API_KEY?: string;
+  AGENTMAIL_WEBHOOK_SECRET?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   META_WEBHOOK_VERIFY_TOKEN?: string;
