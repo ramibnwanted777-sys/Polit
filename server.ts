@@ -221,6 +221,11 @@ import {
 import { synthesizeSpeech, transcribeVoiceAudio } from './src/server/voiceService';
 import { getLogmothTracer, traceModelCall } from './src/server/logmothTrace';
 import {
+  AgentMailWebhookError,
+  formatAgentMailError,
+  handleAgentMailWebhook,
+} from './src/server/agentMail';
+import {
   createAiFeedback,
   getAdminAiUsageSummary,
   listBusinessAiFeedback,
@@ -3173,6 +3178,18 @@ app.get('/api/media/product-image/:businessId/:productId', async (req, res) => {
     return res.send(Buffer.from(match[2], 'base64'));
   } catch {
     return res.status(404).json({ ok: false, error: 'Image not available.' });
+  }
+});
+
+// AgentMail Webhook Receiver (Svix signature verification on the raw body)
+app.post('/api/webhooks/agentmail', async (req: Request & { rawBody?: Buffer }, res: Response) => {
+  const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+  try {
+    const result = await handleAgentMailWebhook({ rawBody, headers: req.headers });
+    return res.status(result.httpStatus).json(result);
+  } catch (err) {
+    const status = err instanceof AgentMailWebhookError ? err.statusCode : 500;
+    return res.status(status).json({ ok: false, error: formatAgentMailError(err) });
   }
 });
 

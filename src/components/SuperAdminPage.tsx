@@ -209,6 +209,39 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [metaTesting, setMetaTesting] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaSuccess, setMetaSuccess] = useState<string | null>(null);
+  const [metaChecklist, setMetaChecklist] = useState<{
+    liveMode: boolean;
+    appDomains: boolean;
+    appReview: boolean;
+    advancedAccess: boolean;
+    webhookFields: boolean;
+  }>(() => {
+    const defaults = {
+      liveMode: false,
+      appDomains: false,
+      appReview: false,
+      advancedAccess: false,
+      webhookFields: false,
+    };
+    try {
+      const raw = localStorage.getItem('op_meta_setup_checklist');
+      return raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+    } catch {
+      return defaults;
+    }
+  });
+
+  const toggleMetaChecklist = (key: keyof typeof metaChecklist) => {
+    setMetaChecklist((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem('op_meta_setup_checklist', JSON.stringify(next));
+      } catch {
+        // Checklist persistence is optional.
+      }
+      return next;
+    });
+  };
 
   // Payment Instructions & Trial Policy
   const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructionsConfig>({
@@ -1005,6 +1038,35 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       void refreshDashboard();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Error assigning subscription.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleQuickActivateBusiness = async (biz: { id: string; name: string }) => {
+    setActionBusy(true);
+    try {
+      const res = await authFetch('/api/admin/subscriptions/assign', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessId: biz.id,
+          businessName: biz.name,
+          planId: 'pro',
+          billingCycle: 'monthly',
+          durationDays: 30,
+          notes: 'Quick activation from Businesses directory.',
+        }),
+      });
+      await assertServerOk(res);
+      onToast(
+        language === 'ar'
+          ? `تم تفعيل متجر «${biz.name}» بخطة Pro لمدة 30 يوماً. الردود التلقائية تعمل الآن.`
+          : `Store "${biz.name}" activated on Pro for 30 days. AI replies now work.`,
+        'success'
+      );
+      void refreshDashboard();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error activating business.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -1924,15 +1986,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       )}
                     </div>
 
-                    <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
+                    <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex flex-wrap items-center justify-between gap-2">
                       {adminProfile?.isSuperAdmin ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setAssignSubModal({ businessId: biz.id, businessName: biz.name })}
-                        >
-                          {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sub?.status !== 'active' && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={actionBusy}
+                              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                              onClick={() => void handleQuickActivateBusiness({ id: biz.id, name: biz.name })}
+                            >
+                              {language === 'ar' ? 'تفعيل المتجر الآن (Pro 30 يوم)' : 'Activate now (Pro 30 days)'}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setAssignSubModal({ businessId: biz.id, businessName: biz.name })}
+                          >
+                            {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
+                          </Button>
+                        </div>
                       ) : (
                         <span className="text-[10px] text-[#667085]">Super Admin only</span>
                       )}
@@ -2792,6 +2867,149 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             )}
           </Card>
 
+          {/* One-page numbered setup guide for Super Admin */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  {language === 'ar' ? 'خطوات إعداد Facebook في صفحة واحدة' : 'One-page Facebook setup steps'}
+                </h3>
+                <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                  {language === 'ar'
+                    ? 'نفّذ الخطوات بالترتيب. أصحاب المتاجر يرون فقط زر «ربط فيسبوك» ولا يرون أي أسرار.'
+                    : 'Follow the steps in order. Merchants only see “Connect Facebook” and never see secrets.'}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={metaTesting}
+                icon={<Activity className="w-3.5 h-3.5" />}
+                onClick={() => void handleTestMetaConnection()}
+              >
+                {language === 'ar' ? 'اختبار الإعداد' : 'Test setup'}
+              </Button>
+            </div>
+
+            <ol className="space-y-3 text-xs text-[#344054] dark:text-[#CBD5E1] leading-relaxed">
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#7C3AED] text-white text-[11px] font-bold flex items-center justify-center">1</span>
+                <div>
+                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'App ID و App Secret:' : 'App ID and App Secret:'}
+                  </strong>{' '}
+                  {language === 'ar'
+                    ? 'من Meta for Developers ← تطبيقك ← App Settings ← Basic، انسخ App ID وApp Secret (اضغط Show) وضعهما في الحقول أدناه ثم احفظ.'
+                    : 'From Meta for Developers → your App → App Settings → Basic, copy App ID and App Secret (click Show), paste them in the form below and save.'}
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#7C3AED] text-white text-[11px] font-bold flex items-center justify-center">2</span>
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                      {language === 'ar' ? 'رابط OAuth Redirect URI:' : 'OAuth Redirect URI:'}
+                    </strong>{' '}
+                    {language === 'ar'
+                      ? 'أضفه في Facebook Login ← Settings ← Valid OAuth Redirect URIs.'
+                      : 'Add it in Facebook Login → Settings → Valid OAuth Redirect URIs.'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <code className="font-mono-num text-[11px] break-all p-1.5 rounded bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+                      {metaConfig?.oauthRedirectUri || `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={() =>
+                        void handleCopyMetaUrl(
+                          metaConfig?.oauthRedirectUri || `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`
+                        )
+                      }
+                    >
+                      {language === 'ar' ? 'نسخ' : 'Copy'}
+                    </Button>
+                  </div>
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#7C3AED] text-white text-[11px] font-bold flex items-center justify-center">3</span>
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                      {language === 'ar' ? 'Webhook URL و Verify Token:' : 'Webhook URL and Verify Token:'}
+                    </strong>{' '}
+                    {language === 'ar'
+                      ? 'في Webhooks ← Messenger الصق الرابط ورمز التحقق (انسخه من الحقل أدناه أو ولّده) ثم Verify and Save واشترك في messages و messaging_postbacks.'
+                      : 'In Webhooks → Messenger paste the URL and verify token (copy or generate below), click Verify and Save, then subscribe to messages and messaging_postbacks.'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <code className="font-mono-num text-[11px] break-all p-1.5 rounded bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+                      {metaConfig?.webhookCallbackUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/messenger`}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={() =>
+                        void handleCopyMetaUrl(
+                          metaConfig?.webhookCallbackUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/messenger`
+                        )
+                      }
+                    >
+                      {language === 'ar' ? 'نسخ' : 'Copy'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={handleGenerateVerifyToken}
+                    >
+                      {language === 'ar' ? 'توليد رمز التحقق' : 'Generate verify token'}
+                    </Button>
+                  </div>
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#7C3AED] text-white text-[11px] font-bold flex items-center justify-center">4</span>
+                <div>
+                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'اضغط «اختبار الإعداد»:' : 'Click “Test setup”:'}
+                  </strong>{' '}
+                  {language === 'ar'
+                    ? 'يتحقق الخادم من App ID وApp Secret مباشرة مع Meta Graph API ويعرض اسم التطبيق عند النجاح.'
+                    : 'The server verifies App ID and App Secret live against Meta Graph API and shows the app name on success.'}
+                </div>
+              </li>
+            </ol>
+
+            <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-2">
+              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'قائمة تحقق قبل الاستخدام الحقيقي' : 'Go-live checklist'}
+              </div>
+              {(
+                [
+                  ['liveMode', 'التطبيق في وضع Live (App Mode = Live) في Meta for Developers.', 'App is in Live mode in Meta for Developers.'],
+                  ['appDomains', 'الدومين مضاف في App Settings ← Basic ← App Domains.', 'Domain is added in App Settings → Basic → App Domains.'],
+                  ['webhookFields', 'Webhook مشترك في messages و messaging_postbacks والصفحة مشتركة مع التطبيق.', 'Webhook is subscribed to messages and messaging_postbacks and the Page is subscribed to the app.'],
+                  ['appReview', 'Meta App Review تمت الموافقة عليه لصلاحيات pages_show_list و pages_messaging و pages_manage_metadata و pages_read_engagement.', 'Meta App Review approved for pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement.'],
+                  ['advancedAccess', 'Advanced Access مفعّل لهذه الصلاحيات (بدونه يعمل الربط فقط لحسابات المختبرين).', 'Advanced Access granted for these permissions (otherwise only tester accounts can connect).'],
+                ] as Array<[keyof typeof metaChecklist, string, string]>
+              ).map(([key, arText, enText]) => (
+                <label key={key} className="flex items-start gap-2 text-xs text-[#344054] dark:text-[#CBD5E1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={metaChecklist[key]}
+                    onChange={() => toggleMetaChecklist(key)}
+                    className="mt-0.5 accent-[#16A36A]"
+                  />
+                  <span>{language === 'ar' ? arText : enText}</span>
+                </label>
+              ))}
+            </div>
+          </Card>
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Configuration Form */}
             <Card padding="lg" className="lg:col-span-2 space-y-4">
@@ -3017,7 +3235,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     icon={<Activity className="w-4 h-4" />}
                     onClick={() => void handleTestMetaConnection()}
                   >
-                    {language === 'ar' ? 'اختبار اتصال Meta API' : 'Test Meta API Connection'}
+                    {language === 'ar' ? 'اختبار الإعداد' : 'Test setup'}
                   </Button>
                   <Button
                     type="submit"

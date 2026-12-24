@@ -875,14 +875,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:min-h-[620px]">
         {/* Left: Conversation List */}
         <Card
-          className={`lg:col-span-3 flex-col max-h-[calc(100dvh-260px)] lg:max-h-[640px] ${
+          className={`lg:col-span-3 flex-col max-h-[640px] ${
             mobilePane === 'list' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"
         >
           <div className="p-3.5 border-b border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
             <div className="relative">
-              <Search className="w-4 h-4 text-[#667085] absolute top-3 ltr:left-3 rtl:right-3" />
+              <Search className="w-4 h-4 text-[#667085] absolute top-1/2 -translate-y-1/2 ltr:left-3 rtl:right-3 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -960,7 +960,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
         {/* Middle: Messages Stream + Composer */}
         <Card
-          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[calc(100dvh-185px)] lg:max-h-[640px] ${
+          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[640px] ${
             mobilePane === 'chat' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"
@@ -1191,7 +1191,53 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? 'لم يُرسل الرد التلقائي لهذه الرسالة بعد'
                             : 'The automatic reply was not sent for this message yet'}
                         </div>
-                        <div className="text-[11px] break-words opacity-90">{activeConv.lastError}</div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {String(activeConv.lastError || '').split(' — التفصيل:')[0]}
+                        </div>
+                        <details className="mt-1 text-[10px] opacity-80">
+                          <summary className="cursor-pointer select-none">
+                            {language === 'ar' ? 'التفاصيل (للإدارة)' : 'Details (admins)'}
+                          </summary>
+                          <pre className="whitespace-pre-wrap break-words mt-1 max-h-32 overflow-auto">
+                            {activeConv.lastError}
+                          </pre>
+                        </details>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={retryingAi}
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRetryMessengerAi()}
+                    >
+                      {language === 'ar' ? 'إعادة إرسال الرد بالذكاء' : 'Retry AI reply'}
+                    </Button>
+                  </div>
+                )}
+
+              {/* Messenger processing-in-progress / interrupted banner */}
+              {activeConv.channel === 'messenger' &&
+                !activeConv.lastError &&
+                activeConv.processingStep &&
+                activeConv.processingStep !== 'completed' &&
+                activeConv.messages[activeConv.messages.length - 1]?.senderType === 'customer' && (
+                  <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#2A1F0F] border border-[#F5A623]/40 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 text-[#92400E] dark:text-[#FCD34D] min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">
+                          {language === 'ar'
+                            ? 'معالجة الرد التلقائي قيد التنفيذ أو انقطعت'
+                            : 'Automatic reply processing is in progress or was interrupted'}
+                        </div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {language === 'ar' ? 'آخر خطوة: ' : 'Last step: '}
+                          {activeConv.processingStep}
+                          {activeConv.processingUpdatedAt
+                            ? ` · ${new Date(activeConv.processingUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                            : ''}
+                        </div>
                       </div>
                     </div>
                     <Button

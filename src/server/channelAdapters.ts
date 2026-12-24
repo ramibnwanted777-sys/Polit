@@ -138,6 +138,8 @@ async function getMetaGraphVersion(): Promise<string> {
 }
 
 export function resetChannelStoresForTest(): void {
+  channelConnectionCache.clear();
+  channelCredsCache.clear();
   resetInMemoryServerStoreForTest();
 }
 
@@ -244,6 +246,13 @@ export async function saveChannelCredentials(
   };
 
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), record);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  channelConnectionCache.set(`${gen}:${connectionDocId(businessId, channel)}`, { expiresAt: Date.now() + 60_000, data: record });
+  for (const k of channelCredsCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelCredsCache.delete(k);
+    }
+  }
   return record;
 }
 
@@ -252,20 +261,37 @@ export async function disconnectChannelCredentials(
   channel: ChannelType
 ): Promise<void> {
   await deleteServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel));
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
+  for (const k of channelCredsCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelCredsCache.delete(k);
+    }
+  }
 }
+
+const channelConnectionCache = new Map<string, { expiresAt: number; data: StoredChannelConnection | undefined }>();
+const CHANNEL_CONN_CACHE_TTL_MS = 60_000;
 
 export async function getChannelConnectionRecord(
   businessId: string,
   channel: ChannelType
 ): Promise<StoredChannelConnection | undefined> {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const key = `${gen}:${connectionDocId(businessId, channel)}`;
+  const cached = channelConnectionCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
   const record = await getServerDoc<StoredChannelConnection>(
     CHANNEL_CONNECTIONS_COLLECTION,
     connectionDocId(businessId, channel)
   );
-  if (!record || record.businessId !== businessId || record.channel !== channel) {
-    return undefined;
-  }
-  return record;
+  const data =
+    record && record.businessId === businessId && record.channel === channel ? record : undefined;
+  channelConnectionCache.set(key, { expiresAt: Date.now() + CHANNEL_CONN_CACHE_TTL_MS, data });
+  return data;
 }
 
 export async function findConnectionByPageId(
@@ -294,6 +320,11 @@ export async function setChannelAiAutoReply(
   conn.aiAutoReplyEnabled = enabled;
   conn.updatedAt = new Date().toISOString();
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), conn);
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
   return conn;
 }
 
@@ -316,6 +347,11 @@ export async function updateChannelHealth(
   conn.lastCheckedAt = new Date().toISOString();
   conn.updatedAt = conn.lastCheckedAt;
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), conn);
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
 }
 
 export async function getSanitizedChannelStatus(
@@ -364,23 +400,35 @@ export async function listSanitizedChannelStatuses(
   return Promise.all(channels.map((ch) => getSanitizedChannelStatus(businessId, ch)));
 }
 
+const channelCredsCache = new Map<string, { expiresAt: number; data: ChannelCredentialConfig | undefined }>();
+
 export async function getChannelCredentials(
   businessId: string,
   channel: ChannelType
 ): Promise<ChannelCredentialConfig | undefined> {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const key = `${gen}:${connectionDocId(businessId, channel)}`;
+  const cached = channelCredsCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
   const conn = await getChannelConnectionRecord(businessId, channel);
-  if (!conn) return undefined;
+  if (!conn) {
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data: undefined });
+    return undefined;
+  }
   try {
     const accessToken = await decryptSecret(conn.encryptedAccessToken);
     const appSecret = conn.encryptedAppSecret
       ? await decryptSecret(conn.encryptedAppSecret)
       : undefined;
-    return {
+    const data = {
       accessToken,
       pageOrPhoneId: conn.pageOrPhoneId,
       appSecret,
     };
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data });
+    return data;
   } catch {
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data: undefined });
     return undefined;
   }
 }

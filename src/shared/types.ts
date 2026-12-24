@@ -249,6 +249,16 @@ export interface Conversation {
   unreadCount: number;
   lastMessage: string;
   lastError?: string;
+  /** Structured reason code for the last failed/skipped Messenger AI reply. */
+  lastErrorCode?: string;
+  /** Last processing step recorded before the AI reply completed or was cancelled. */
+  processingStep?: string;
+  /** ISO timestamp when the current AI reply processing started. */
+  processingStartedAt?: string;
+  /** ISO timestamp of the last processing step update. */
+  processingUpdatedAt?: string;
+  /** Error captured if processing threw (may be absent if the worker was cancelled). */
+  processingError?: string;
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];

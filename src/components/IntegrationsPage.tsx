@@ -62,6 +62,54 @@ function isTrustedOAuthOrigin(origin: string): boolean {
   return typeof window !== 'undefined' && origin === window.location.origin;
 }
 
+/** Clear Arabic fix for each Meta connection error shown in the merchant card. */
+function describeMetaErrorFix(
+  input: { error?: string; tokenStatus?: string; webhookVerified?: boolean },
+  language: Language
+): string {
+  const e = (input.error || '').toLowerCase();
+  if (!e) return '';
+  const ar = language === 'ar';
+  if (/pending payment|subscription|plan allows|اشتراك/.test(e)) {
+    return ar
+      ? 'الحل: يجب تفعيل اشتراك المتجر أولاً (المشرف العام يفعّل المتجر من لوحة المتاجر)، ثم أعد المحاولة.'
+      : 'Fix: activate the store subscription first (Super Admin activates the store), then try again.';
+  }
+  if (/client[_ ]secret|app secret/.test(e)) {
+    return ar
+      ? 'الحل: اطلب من المشرف العام إعادة نسخ Meta App Secret من Meta Developers ← App Settings ← Basic وحفظه في إعدادات Meta.'
+      : 'Fix: ask the platform admin to re-copy the Meta App Secret from App Settings → Basic.';
+  }
+  if (/expired|invalid|postcard|between the .* and the payload|session has expired|token/.test(e) && /token|expired|postcard/.test(e)) {
+    return ar
+      ? 'الحل: أعد الربط بالضغط على «إعادة ربط صفحة فيسبوك» ووافق على كل الصلاحيات.'
+      : 'Fix: reconnect the Facebook Page and approve all permissions.';
+  }
+  if (/permission|review|advanced access|#200|\(#10\)|pages_messaging|pages_manage_metadata/.test(e)) {
+    return ar
+      ? 'الحل: وافق على صلاحيات الصفحة أثناء الربط. إن لم تظهر الصلاحيات فالمشرف العام يحتاج Meta App Review وAdvanced Access.'
+      : 'Fix: approve Page permissions during connect. If they are missing, the admin needs Meta App Review and Advanced Access.';
+  }
+  if (/subscribed|subscription|webhook/.test(e)) {
+    return ar
+      ? 'الحل: اضغط «إعادة اشتراك الصفحة» في التشخيص أدناه، وتأكد من حقل messages.'
+      : 'Fix: click “Resubscribe the Page” in diagnostics below and confirm the messages field.';
+  }
+  if (/url blocked|domain|redirect|oauth/.test(e)) {
+    return ar
+      ? 'الحل: اطلب من المشرف العام إضافة الدومين وOAuth Redirect URI في إعدادات تطبيق Meta.'
+      : 'Fix: ask the platform admin to add the domain and OAuth Redirect URI in the Meta App settings.';
+  }
+  if (/no manageable|no connectable|not found|no account/.test(e)) {
+    return ar
+      ? 'الحل: تأكد أنك مدير الصفحة، وأن حسابك مضاف كمختبر في تطبيق Meta أو أن التطبيق في وضع Live.'
+      : 'Fix: confirm you manage the Page and your account is a Meta App tester or the app is in Live mode.';
+  }
+  return ar
+    ? 'الحل: أعد الربط أو اضغط «فحص» لعرض آخر أحداث الاستقبال؛ إن بقي الخطأ أرسل النص للمشرف العام.'
+    : 'Fix: reconnect or click “Check” to see the latest webhook events.';
+}
+
 const CHANNEL_META: Record<
   MetaChannel,
   {
@@ -1388,8 +1436,23 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </div>
 
                   {intg.lastError && (
-                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
-                      {intg.lastError}
+                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed space-y-1">
+                      <div>{intg.lastError}</div>
+                      <div className="font-semibold">
+                        {describeMetaErrorFix(
+                          { error: intg.lastError, tokenStatus: intg.tokenStatus, webhookVerified: intg.webhookVerified },
+                          language
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {isConnected && !intg.lastError && !underDevelopment && (
+                    <div className="rounded-lg bg-[#ECFDF3] dark:bg-[#0D2618] border border-[#16A36A]/30 px-2.5 py-2 text-[#15803D] dark:text-[#4ADE80] text-[11px] leading-relaxed">
+                      {tx(
+                        'الاتصال يعمل: الصفحة مربوطة وWebhook مفعّل. إن لم يصل رد تلقائي افتح «فحص» بالأسفل.',
+                        'Connexion active : Page liée et webhook actif. Ouvrez « Vérifier » ci-dessous si aucune réponse IA n’arrive.',
+                        'Connection is healthy: Page linked and webhook active. If no AI reply arrives, click “Check” below.'
+                      )}
                     </div>
                   )}
 
@@ -1718,27 +1781,34 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </Button>
                 )}
                 {channel === 'messenger' && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
-                    onClick={() => {
-                      setManualError(null);
-                      setManualOpen(true);
-                    }}
-                  >
-                    {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
-                  </Button>
-                )}
-                {channel === 'messenger' && isPlatformAdmin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
-                    onClick={() => setDiagnosticsModalOpen(true)}
-                  >
-                    {tx('فحص التشخيص (A-G)', 'Diagnostic (A-G)', 'Diagnostics (A-G)')}
-                  </Button>
+                  <details className="w-full text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                    <summary className="cursor-pointer select-none font-semibold py-1">
+                      {tx('خيارات متقدمة (ربط يدوي وتشخيص)', 'Options avancées (connexion manuelle & diagnostic)', 'Advanced (manual connect & diagnostics)')}
+                    </summary>
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
+                        onClick={() => {
+                          setManualError(null);
+                          setManualOpen(true);
+                        }}
+                      >
+                        {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
+                      </Button>
+                      {isPlatformAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
+                          onClick={() => setDiagnosticsModalOpen(true)}
+                        >
+                          {tx('فحص التشخيص (A-G)', 'Diagnostic (A-G)', 'Diagnostics (A-G)')}
+                        </Button>
+                      )}
+                    </div>
+                  </details>
                 )}
               </div>
             </Card>
@@ -1746,10 +1816,11 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         })}
       </div>
 
+      {isPlatformAdmin && (
       <details className="rounded-2xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E]">
         <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
           {tx(
-            'إعدادات تطبيق Meta للمتجر (للمشرف المتقدم فقط — الربط العادي لا يحتاجها)',
+            'إعدادات تطبيق Meta للمشرف فقط — الربط العادي لا يحتاجها (المتاجر لا ترى أي أسرار)',
             'Paramètres Meta App de la boutique (administrateur avancé uniquement — inutiles pour la connexion normale)',
             'Store Meta App settings (advanced admin only — not needed for normal linking)'
           )}
@@ -1950,6 +2021,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </div>
       </Card>
       </details>
+      )}
 
       <Card padding="lg" className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
         <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
