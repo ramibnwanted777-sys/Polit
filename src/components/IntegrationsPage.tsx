@@ -362,6 +362,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         );
       case 'message_stored_and_replied':
         return tx('وصلت الرسالة وتم إرسال الرد التلقائي.', 'Message reçu et réponse IA envoyée.', 'Message received and AI reply sent.');
+      case 'message_stored_reply_queued':
+        return tx('وصلت الرسالة وحُفظت، وجارٍ توليد الرد التلقائي وإرساله.', 'Message enregistré, la réponse IA est en cours d’envoi.', 'Message stored; the AI reply is being generated and sent.');
       case 'message_stored_ai_skipped':
         return tx('وصلت الرسالة وحُفظت، لكن لم يُرسل رد تلقائي (الذكاء متوقف أو الحصة اليومية ممتلئة).', 'Message enregistré, aucune réponse IA (IA désactivée ou quota atteint).', 'Message stored, no AI reply (AI off or daily quota reached).');
       case 'message_stored_error':

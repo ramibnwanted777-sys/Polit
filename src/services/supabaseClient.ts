@@ -539,31 +539,46 @@ export async function upsertOrderInSupabase(
   if (!client) {
     return { ok: false, error: 'Supabase is not configured.' };
   }
-  const { data, error } = await client
-    .from('orders')
-    .upsert({
-      id: order.id,
-      store_id: storeId,
-      order_code: order.orderCode,
-      customer_name: order.customerName,
-      phone: order.phone,
-      customer_address: order.address || '',
-      delivery_area: order.wilaya || '',
-      channel: order.channel || 'manual',
-      items: order.items || [],
-      subtotal: order.subtotal ?? 0,
-      delivery_fee: order.deliveryFee ?? 0,
-      total: order.total ?? 0,
-      status: order.status || 'ready_for_approval',
+  const nowIso = new Date().toISOString();
+  const core: Record<string, unknown> = {
+    id: order.id,
+    store_id: storeId,
+    order_code: order.orderCode,
+    customer_name: order.customerName,
+    customer_address: order.address || '',
+    delivery_area: order.wilaya || '',
+    channel: order.channel || 'manual',
+    items: order.items || [],
+    subtotal: order.subtotal ?? 0,
+    delivery_fee: order.deliveryFee ?? 0,
+    total: order.total ?? 0,
+    status: order.status || 'ready_for_approval',
+    created_at: order.createdAt || nowIso,
+    updated_at: nowIso,
+  };
+  // Deployed order tables have different column sets: try the richest row first,
+  // then the common columns, then the base schema.sql columns (customer_phone).
+  const rows: Record<string, unknown>[] = [
+    {
+      ...core,
+      phone: order.phone || '',
       ai_extracted: Boolean(order.aiExtracted),
-      updated_at: new Date().toISOString(),
-    })
-    .select('*')
-    .single();
-  if (error || !data) {
-    return { ok: false, error: error?.message || 'Failed to sync order.' };
+      ...(order.conversationId ? { conversation_id: order.conversationId } : {}),
+      notes: order.aiConfidenceNote || '',
+      ...(order.deliveryTrackingRef ? { delivery_tracking_ref: order.deliveryTrackingRef } : {}),
+    },
+    { ...core, phone: order.phone || '', ai_extracted: Boolean(order.aiExtracted) },
+    { ...core, customer_phone: order.phone || '' },
+  ];
+  let lastError = 'Failed to sync order.';
+  for (const row of rows) {
+    const { data, error } = await client.from('orders').upsert(row).select('*').single();
+    if (!error && data) {
+      return { ok: true, order: { ...(order as Order), id: String(data.id) } };
+    }
+    if (error?.message) lastError = error.message;
   }
-  return { ok: true, order: { ...(order as Order), id: String(data.id) } };
+  return { ok: false, error: lastError };
 }
 
 export async function loadConversationsFromSupabase(storeId: string): Promise<Conversation[]> {

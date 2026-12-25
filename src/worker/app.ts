@@ -126,6 +126,10 @@ import {
   mapSubscriptionFailureCode,
 } from '../shared/messengerReplyReasons';
 import {
+  createMessengerReplyTaskToken,
+  verifyMessengerReplyTaskToken,
+} from '../server/messengerTaskToken';
+import {
   getBusinessMessengerInbox,
   getStoreContext,
   markMessengerConversationRead,
@@ -246,7 +250,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-messenger-inline-reply-order-sync-1';
+const WORKER_BUILD_TAG = '2026-12-25-messenger-deferred-reply-order-sync-2';
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -3367,6 +3371,48 @@ export function createWorkerApp() {
   });
 
   // Meta Webhook Receiver with Raw Body HMAC Validation
+  // Internal task: generates and sends the Messenger AI reply in its own Worker
+  // invocation. Called by the webhook right after it stores the customer message,
+  // so Meta gets a fast 200 and the reply is not cut off by Meta's webhook timeout.
+  app.post('/api/internal/messenger/process-reply', async (c) => {
+    const body = await readJsonBody<{
+      businessId?: string;
+      conversationId?: string;
+      expiresAt?: number;
+      token?: string;
+    }>(c);
+    const businessId = (body.businessId || '').trim();
+    const conversationId = (body.conversationId || '').trim();
+    const expiresAt = Number(body.expiresAt || 0);
+    const token = String(body.token || '');
+    const valid = await verifyMessengerReplyTaskToken({
+      businessId,
+      conversationId,
+      expiresAt,
+      token,
+    }).catch(() => false);
+    if (!valid) {
+      return c.json({ ok: false, error: 'Invalid or expired internal task token.' }, 401);
+    }
+    try {
+      const result = await retryMessengerAiReply({
+        businessId,
+        conversationId,
+        origin: new URL(c.req.url).origin,
+      });
+      return c.json({
+        ok: result.ok,
+        alreadyReplied: result.alreadyReplied === true,
+        error: result.error,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Internal reply task failed.' },
+        500
+      );
+    }
+  });
+
   app.post('/api/webhooks/:channel', async (c) => {
     const channel = reqParam(c, 'channel');
     if (!isSupportedIntegrationChannel(channel)) {
@@ -3441,7 +3487,9 @@ export function createWorkerApp() {
           let stage: MessengerWebhookDiagStage = 'ignored_no_message';
           if (summary.processedMessages > 0) {
             if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
-            else if (summary.aiRepliesSkipped > 0) stage = 'message_stored_ai_skipped';
+            else if (summary.deferredReplies && summary.deferredReplies > 0) {
+              stage = 'message_stored_reply_queued';
+            } else if (summary.aiRepliesSkipped > 0) stage = 'message_stored_ai_skipped';
             else if (summary.errors.length > 0) stage = 'message_stored_error';
             else stage = 'message_stored_ai_skipped';
           } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
@@ -3457,13 +3505,41 @@ export function createWorkerApp() {
             error: summary.skipReason || summary.errors[0],
           });
         };
-        // Process the AI reply inline, the same way the manual retry button does.
-        // Some Worker hosts cut executionCtx.waitUntil tasks as soon as the 200
-        // response is sent, which left automatic replies unsent. The atomic event
-        // claim still prevents duplicate replies if Meta retries a slow webhook.
+        // Store the customer message and queue the AI reply in its own invocation
+        // (the same path the manual retry button uses), then answer Meta quickly.
+        // Inline processing exceeded Meta's webhook timeout in production.
+        const origin = new URL(c.req.url).origin;
+        const replyTasks: Promise<unknown>[] = [];
+        let keepAliveRegistered = false;
         const summary = await processMetaMessengerWebhookPayload(body, {
-          origin: new URL(c.req.url).origin,
+          origin,
+          deferReply: async ({ businessId, conversationId }) => {
+            const expiresAt = Date.now() + 120_000;
+            const token = await createMessengerReplyTaskToken({
+              businessId,
+              conversationId,
+              expiresAt,
+            });
+            if (!token) throw new Error('Internal task signing secret is missing.');
+            const task = fetch(new URL('/api/internal/messenger/process-reply', origin).toString(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ businessId, conversationId, expiresAt, token }),
+            })
+              .then((res) => res.text().catch(() => ''))
+              .catch(() => '');
+            replyTasks.push(task);
+            try {
+              c.executionCtx.waitUntil(task);
+              keepAliveRegistered = true;
+            } catch {
+              // No execution context (tests): awaited below before returning.
+            }
+          },
         });
+        if (!keepAliveRegistered && replyTasks.length > 0) {
+          await Promise.allSettled(replyTasks);
+        }
         await appendDiagFromSummary(summary);
         return c.json({ ok: true, ...summary }, 200);
       } catch (err) {

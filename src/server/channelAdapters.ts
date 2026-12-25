@@ -73,6 +73,7 @@ export type MessengerWebhookDiagStage =
   | 'duplicate_event'
   | 'ignored_no_message'
   | 'message_stored_and_replied'
+  | 'message_stored_reply_queued'
   | 'message_stored_ai_skipped'
   | 'message_stored_error'
   | 'processing_exception';

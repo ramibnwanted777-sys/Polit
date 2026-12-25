@@ -523,6 +523,7 @@ export function AppContent() {
 
   const hydrationInFlightRef = React.useRef<Map<string, Promise<void>>>(new Map());
   const lastMessengerFirestoreSyncRef = React.useRef<string>('');
+  const syncedDraftOrdersRef = React.useRef<Record<string, string>>({});
 
   const hydrateCloudWorkspace = useCallback(
     async (user: User) => {
@@ -1287,6 +1288,72 @@ export function AppContent() {
       const syncedConversations =
         convData?.ok && Array.isArray(convData.conversations) ? convData.conversations : [];
 
+      // Persist server-maintained AI order drafts into the store's Supabase orders
+      // list automatically, so the merchant sees them without pressing any button.
+      const draftOrders: Order[] = [];
+      if (isSupabaseConfigured() && syncedConversations.length > 0) {
+        const draftConvs = syncedConversations.filter((c) => Boolean(c.orderDraft));
+        const synced = await Promise.all(
+          draftConvs.map(async (conv, index) => {
+            const draft = conv.orderDraft!;
+            const id = `ord_conv_${conv.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const existing = loadedOrders.find((o) => o.id === id);
+            const draftStatuses = ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval'];
+            // Never overwrite a merchant decision (approved/rejected/delivered...).
+            if (existing && !draftStatuses.includes(existing.status)) return existing;
+            const draftSig = `${draft.updatedAt}:${draft.productId}:${draft.quantity}:${draft.total}:${draft.readyForApproval}:${draft.missingFields.join(',')}:${draft.phone || ''}:${draft.wilaya || ''}`;
+            if (existing && syncedDraftOrdersRef.current[id] === draftSig) return existing;
+            syncedDraftOrdersRef.current[id] = draftSig;
+            const nowIso = new Date().toISOString();
+            const missingNote =
+              draft.missingFields.length > 0
+                ? `Missing info to confirm: ${draft.missingFields.join(', ')}`
+                : 'Extracted from conversation — ready for owner review & approval.';
+            const order: Order = {
+              id,
+              businessId: workspace.business.id,
+              orderCode: existing?.orderCode || `OP-${1044 + loadedOrders.length + index}`,
+              customerId: conv.customerId,
+              customerName: draft.customerName || conv.customerName || '',
+              phone: draft.phone || conv.customerPhone || '',
+              address: draft.address || '',
+              wilaya: draft.wilaya || '',
+              channel: conv.channel,
+              items: [
+                {
+                  productId: draft.productId,
+                  productName: draft.productName,
+                  sku: draft.sku,
+                  ...(draft.variant ? { variant: draft.variant } : {}),
+                  quantity: draft.quantity,
+                  unitPrice: draft.unitPrice,
+                },
+              ],
+              subtotal: draft.subtotal,
+              deliveryFee: draft.deliveryFee,
+              total: draft.total,
+              status: draft.readyForApproval ? 'ready_for_approval' : 'new',
+              conversationId: conv.id,
+              aiExtracted: true,
+              aiConfidenceNote: missingNote,
+              createdAt: existing?.createdAt || nowIso,
+              updatedAt: nowIso,
+            };
+            const res = await upsertOrderInSupabase(workspace.business.id, order).catch(() => ({
+              ok: false as const,
+            }));
+            return res && 'ok' in res && res.ok && res.order
+              ? { ...order, ...res.order, id }
+              : order;
+          })
+        );
+        for (const o of synced) if (o) draftOrders.push(o);
+      }
+      const mergedOrders = [
+        ...draftOrders,
+        ...loadedOrders.filter((o) => !draftOrders.some((d) => d.id === o.id)),
+      ];
+
       setWorkspace((prev) => {
         if (prev.business.id !== workspace.business.id) return prev;
         const byChannel = new Map(updatedIntegrations.map((i) => [i.channel, i]));
@@ -1326,9 +1393,9 @@ export function AppContent() {
 
         // Merge server-created AI order drafts (Messenger) into the Orders list
         // while keeping any local-only order that is not saved on the server yet.
-        const serverOrderIds = new Set(loadedOrders.map((o) => o.id));
+        const serverOrderIds = new Set(mergedOrders.map((o) => o.id));
         const nextOrders = [
-          ...loadedOrders,
+          ...mergedOrders,
           ...prev.orders.filter((o) => !serverOrderIds.has(o.id)),
         ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 

@@ -22,7 +22,8 @@ import {
   UserCircle2,
   Volume2,
 } from 'lucide-react';
-import type { AiProviderId, ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
+import type { AiProviderId, ChannelType, Conversation, Language, Message, NavSectionId, Order } from '../shared/types';
+import { isSupabaseConfigured, upsertOrderInSupabase } from '../services/supabaseClient';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import {
   extractOrderDraftFromConversation,
@@ -724,6 +725,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         : 'Extracted from conversation — ready for owner review & approval.';
 
     const nowIso = new Date().toISOString();
+    const draftOrderId =
+      existingDraftOrder?.id || `ord_conv_${activeConv.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    const draftOrderCreatedAt = existingDraftOrder?.createdAt || nowIso;
     const orderBase = {
       businessId: workspace.business.id,
       orderCode: code,
@@ -743,6 +747,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       aiConfidenceNote: missingNote,
       updatedAt: nowIso,
     };
+    const savedDraftOrder: Order = {
+      ...orderBase,
+      id: draftOrderId,
+      createdAt: draftOrderCreatedAt,
+    };
 
     onUpdateWorkspace((prev) => ({
       ...prev,
@@ -750,15 +759,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         ? prev.orders.map((o) =>
             o.id === existingDraftOrder.id ? { ...o, ...orderBase, orderCode: o.orderCode, createdAt: o.createdAt } : o
           )
-        : [
-            {
-              ...orderBase,
-              id: `ord_${Date.now()}`,
-              createdAt: nowIso,
-            },
-            ...prev.orders,
-          ],
+        : [savedDraftOrder, ...prev.orders],
     }));
+    if (isSupabaseConfigured()) {
+      void upsertOrderInSupabase(workspace.business.id, savedDraftOrder).catch(() => {});
+    }
     onToast(
       existingDraftOrder
         ? language === 'ar'

@@ -421,6 +421,7 @@ export interface WebhookProcessingSummary {
   unmappedPages: string[];
   aiRepliesSent: number;
   aiRepliesSkipped: number;
+  deferredReplies?: number;
   errors: string[];
   skipReason?: string;
 }
@@ -883,6 +884,15 @@ export interface MessengerWebhookOptions {
   waitUntil?: (task: Promise<unknown>) => void;
   /** Called after each background reply stage so webhook diagnostics can be recorded. */
   onBackgroundDone?: (summary: WebhookProcessingSummary) => void | Promise<void>;
+  /**
+   * Worker mode: hand the reply to a separate invocation so Meta gets a fast 200
+   * response and the AI reply is not cut off by Meta's webhook timeout.
+   */
+  deferReply?: (task: {
+    businessId: string;
+    conversationId: string;
+    origin: string;
+  }) => Promise<void> | void;
 }
 
 export async function processMetaMessengerWebhookPayload(
@@ -1077,6 +1087,24 @@ export async function processMetaMessengerWebhookPayload(
       if (alreadyReplied) {
         await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: 'already_replied' });
         continue;
+      }
+
+      // Worker mode: queue the reply in its own invocation and answer Meta now.
+      // If queueing fails, continue inline so the message is still answered.
+      if (options?.deferReply) {
+        try {
+          await options.deferReply({
+            businessId,
+            conversationId: conv.id,
+            origin: publicBaseUrl,
+          });
+          summary.deferredReplies = (summary.deferredReplies || 0) + 1;
+          continue;
+        } catch (err) {
+          summary.errors.push(
+            `Reply queue failed: ${err instanceof Error ? err.message : 'unknown error'}`
+          );
+        }
       }
 
       // Everything after storing the customer message runs in this stage. In the
