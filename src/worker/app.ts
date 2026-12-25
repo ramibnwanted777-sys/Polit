@@ -252,7 +252,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-25-messenger-auto-retry-protection-4';
+const WORKER_BUILD_TAG = '2026-12-25-messenger-auto-reply-stability-5';
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.
@@ -466,6 +466,10 @@ export function createWorkerApp() {
   const userAiRateHits = new Map<string, { count: number; resetAt: number }>();
 
   app.use('/api/*', async (c, next) => {
+    // Signed internal reply tasks are authenticated by a short-lived HMAC token.
+    // They must not consume (or be blocked by) the shared per-IP bucket: a retry
+    // burst would otherwise turn into 429 responses and drop reply tasks.
+    if (c.req.path === '/api/internal/messenger/process-reply') return next();
     const ip =
       c.req.header('cf-connecting-ip') ||
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||

@@ -1887,8 +1887,14 @@ export async function processMessengerReplyTask(params: {
   }
 
   // A newer retry is already queued for this message: do not start a parallel one.
+  // Watchdog and scheduled retry tasks can arrive together; only the highest
+  // queued attempt may run so the retry cap really bounds the AI calls.
   const queuedAt = conv.autoReplyNextAttemptAt ? Date.parse(conv.autoReplyNextAttemptAt) : NaN;
-  if (attempt > 0 && Number.isFinite(queuedAt) && queuedAt > nowMs + 500) {
+  const queuedAttempt = Math.floor(Number(conv.autoReplyRetries) || 0);
+  if (
+    attempt > 0 &&
+    ((Number.isFinite(queuedAt) && queuedAt > nowMs + 500) || queuedAttempt > attempt)
+  ) {
     return { ok: false, skipped: true, error: 'A retry is already scheduled.', attempt, conversation: conv };
   }
 

@@ -481,3 +481,78 @@ test('Auto retry: dropped reply task is recovered by the watchdog, stops after 3
     else process.env['MESSENGER_AUTO_RETRY_DELAYS_MS'] = prevDelays;
   }
 });
+
+test('Auto retry: a watchdog cannot repeat an attempt that is already queued', async () => {
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  const prevWatchdog = process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = ENCRYPTION_SECRET;
+  process.env['MESSENGER_REPLY_WATCHDOG_MS'] = '60';
+  const originalFetch = globalThis.fetch;
+  resetPlatformAiForTest();
+  resetMessengerServiceForTest();
+  resetInMemoryServerStoreForTest();
+
+  let aiCalls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/internal/messenger/process-reply')) {
+      // Simulate the host dropping both queued tasks.
+      return new Response(JSON.stringify({ ok: false, error: 'dropped' }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('integrate.api.nvidia.com')) {
+      aiCalls += 1;
+      return new Response(
+        JSON.stringify({ error: { message: 'Provider down for queue race test' } }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graph.facebook.com')) {
+      return new Response(JSON.stringify({ name: 'Queued Customer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const { bizId, pageId } = await setupStore('queued');
+    const { res, pending } = await postSignedWebhook(
+      buildPayload(pageId, `m_queued_${Date.now()}`, 'سلام')
+    );
+    assert.equal(res.status, 200);
+    await Promise.all(pending);
+
+    const inbox = await getBusinessMessengerInbox(bizId);
+    const conv = inbox.conversations[0];
+    // Attempt 0 and attempt 1 already failed, so attempt 2 is now queued.
+    conv.autoReplyRetries = 2;
+    conv.autoReplyNextAttemptAt = new Date(Date.now() + 10).toISOString();
+    conv.processingStep = 'auto_retry_scheduled';
+
+    const stale = await processMessengerReplyTask({
+      businessId: bizId,
+      conversationId: conv.id,
+      origin: 'http://localhost',
+      attempt: 1,
+      kind: 'watchdog',
+      scheduleTask: () => {
+        throw new Error('A stale watchdog attempt must not schedule anything');
+      },
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.skipped, true);
+    assert.equal(stale.scheduled, undefined);
+    assert.equal(aiCalls, 0, 'A stale watchdog attempt must not call the AI');
+    assert.equal(conv.autoReplyRetries, 2, 'The queued attempt must stay armed');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+    if (prevWatchdog === undefined) delete process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+    else process.env['MESSENGER_REPLY_WATCHDOG_MS'] = prevWatchdog;
+  }
+});
