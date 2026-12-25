@@ -134,6 +134,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     (cust) => cust.id === activeConv?.customerId
   );
 
+  // The real failure detail is shown directly in the banner, not only collapsed.
+  const activeErrorDetail = (() => {
+    const full = String(activeConv?.lastError || '');
+    const marker = ' — التفصيل:';
+    const idx = full.indexOf(marker);
+    if (idx >= 0) return full.slice(idx + marker.length).trim();
+    return String(activeConv?.processingError || '').trim();
+  })();
+
   const activeDialect = useMemo(() => {
     if (!activeConv) return null;
     const customerText =
@@ -1205,6 +1214,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <div className="text-[11px] break-words opacity-90">
                           {String(activeConv.lastError || '').split(' — التفصيل:')[0]}
                         </div>
+                        {activeErrorDetail && (
+                          <div className="text-[11px] mt-1 break-words font-medium text-[#B42318] dark:text-[#FDA29B]">
+                            {language === 'ar' ? 'السبب الفعلي: ' : 'Actual reason: '}
+                            {activeErrorDetail}
+                          </div>
+                        )}
                         {activeConv.autoReplyNextAttemptAt &&
                           new Date(activeConv.autoReplyNextAttemptAt).getTime() > Date.now() && (
                             <div className="text-[11px] mt-1 font-medium text-[#92400E] dark:text-[#FCD34D]">
@@ -1264,6 +1279,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? ` · ${new Date(activeConv.processingUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
                             : ''}
                         </div>
+                        {(activeConv.processingError || activeErrorDetail) && (
+                          <div className="text-[11px] mt-1 break-words font-medium text-[#B42318] dark:text-[#FDA29B]">
+                            {language === 'ar' ? 'السبب الفعلي: ' : 'Actual reason: '}
+                            {activeConv.processingError || activeErrorDetail}
+                          </div>
+                        )}
                         {activeConv.autoReplyNextAttemptAt && (
                           <div className="text-[11px] mt-1 opacity-90">
                             {language === 'ar'

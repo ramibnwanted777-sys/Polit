@@ -162,6 +162,11 @@ const NON_RETRYABLE_REPLY_CODES = new Set<string>([
   'subscription_business_suspended',
 ]);
 
+/** True when the failure came from the Worker subrequest budget, not from the reply itself. */
+export function isMessengerSubrequestLimitError(detail?: string): boolean {
+  return /too many subrequests|subrequests? limit|exceeded.*subrequest/i.test(detail || '');
+}
+
 export function getMessengerReplyWatchdogDelayMs(): number {
   const raw = Number(getEnvVar('MESSENGER_REPLY_WATCHDOG_MS'));
   if (Number.isFinite(raw) && raw >= 0) return Math.min(raw, 60_000);
@@ -652,9 +657,13 @@ async function sendRecommendedMessengerImages(params: {
   inbox?: BusinessMessengerInbox;
   conversation?: Conversation;
   baseUrl?: string;
+  /** Upper bound for product photos in this reply (retry budget protection). */
+  maxImages?: number;
 }): Promise<{ sent: number; errors: string[] }> {
   const result = { sent: 0, errors: [] as string[] };
   if (params.showProductImages === false) return result;
+  const maxImages = Math.max(0, Math.min(3, Math.floor(Number(params.maxImages ?? 3) || 0)));
+  if (maxImages === 0) return result;
   const askedForImage = customerAskedForImage(params.customerMessage);
 
   // Match products named by the customer first, then products named in the AI reply.
@@ -681,7 +690,7 @@ async function sendRecommendedMessengerImages(params: {
   // Send the full gallery of the primary match (up to 3 photos), then extra matched products.
   const matched: string[] = [];
   const pushUrl = (url: string | undefined) => {
-    if (url && !matched.includes(url) && matched.length < 3) matched.push(url);
+    if (url && !matched.includes(url) && matched.length < maxImages) matched.push(url);
   };
   if (selected.length > 0) {
     const primaryUrls = productImagePublicUrls(params.businessId, selected[0], params.baseUrl, 3);
@@ -1579,6 +1588,8 @@ async function retryMessengerAiReplyUnlocked(params: {
   businessId: string;
   conversationId: string;
   origin?: string;
+  /** Skip non-essential work (memory, extra photos) to stay under the subrequest limit. */
+  lean?: boolean;
 }): Promise<{
   ok: boolean;
   alreadyReplied?: boolean;
@@ -1590,6 +1601,10 @@ async function retryMessengerAiReplyUnlocked(params: {
   const inbox = await getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.' };
+
+  const leanRetry =
+    params.lean === true ||
+    isMessengerSubrequestLimitError(conv.processingError || conv.lastError || '');
 
   const lastCustomerIndex = findLastCustomerMessageIndex(conv);
   if (lastCustomerIndex < 0) {
@@ -1656,29 +1671,31 @@ async function retryMessengerAiReplyUnlocked(params: {
   const conversationLanguage: Language =
     storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
   let conversationMemoryContext = '';
-  try {
-    const memResult = await refreshConversationMemory({
-      businessId: params.businessId,
-      conversation: conv,
-      products: storeCtx?.products,
-      deliveryAreas: storeCtx?.deliveryAreas,
-    });
-    conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
-    await syncOrderDraftToOrders({
-      businessId: params.businessId,
-      conv,
-      draft: memResult.memory.orderDraft,
-    });
-    await saveBusinessMessengerInbox(inbox);
-    await maybeNotifyOrderDraft({
-      businessId: params.businessId,
-      conv,
-      memory: memResult.memory,
-      draftBecameReady: memResult.draftBecameReady,
-      language: conversationLanguage,
-    });
-  } catch {
-    // Memory is best-effort and must never block the reply.
+  if (!leanRetry) {
+    try {
+      const memResult = await refreshConversationMemory({
+        businessId: params.businessId,
+        conversation: conv,
+        products: storeCtx?.products,
+        deliveryAreas: storeCtx?.deliveryAreas,
+      });
+      conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+      await syncOrderDraftToOrders({
+        businessId: params.businessId,
+        conv,
+        draft: memResult.memory.orderDraft,
+      });
+      await saveBusinessMessengerInbox(inbox);
+      await maybeNotifyOrderDraft({
+        businessId: params.businessId,
+        conv,
+        memory: memResult.memory,
+        draftBecameReady: memResult.draftBecameReady,
+        language: conversationLanguage,
+      });
+    } catch {
+      // Memory is best-effort and must never block the reply.
+    }
   }
   const systemInstruction = buildGroundedSystemInstruction({
     language: conversationLanguage,
@@ -1759,6 +1776,7 @@ async function retryMessengerAiReplyUnlocked(params: {
       inbox: finalInbox,
       conversation: finalConv,
       baseUrl: publicBaseUrl,
+      maxImages: leanRetry ? 1 : 3,
     });
     imageErrors = imageOutcome.errors;
   }
@@ -1847,11 +1865,9 @@ export async function processMessengerReplyTask(params: {
         attempt: watchdogAttempt,
         delayMs: waitMs,
       };
+      // If scheduling fails (for example, the subrequest limit was hit), keep
+      // autoReplyNextAttemptAt so the inbox sweep starts this retry later.
       const scheduled = await schedule(task);
-      if (!scheduled) {
-        delete conv.autoReplyNextAttemptAt;
-        await saveBusinessMessengerInbox(inbox).catch(() => {});
-      }
       return {
         ok: false,
         skipped: true,
@@ -1892,10 +1908,13 @@ export async function processMessengerReplyTask(params: {
     };
   }
 
+  const leanRetry = isMessengerSubrequestLimitError(conv.processingError || conv.lastError || '');
   const startedIso = new Date(nowMs).toISOString();
   setReplyLock(conv, nowMs);
-  delete conv.autoReplyNextAttemptAt;
-  if (attempt > 0) conv.autoReplyRetries = attempt;
+  // Recovery marker: if this invocation dies mid-run (host kill or subrequest
+  // limit), the inbox sweep resumes the task after the reply lock expires.
+  conv.autoReplyNextAttemptAt = new Date(nowMs + REPLY_LOCK_TTL_MS + 2_000).toISOString();
+  conv.autoReplyRetries = attempt > 0 ? attempt : 1;
   conv.autoReplyLastAttemptAt = startedIso;
   conv.processingStep = 'generation';
   conv.processingStartedAt = startedIso;
@@ -1911,6 +1930,7 @@ export async function processMessengerReplyTask(params: {
       businessId: params.businessId,
       conversationId: params.conversationId,
       origin: params.origin,
+      lean: leanRetry,
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Reply processing failed.';
@@ -1992,12 +2012,13 @@ export async function processMessengerReplyTask(params: {
   currentConv.autoReplyNextAttemptAt = new Date(Date.now() + delayMs).toISOString();
   currentConv.processingStep = 'auto_retry_scheduled';
   currentConv.processingUpdatedAt = new Date().toISOString();
-  await saveBusinessMessengerInbox(inbox);
+  await saveBusinessMessengerInbox(inbox).catch(() => {});
   const nextTask: MessengerReplyTaskScheduleInput = { kind: 'reply', attempt: nextAttempt, delayMs };
   const scheduled = await schedule(nextTask);
   if (!scheduled) {
-    delete currentConv.autoReplyNextAttemptAt;
-    currentConv.processingStep = 'failed';
+    // Never drop a retry because the scheduling request failed (for example, the
+    // Worker subrequest limit was reached). Keep autoReplyNextAttemptAt so the
+    // inbox sweep resumes this attempt in a fresh invocation.
     currentConv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInbox(inbox).catch(() => {});
   }

@@ -7,7 +7,9 @@ import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import { saveMetaPlatformConfig } from './metaConfigManager';
 import {
   getBusinessMessengerInbox,
+  isMessengerSubrequestLimitError,
   processMessengerReplyTask,
+  selectMessengerAutoReplyCandidate,
   upsertStoreContext,
   type SyncedStoreContext,
 } from './messengerService';
@@ -269,6 +271,108 @@ test('Auto retry: failed deferred task retries automatically, sends once, and cl
     assert.equal(lateResult.alreadyReplied, true);
     assert.equal(lateResult.scheduled, undefined);
     assert.equal(sends, 1, 'Late watchdog must not send a duplicate reply');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+    if (prevWatchdog === undefined) delete process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+    else process.env['MESSENGER_REPLY_WATCHDOG_MS'] = prevWatchdog;
+    if (prevDelays === undefined) delete process.env['MESSENGER_AUTO_RETRY_DELAYS_MS'];
+    else process.env['MESSENGER_AUTO_RETRY_DELAYS_MS'] = prevDelays;
+  }
+});
+
+test('Auto retry: subrequest limit failure stays visible and never drops the pending retry', async () => {
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  const prevWatchdog = process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+  const prevDelays = process.env['MESSENGER_AUTO_RETRY_DELAYS_MS'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = ENCRYPTION_SECRET;
+  process.env['MESSENGER_REPLY_WATCHDOG_MS'] = '10';
+  process.env['MESSENGER_AUTO_RETRY_DELAYS_MS'] = '10,10,10';
+  const originalFetch = globalThis.fetch;
+  resetPlatformAiForTest();
+  resetMessengerServiceForTest();
+  resetInMemoryServerStoreForTest();
+
+  assert.equal(isMessengerSubrequestLimitError('Too many subrequests.'), true);
+  assert.equal(isMessengerSubrequestLimitError('Provider down'), false);
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/internal/messenger/process-reply')) {
+      return workerApp.request(url, init);
+    }
+    if (url.includes('integrate.api.nvidia.com')) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Too many subrequests.' } }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graph.facebook.com')) {
+      return new Response(JSON.stringify({ name: 'Limit Customer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const { bizId, pageId } = await setupStore('sublimit');
+    const { res, pending } = await postSignedWebhook(
+      buildPayload(pageId, `m_sublimit_${Date.now()}`, 'سلام')
+    );
+    assert.equal(res.status, 200);
+    await Promise.all(pending);
+
+    const inbox = await getBusinessMessengerInbox(bizId);
+    const conv = inbox.conversations[0];
+    assert.equal(conv.lastErrorCode, 'ai_provider_failed');
+    assert.match(conv.lastError || '', /Too many subrequests\./);
+    assert.equal(conv.processingStep, 'failed');
+    assert.equal(conv.autoReplyRetries, 3);
+    assert.equal(conv.autoReplyNextAttemptAt, undefined);
+
+    // Now simulate a failure whose scheduling request also fails (subrequest limit).
+    const conv2Inbox = await getBusinessMessengerInbox(bizId);
+    const conv2 = conv2Inbox.conversations[0];
+    conv2.messages.push({
+      id: `msg_customer_${Date.now()}`,
+      businessId: bizId,
+      conversationId: conv2.id,
+      senderType: 'customer',
+      text: 'واش عندكم؟',
+      deliveryStatus: 'sent',
+      createdAt: new Date().toISOString(),
+    });
+    conv2.messages.push({
+      id: `msg_ai_failed_${Date.now()}`,
+      businessId: bizId,
+      conversationId: conv2.id,
+      senderType: 'ai',
+      text: 'failed',
+      deliveryStatus: 'failed',
+      createdAt: new Date().toISOString(),
+    });
+    const result = await processMessengerReplyTask({
+      businessId: bizId,
+      conversationId: conv2.id,
+      origin: 'http://localhost',
+      attempt: 0,
+      kind: 'reply',
+      scheduleTask: () => {
+        throw new Error('Too many subrequests.');
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.scheduled, undefined);
+    assert.equal(result.retryable, true);
+    assert.equal(conv2.processingStep, 'auto_retry_scheduled');
+    assert.match(conv2.lastError || '', /Too many subrequests\./);
+    const dueAt = Date.parse(conv2.autoReplyNextAttemptAt || '');
+    assert.ok(Number.isFinite(dueAt), 'The pending retry must stay scheduled for the sweep');
+    const candidate = selectMessengerAutoReplyCandidate(conv2, dueAt + 1);
+    assert.deepEqual(candidate, { attempt: 1 });
   } finally {
     globalThis.fetch = originalFetch;
     if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
