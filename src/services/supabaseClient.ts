@@ -514,7 +514,7 @@ export async function loadOrdersFromSupabase(storeId: string): Promise<Order[]> 
     orderCode: String(row.order_code || ''),
     customerId: row.customer_id ? String(row.customer_id) : undefined,
     customerName: String(row.customer_name || ''),
-    phone: String(row.phone || ''),
+    phone: String(row.phone ?? row.customer_phone ?? ''),
     address: String(row.customer_address || ''),
     wilaya: String(row.delivery_area || ''),
     channel: (row.channel as Order['channel']) || 'manual',

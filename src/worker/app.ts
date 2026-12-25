@@ -246,7 +246,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-messenger-ai-fallback-fix-1';
+const WORKER_BUILD_TAG = '2026-12-24-messenger-inline-reply-order-sync-1';
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -3435,13 +3435,6 @@ export function createWorkerApp() {
 
     if (channel === 'messenger') {
       try {
-        let backgroundScheduled = false;
-        let executionCtx: { waitUntil: (task: Promise<unknown>) => void } | undefined;
-        try {
-          executionCtx = c.executionCtx as unknown as { waitUntil: (task: Promise<unknown>) => void };
-        } catch {
-          executionCtx = undefined;
-        }
         const appendDiagFromSummary = async (
           summary: Awaited<ReturnType<typeof processMetaMessengerWebhookPayload>>
         ) => {
@@ -3464,23 +3457,14 @@ export function createWorkerApp() {
             error: summary.skipReason || summary.errors[0],
           });
         };
+        // Process the AI reply inline, the same way the manual retry button does.
+        // Some Worker hosts cut executionCtx.waitUntil tasks as soon as the 200
+        // response is sent, which left automatic replies unsent. The atomic event
+        // claim still prevents duplicate replies if Meta retries a slow webhook.
         const summary = await processMetaMessengerWebhookPayload(body, {
           origin: new URL(c.req.url).origin,
-          // Return 200 to Meta immediately; the AI reply, send and diagnostics run
-          // inside executionCtx.waitUntil so Meta never times out the webhook.
-          waitUntil: executionCtx
-            ? (task) => {
-                backgroundScheduled = true;
-                executionCtx!.waitUntil(task);
-              }
-            : undefined,
-          onBackgroundDone: async (bgSummary) => {
-            await appendDiagFromSummary(bgSummary);
-          },
         });
-        if (!backgroundScheduled) {
-          await appendDiagFromSummary(summary);
-        }
+        await appendDiagFromSummary(summary);
         return c.json({ ok: true, ...summary }, 200);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Webhook processing failed.';

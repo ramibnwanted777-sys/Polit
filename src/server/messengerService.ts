@@ -3,6 +3,7 @@ import type {
   BusinessKnowledge,
   ChannelType,
   Conversation,
+  ConversationOrderDraft,
   Customer,
   DeliveryArea,
   Language,
@@ -56,6 +57,7 @@ import {
   invokeProviderChat,
 } from './providers';
 import { createStoreNotification, enforceBusinessSubscription } from './superAdminSystem';
+import { getSupabaseAdmin } from './supabaseAdmin';
 import { transcribeVoiceAudio } from './voiceService';
 
 const STORE_CONTEXTS_COLLECTION = 'storeContexts';
@@ -662,8 +664,8 @@ async function generateMessengerAiReply(params: {
     systemInstruction: params.systemInstruction,
     userPrompt: params.userPrompt,
     conversationHistory: params.conversationHistory,
-    // Webhook/background path: no retries, so one slow provider cannot exhaust the
-    // Cloudflare waitUntil budget (≈30s) or block the Meta 200 response.
+    // Webhook path: no retries, so one slow provider cannot exhaust the
+    // Worker request/background budget (≈30s) or block the Meta 200 response.
     maxRetries: 0,
   }).catch(
     (): {
@@ -715,6 +717,114 @@ async function generateMessengerAiReply(params: {
     error:
       aiResult.error || assigned.error || 'AI service unavailable for auto-reply.',
   };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DRAFT_ORDER_STATUSES = ['new', 'ready_for_approval', 'awaiting_confirmation'];
+
+export function orderIdForConversation(conversationId: string): string {
+  return `ord_conv_${conversationId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+}
+
+/** Pure mapping from a server-priced conversation draft to an orders row. */
+export function buildOrderRowFromDraft(params: {
+  businessId: string;
+  conv: Conversation;
+  draft: ConversationOrderDraft;
+  orderCode: string;
+  updatedAt: string;
+}): Record<string, unknown> {
+  const { conv, draft } = params;
+  return {
+    id: orderIdForConversation(conv.id),
+    store_id: params.businessId,
+    order_code: params.orderCode,
+    customer_name: draft.customerName || conv.customerName || '',
+    phone: draft.phone || conv.customerPhone || '',
+    customer_address: draft.address || '',
+    delivery_area: draft.wilaya || '',
+    channel: conv.channel,
+    items: [
+      {
+        productId: draft.productId,
+        productName: draft.productName,
+        sku: draft.sku,
+        ...(draft.variant ? { variant: draft.variant } : {}),
+        quantity: draft.quantity,
+        unitPrice: draft.unitPrice,
+      },
+    ],
+    subtotal: draft.subtotal,
+    delivery_fee: draft.deliveryFee,
+    total: draft.total,
+    status: draft.readyForApproval ? 'ready_for_approval' : 'new',
+    ai_extracted: true,
+    updated_at: params.updatedAt,
+  };
+}
+
+/**
+ * Saves the AI-built order draft into the store's orders list (Supabase) so the
+ * merchant sees it in Orders without pressing any button. One row per conversation:
+ * later messages update the same draft, and merchant decisions (approved/rejected/
+ * delivered...) are never overwritten.
+ */
+async function syncOrderDraftToOrders(params: {
+  businessId: string;
+  conv: Conversation;
+  draft: ConversationOrderDraft | undefined;
+}): Promise<void> {
+  const draft = params.draft;
+  if (!draft) return;
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !UUID_RE.test(params.businessId)) return;
+  const orderId = orderIdForConversation(params.conv.id);
+  try {
+    const { data: existing } = await supabase
+      .from('orders')
+      .select('id, order_code, status')
+      .eq('id', orderId)
+      .maybeSingle();
+    const existingStatus = existing?.status ? String(existing.status) : '';
+    if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) return;
+    let orderCode = existing?.order_code ? String(existing.order_code) : '';
+    if (!orderCode) {
+      const { count } = await supabase
+        .from('orders')
+        .select('id', { count: 'exact', head: true })
+        .eq('store_id', params.businessId);
+      orderCode = `OP-${1044 + (count || 0)}`;
+    }
+    const now = new Date().toISOString();
+    const base = buildOrderRowFromDraft({
+      businessId: params.businessId,
+      conv: params.conv,
+      draft,
+      orderCode,
+      updatedAt: now,
+    });
+    const missingNote =
+      draft.missingFields.length > 0
+        ? `Missing info to confirm: ${draft.missingFields.join(', ')}`
+        : 'Extracted from conversation — ready for owner review & approval.';
+    const richRow: Record<string, unknown> = {
+      ...base,
+      conversation_id: params.conv.id,
+      customer_id: params.conv.customerId,
+      notes: missingNote,
+    };
+    const schemaRow: Record<string, unknown> = { ...base, customer_phone: base.phone };
+    delete schemaRow.phone;
+    delete schemaRow.ai_extracted;
+    // Deployed order tables differ slightly by column set; try the richest row
+    // first, then fall back to the base columns and finally the base schema.sql set.
+    for (const row of [richRow, base, schemaRow]) {
+      const res = await supabase.from('orders').upsert(row).select('id').single();
+      if (!res.error) return;
+    }
+  } catch {
+    // Order sync is best-effort and must never block the customer reply.
+  }
 }
 
 async function maybeNotifyOrderDraft(params: {
@@ -1090,6 +1200,11 @@ export async function processMetaMessengerWebhookPayload(
             deliveryAreas: storeCtx?.deliveryAreas,
           });
           conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+          await syncOrderDraftToOrders({
+            businessId,
+            conv,
+            draft: memResult.memory.orderDraft,
+          });
           await maybeNotifyOrderDraft({
             businessId,
             conv,
@@ -1346,6 +1461,11 @@ async function retryMessengerAiReplyUnlocked(params: {
       deliveryAreas: storeCtx?.deliveryAreas,
     });
     conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+    await syncOrderDraftToOrders({
+      businessId: params.businessId,
+      conv,
+      draft: memResult.memory.orderDraft,
+    });
     await saveBusinessMessengerInbox(inbox);
     await maybeNotifyOrderDraft({
       businessId: params.businessId,

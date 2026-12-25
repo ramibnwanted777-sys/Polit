@@ -1232,13 +1232,14 @@ export function AppContent() {
       const token = await getIdToken();
       if (!token) return;
       const bizId = encodeURIComponent(workspace.business.id);
-      const [statusRes, convRes] = await Promise.all([
+      const [statusRes, convRes, loadedOrders] = await Promise.all([
         fetch(`/api/integrations/channels/${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`/api/integrations/messenger/conversations?businessId=${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
+        loadOrdersFromSupabase(workspace.business.id).catch(() => []),
       ]);
 
       const statusData = statusRes.ok
@@ -1323,11 +1324,20 @@ export function AppContent() {
           nextCustomers = [...convData.customers, ...preservedCusts];
         }
 
+        // Merge server-created AI order drafts (Messenger) into the Orders list
+        // while keeping any local-only order that is not saved on the server yet.
+        const serverOrderIds = new Set(loadedOrders.map((o) => o.id));
+        const nextOrders = [
+          ...loadedOrders,
+          ...prev.orders.filter((o) => !serverOrderIds.has(o.id)),
+        ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
         return {
           ...prev,
           integrations: nextIntegrations,
           conversations: nextConversations,
           customers: nextCustomers,
+          orders: nextOrders,
         };
       });
 
