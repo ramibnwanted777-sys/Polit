@@ -20,14 +20,20 @@ import type { AiSettings, BusinessKnowledge, Product } from '../shared/types';
 // Only Meta Graph and the AI provider are mocked (no external network).
 const APP_SECRET = 'stress_meta_secret_1234567890';
 const ENCRYPTION_SECRET = 'test_encryption_secret_min_32_chars_long';
-const WATCHDOG_MS = 15;
-const RETRY_DELAYS_MS = '10,10,10';
+// STRESS_REAL_TIMING=1 uses the production schedule: watchdog 8s and retry
+// delays 4s / 10s / 20s. Default (short) mode keeps 15ms / 10ms so 1000 runs fit.
+const REAL_TIMING = process.env['STRESS_REAL_TIMING'] === '1';
+const WATCHDOG_MS = REAL_TIMING ? 8000 : 15;
+const RETRY_DELAYS_MS = REAL_TIMING ? '4000,10000,20000' : '10,10,10';
 // Each batch gets a fresh Worker app (fresh per-IP limiter), a fresh in-memory
 // Firestore and a fresh business, so the app's own rate limiters (120 req/min
-// per IP, 15 AI calls/min per store) do not block the stress loop.
-const MAX_RUNS_PER_BATCH = 10;
+// per IP, 15 AI calls/min per store) do not block the stress loop. Real-timing
+// mode uses one fresh business per run because a failure run takes minutes.
+const MAX_RUNS_PER_BATCH = REAL_TIMING ? 1 : 10;
 const MAX_AI_CALLS_PER_BATCH = 14;
-const TOTAL_RUNS = Math.min(1000, Math.max(1, Number(process.env['STRESS_RUNS']) || 1000));
+const TOTAL_RUNS = REAL_TIMING
+  ? Math.max(1, Number(process.env['STRESS_RUNS']) || 13)
+  : Math.min(1000, Math.max(1, Number(process.env['STRESS_RUNS']) || 1000));
 
 let workerApp = createWorkerApp();
 
@@ -47,6 +53,10 @@ interface Scenario {
   expectSends: number;
   expectAiCalls: number;
   expectOk: boolean;
+  /** Real-timing mode: expected gap between AI calls (ms). */
+  expectAiGapsMs?: number[];
+  /** Real-timing mode: first AI call must wait at least this long (ms) after the webhook. */
+  expectFirstAiAfterMs?: number;
 }
 
 const SCENARIOS: Record<ScenarioName, Scenario> = {
@@ -69,6 +79,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
     expectSends: 1,
     expectAiCalls: 2,
     expectOk: true,
+    expectAiGapsMs: [4000],
   },
   fail_twice: {
     name: 'fail_twice',
@@ -79,6 +90,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
     expectSends: 1,
     expectAiCalls: 3,
     expectOk: true,
+    expectAiGapsMs: [4000, 10000],
   },
   always_fail: {
     name: 'always_fail',
@@ -89,6 +101,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
     expectSends: 0,
     expectAiCalls: 4,
     expectOk: false,
+    expectAiGapsMs: [4000, 10000, 20000],
   },
   subrequest_limit: {
     name: 'subrequest_limit',
@@ -99,6 +112,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
     expectSends: 0,
     expectAiCalls: 4,
     expectOk: false,
+    expectAiGapsMs: [4000, 10000, 20000],
   },
   dropped_reply: {
     name: 'dropped_reply',
@@ -109,6 +123,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
     expectSends: 1,
     expectAiCalls: 1,
     expectOk: true,
+    expectFirstAiAfterMs: 8000,
   },
   duplicate_webhook: {
     name: 'duplicate_webhook',
@@ -122,7 +137,7 @@ const SCENARIOS: Record<ScenarioName, Scenario> = {
   },
 };
 
-const SCHEDULE: ScenarioName[] = [
+const SHORT_SCHEDULE: ScenarioName[] = [
   ...Array(350).fill('happy'),
   ...Array(150).fill('fail_once'),
   ...Array(100).fill('fail_twice'),
@@ -131,7 +146,29 @@ const SCHEDULE: ScenarioName[] = [
   ...Array(100).fill('dropped_reply'),
   ...Array(50).fill('duplicate_webhook'),
 ];
-if (SCHEDULE.length !== 1000) throw new Error('Scenario schedule must total 1000');
+if (SHORT_SCHEDULE.length !== 1000) throw new Error('Short schedule must total 1000');
+
+// Production timing takes 8s to 34s per failure run, so the real-timing suite
+// covers every path instead of repeating the short run 1000 times.
+const REAL_SCHEDULE: ScenarioName[] = [
+  'happy',
+  'happy',
+  'fail_once',
+  'fail_once',
+  'dropped_reply',
+  'dropped_reply',
+  'fail_twice',
+  'fail_twice',
+  'duplicate_webhook',
+  'duplicate_webhook',
+  'always_fail',
+  'always_fail',
+  'subrequest_limit',
+];
+const SCHEDULE: ScenarioName[] = REAL_TIMING ? REAL_SCHEDULE : SHORT_SCHEDULE;
+if (SCHEDULE.length < TOTAL_RUNS) {
+  throw new Error(`Scenario schedule only has ${SCHEDULE.length} runs, ${TOTAL_RUNS} requested`);
+}
 
 const originalFetch = globalThis.fetch.bind(globalThis);
 const pending = new Set<Promise<unknown>>();
@@ -140,6 +177,7 @@ let baseUrl = '';
 const state = {
   scenario: SCENARIOS.happy as Scenario,
   aiCalls: 0,
+  aiCallTimes: [] as number[],
   sends: 0,
   dropped: 0,
 };
@@ -165,6 +203,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('integrate.api.nvidia.com')) {
     state.aiCalls += 1;
+    state.aiCallTimes.push(Date.now());
     const sc = state.scenario;
     const shouldFail = sc.aiFailCount < 0 ? true : state.aiCalls <= sc.aiFailCount;
     if (shouldFail) {
@@ -194,7 +233,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return new Response(`unexpected fetch ${url}`, { status: 500 });
 }) as typeof fetch;
 
-async function waitForIdle(timeoutMs = 8000): Promise<void> {
+async function waitForIdle(timeoutMs = REAL_TIMING ? 90_000 : 8000): Promise<void> {
   const start = Date.now();
   let quiet = 0;
   while (Date.now() - start < timeoutMs) {
@@ -445,15 +484,18 @@ async function main(): Promise<void> {
       batchAiBudget += scenario.expectAiCalls;
       state.scenario = scenario;
       state.aiCalls = 0;
+      state.aiCallTimes = [];
       state.sends = 0;
       state.dropped = 0;
       const psid = `psid_stress_${run}_${Math.floor(Math.random() * 100000)}`;
       const mid = `m_stress_${run}_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
       const payload = buildStorePayload(pageId, psid, mid, 'سلام، واش عندكم؟');
       const reasons: string[] = [];
+      const runStartedAt = Date.now();
 
       try {
         let deferredTotal = 0;
+        const postedAt = runStartedAt;
         const posts = scenario.duplicateWebhook
           ? await Promise.all([postWebhook(payload), postWebhook(payload)])
           : [await postWebhook(payload)];
@@ -473,6 +515,25 @@ async function main(): Promise<void> {
         }
         if (scenario.dropFirstReply && state.dropped !== 1) {
           reasons.push(`dropped=${state.dropped}, expected 1`);
+        }
+        if (REAL_TIMING && scenario.expectAiGapsMs) {
+          const gaps = state.aiCallTimes.slice(1).map((t, i) => t - state.aiCallTimes[i]);
+          scenario.expectAiGapsMs.forEach((expected, i) => {
+            const actual = gaps[i];
+            if (actual === undefined || actual < expected - 50 || actual > expected + 2500) {
+              reasons.push(`AI gap ${i + 1}=${actual}ms, expected ~${expected}ms`);
+            }
+          });
+        }
+        if (REAL_TIMING && scenario.expectFirstAiAfterMs) {
+          const firstDelay = state.aiCallTimes[0] !== undefined ? state.aiCallTimes[0] - postedAt : undefined;
+          if (
+            firstDelay === undefined ||
+            firstDelay < scenario.expectFirstAiAfterMs - 100 ||
+            firstDelay > scenario.expectFirstAiAfterMs + 3000
+          ) {
+            reasons.push(`first AI call after ${firstDelay}ms, expected ~${scenario.expectFirstAiAfterMs}ms (watchdog)`);
+          }
         }
 
         const inbox = await getBusinessMessengerInbox(bizId);
@@ -514,7 +575,11 @@ async function main(): Promise<void> {
         failures.push({ run, scenario: scenario.name, reasons });
       }
 
-      if ((run + 1) % 100 === 0) {
+      if (REAL_TIMING) {
+        const runSec = ((Date.now() - runStartedAt) / 1000).toFixed(1);
+        const status = reasons.length === 0 ? 'PASS' : `FAIL (${reasons.join(' | ')})`;
+        console.log(`run ${run + 1}/${TOTAL_RUNS} [${scenario.name}] ${status} in ${runSec}s (aiCalls=${state.aiCalls}, sends=${state.sends})`);
+      } else if ((run + 1) % 100 === 0) {
         const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
         console.log(`progress: ${run + 1}/${TOTAL_RUNS} runs, failures=${failures.length}, elapsed=${elapsed}s`);
       }
@@ -529,6 +594,9 @@ async function main(): Promise<void> {
   for (const key of Object.keys(SCENARIOS) as ScenarioName[]) {
     console.log(`${key}: pass=${counts[key].pass} fail=${counts[key].fail}`);
   }
+  console.log(
+    `timing: ${REAL_TIMING ? 'real (watchdog 8000ms, retry delays 4000/10000/20000ms)' : `short (watchdog ${WATCHDOG_MS}ms, retry delays ${RETRY_DELAYS_MS}ms)`}`
+  );
   console.log(`total: ${TOTAL_RUNS}, pass=${TOTAL_RUNS - failures.length}, fail=${failures.length}, elapsed=${elapsed}s`);
   for (const failure of failures.slice(0, 15)) {
     console.log(`- run ${failure.run} [${failure.scenario}]: ${failure.reasons.join(' | ')}`);
