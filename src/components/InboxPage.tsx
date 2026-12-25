@@ -31,6 +31,7 @@ import {
 } from '../shared/autopilot';
 import { detectCustomerDialect } from '../shared/darijaEngine';
 import { validateOrderDraftForSave } from '../shared/aiRouter';
+import { MESSENGER_MAX_AUTO_REPLIES } from '../shared/messengerReplyReasons';
 import { getTranslations } from '../shared/i18n';
 import {
   isVoiceRecordingSupported,
@@ -609,11 +610,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         }));
       }
       if (!res.ok || !data.ok) {
+        const rawError = data.error || '';
         onToast(
-          data.error ||
-            (language === 'ar'
-              ? 'تعذر إرسال الرد التلقائي الآن. حاول مرة أخرى.'
-              : 'Could not send the automatic reply now. Try again.'),
+          /already in progress/i.test(rawError)
+            ? language === 'ar'
+              ? 'معالجة الرد التلقائي قيد التنفيذ بالفعل. انتظر قليلاً.'
+              : 'The automatic reply is already being processed. Please wait.'
+            : rawError ||
+                (language === 'ar'
+                  ? 'تعذر إرسال الرد التلقائي الآن. حاول مرة أخرى.'
+                  : 'Could not send the automatic reply now. Try again.'),
           'error'
         );
         return;
@@ -1199,6 +1205,21 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <div className="text-[11px] break-words opacity-90">
                           {String(activeConv.lastError || '').split(' — التفصيل:')[0]}
                         </div>
+                        {activeConv.autoReplyNextAttemptAt &&
+                          new Date(activeConv.autoReplyNextAttemptAt).getTime() > Date.now() && (
+                            <div className="text-[11px] mt-1 font-medium text-[#92400E] dark:text-[#FCD34D]">
+                              {language === 'ar'
+                                ? `إعادة المحاولة التلقائية مجدولة (محاولة ${activeConv.autoReplyRetries || 1} من ${MESSENGER_MAX_AUTO_REPLIES})…`
+                                : `Automatic retry scheduled (attempt ${activeConv.autoReplyRetries || 1} of ${MESSENGER_MAX_AUTO_REPLIES})…`}
+                            </div>
+                          )}
+                        {activeConv.processingStep === 'failed' && (
+                          <div className="text-[11px] mt-1 font-medium text-[#92400E] dark:text-[#FCD34D]">
+                            {language === 'ar'
+                              ? `توقفت المحاولات التلقائية بعد ${MESSENGER_MAX_AUTO_REPLIES} محاولات. يمكنك الضغط على «إعادة إرسال الرد بالذكاء».`
+                              : `Automatic retries stopped after ${MESSENGER_MAX_AUTO_REPLIES} attempts. You can press Retry AI reply.`}
+                          </div>
+                        )}
                         <details className="mt-1 text-[10px] opacity-80">
                           <summary className="cursor-pointer select-none">
                             {language === 'ar' ? 'التفاصيل (للإدارة)' : 'Details (admins)'}
@@ -1243,6 +1264,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? ` · ${new Date(activeConv.processingUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
                             : ''}
                         </div>
+                        {activeConv.autoReplyNextAttemptAt && (
+                          <div className="text-[11px] mt-1 opacity-90">
+                            {language === 'ar'
+                              ? `حماية تلقائية: ستتم إعادة المحاولة تلقائياً (محاولة ${activeConv.autoReplyRetries || 1} من ${MESSENGER_MAX_AUTO_REPLIES}) إن لم يبدأ الرد.`
+                              : `Automatic protection: the reply is retried automatically (attempt ${activeConv.autoReplyRetries || 1} of ${MESSENGER_MAX_AUTO_REPLIES}) if it does not start.`}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <Button

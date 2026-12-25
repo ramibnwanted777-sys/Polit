@@ -1,3 +1,6 @@
+/** Maximum automatic retries after the first deferred reply task for one customer message. */
+export const MESSENGER_MAX_AUTO_REPLIES = 3;
+
 export type MessengerReplyReasonCode =
   | 'ai_channel_off'
   | 'ai_paused'

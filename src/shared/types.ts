@@ -259,6 +259,16 @@ export interface Conversation {
   processingUpdatedAt?: string;
   /** Error captured if processing threw (may be absent if the worker was cancelled). */
   processingError?: string;
+  /** Persisted lock so only one Messenger auto-reply task runs at a time. */
+  replyLockId?: string;
+  /** ISO time when the persisted reply lock expires (recovery for a killed task). */
+  replyLockExpiresAt?: string;
+  /** Automatic retry attempt index scheduled or used for the latest customer message. */
+  autoReplyRetries?: number;
+  /** ISO time when the next automatic reply retry is due. */
+  autoReplyNextAttemptAt?: string;
+  /** ISO time when the last automatic reply attempt started. */
+  autoReplyLastAttemptAt?: string;
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];

@@ -133,10 +133,12 @@ import {
   getBusinessMessengerInbox,
   getStoreContext,
   markMessengerConversationRead,
+  processMessengerReplyTask,
   processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
   retryMessengerAiReply,
+  selectMessengerAutoReplyCandidate,
   setMessengerConversationAiPaused,
   upsertStoreContext,
 } from '../server/messengerService';
@@ -250,7 +252,59 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-25-messenger-deferred-reply-order-sync-2';
+const WORKER_BUILD_TAG = '2026-12-25-messenger-auto-retry-protection-3';
+
+// Schedules a signed internal Messenger reply task. With an execution context the
+// wait runs in waitUntil (after the response); without one (tests) it is awaited.
+async function scheduleInternalMessengerTask(
+  c: WorkerHonoContext,
+  params: {
+    businessId: string;
+    conversationId: string;
+    origin: string;
+    attempt: number;
+    kind: 'reply' | 'watchdog';
+    delayMs: number;
+  }
+): Promise<void> {
+  const delayMs = Math.max(0, Number(params.delayMs) || 0);
+  const task = (async () => {
+    const expiresAt = Date.now() + delayMs + 120_000;
+    const token = await createMessengerReplyTaskToken({
+      businessId: params.businessId,
+      conversationId: params.conversationId,
+      expiresAt,
+      attempt: params.attempt,
+      kind: params.kind,
+    });
+    if (!token) throw new Error('Internal task signing secret is missing.');
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    const res = await fetch(
+      new URL('/api/internal/messenger/process-reply', params.origin).toString(),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: params.businessId,
+          conversationId: params.conversationId,
+          expiresAt,
+          token,
+          attempt: params.attempt,
+          kind: params.kind,
+        }),
+      }
+    );
+    await res.text().catch(() => '');
+  })();
+  try {
+    c.executionCtx.waitUntil(task);
+  } catch {
+    // No execution context: wait so the scheduled retry really runs.
+    await task.catch(() => {});
+  }
+}
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -2917,12 +2971,51 @@ export function createWorkerApp() {
     const verified = await assertOwnedBusiness(c, c.req.query('businessId'));
     if (!verified.ok) return verified.response;
     const inbox = await getBusinessMessengerInbox(verified.businessId);
-    return c.json({
+    const response = c.json({
       ok: true,
       customers: inbox.customers,
       conversations: inbox.conversations,
       updatedAt: inbox.updatedAt,
     });
+    // Safety net: if a scheduled automatic retry task was lost (host restart or
+    // dropped request), resume the overdue retry while the merchant polls the inbox.
+    type InboxConversation = (typeof inbox.conversations)[number];
+    const due = inbox.conversations
+      .map((conv) => ({ conv, candidate: selectMessengerAutoReplyCandidate(conv) }))
+      .filter(
+        (entry): entry is { conv: InboxConversation; candidate: { attempt: number } } =>
+          entry.candidate !== null
+      );
+    if (due.length > 0) {
+      const origin = new URL(c.req.url).origin;
+      const businessId = verified.businessId;
+      const sweep = (async () => {
+        for (const entry of due) {
+          await processMessengerReplyTask({
+            businessId,
+            conversationId: entry.conv.id,
+            origin,
+            attempt: entry.candidate.attempt,
+            kind: 'watchdog',
+            scheduleTask: (task) =>
+              scheduleInternalMessengerTask(c, {
+                businessId,
+                conversationId: entry.conv.id,
+                origin,
+                attempt: task.attempt,
+                kind: task.kind,
+                delayMs: task.delayMs,
+              }),
+          }).catch(() => {});
+        }
+      })();
+      try {
+        c.executionCtx.waitUntil(sweep);
+      } catch {
+        // No execution context (tests): the sweep runs best-effort.
+      }
+    }
+    return response;
   });
 
   // Shows recent Messenger webhook deliveries for the store's connected Page so a
@@ -3380,29 +3473,52 @@ export function createWorkerApp() {
       conversationId?: string;
       expiresAt?: number;
       token?: string;
+      attempt?: number;
+      kind?: string;
     }>(c);
     const businessId = (body.businessId || '').trim();
     const conversationId = (body.conversationId || '').trim();
     const expiresAt = Number(body.expiresAt || 0);
     const token = String(body.token || '');
+    const attempt = Math.max(0, Math.min(10, Math.floor(Number(body.attempt) || 0)));
+    const kind: 'reply' | 'watchdog' = body.kind === 'watchdog' ? 'watchdog' : 'reply';
     const valid = await verifyMessengerReplyTaskToken({
       businessId,
       conversationId,
       expiresAt,
       token,
+      attempt,
+      kind,
     }).catch(() => false);
     if (!valid) {
       return c.json({ ok: false, error: 'Invalid or expired internal task token.' }, 401);
     }
+    const origin = new URL(c.req.url).origin;
     try {
-      const result = await retryMessengerAiReply({
+      const result = await processMessengerReplyTask({
         businessId,
         conversationId,
-        origin: new URL(c.req.url).origin,
+        origin,
+        attempt,
+        kind,
+        scheduleTask: (task) =>
+          scheduleInternalMessengerTask(c, {
+            businessId,
+            conversationId,
+            origin,
+            attempt: task.attempt,
+            kind: task.kind,
+            delayMs: task.delayMs,
+          }),
       });
       return c.json({
         ok: result.ok,
         alreadyReplied: result.alreadyReplied === true,
+        skipped: result.skipped === true,
+        retryable: result.retryable,
+        exhausted: result.exhausted === true,
+        attempt: result.attempt,
+        scheduled: result.scheduled,
         error: result.error,
       });
     } catch (err) {
@@ -3513,24 +3629,71 @@ export function createWorkerApp() {
         let keepAliveRegistered = false;
         const summary = await processMetaMessengerWebhookPayload(body, {
           origin,
-          deferReply: async ({ businessId, conversationId }) => {
-            const expiresAt = Date.now() + 120_000;
-            const token = await createMessengerReplyTaskToken({
+          deferReply: async ({ businessId, conversationId, origin: taskOrigin, watchdogDelayMs }) => {
+            const replyExpiresAt = Date.now() + 120_000;
+            const replyToken = await createMessengerReplyTaskToken({
               businessId,
               conversationId,
-              expiresAt,
+              expiresAt: replyExpiresAt,
+              attempt: 0,
+              kind: 'reply',
             });
-            if (!token) throw new Error('Internal task signing secret is missing.');
-            const task = fetch(new URL('/api/internal/messenger/process-reply', origin).toString(), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ businessId, conversationId, expiresAt, token }),
-            })
-              .then((res) => res.text().catch(() => ''))
-              .catch(() => '');
-            replyTasks.push(task);
+            if (!replyToken) throw new Error('Internal task signing secret is missing.');
+            // Watchdog: if the reply task is dropped or never starts, this task
+            // checks the conversation shortly after and starts the reply itself.
+            const watchdogDelay = Math.max(0, watchdogDelayMs);
+            const watchdogExpiresAt = Date.now() + watchdogDelay + 120_000;
+            const watchdogToken = await createMessengerReplyTaskToken({
+              businessId,
+              conversationId,
+              expiresAt: watchdogExpiresAt,
+              attempt: 1,
+              kind: 'watchdog',
+            });
+            if (!watchdogToken) throw new Error('Internal task signing secret is missing.');
+            const postTask = async (
+              payload: Record<string, unknown>,
+              delayMs: number
+            ): Promise<void> => {
+              if (delayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+              }
+              const res = await fetch(
+                new URL('/api/internal/messenger/process-reply', taskOrigin).toString(),
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                }
+              );
+              await res.text().catch(() => '');
+            };
+            const replyTask = postTask(
+              {
+                businessId,
+                conversationId,
+                expiresAt: replyExpiresAt,
+                token: replyToken,
+                attempt: 0,
+                kind: 'reply',
+              },
+              0
+            ).catch(() => '');
+            const watchdogTask = postTask(
+              {
+                businessId,
+                conversationId,
+                expiresAt: watchdogExpiresAt,
+                token: watchdogToken,
+                attempt: 1,
+                kind: 'watchdog',
+              },
+              watchdogDelay
+            ).catch(() => '');
+            replyTasks.push(replyTask, watchdogTask);
             try {
-              c.executionCtx.waitUntil(task);
+              c.executionCtx.waitUntil(replyTask);
+              c.executionCtx.waitUntil(watchdogTask);
               keepAliveRegistered = true;
             } catch {
               // No execution context (tests): awaited below before returning.

@@ -17,7 +17,9 @@ import type { AiSettings, BusinessKnowledge, Product } from '../shared/types';
 
 test('Worker webhook: stores the message, defers the AI reply to the internal task, and sends it', async () => {
   const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  const prevWatchdog = process.env['MESSENGER_REPLY_WATCHDOG_MS'];
   process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  process.env['MESSENGER_REPLY_WATCHDOG_MS'] = '60';
   const originalFetch = globalThis.fetch;
   resetPlatformAiForTest();
   resetInMemoryServerStoreForTest();
@@ -228,5 +230,7 @@ test('Worker webhook: stores the message, defers the AI reply to the internal ta
     globalThis.fetch = originalFetch;
     if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
     else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+    if (prevWatchdog === undefined) delete process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+    else process.env['MESSENGER_REPLY_WATCHDOG_MS'] = prevWatchdog;
   }
 });

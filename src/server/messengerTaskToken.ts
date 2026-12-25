@@ -3,6 +3,8 @@ import { getEnvVar } from './runtimeEnv';
 // Signs the short-lived internal task that asks the Worker to generate and send
 // a Messenger AI reply in its own invocation (same path as the manual retry).
 
+export type MessengerReplyTaskKind = 'reply' | 'watchdog';
+
 function getTaskSecret(): string {
   const secret = (getEnvVar('API_KEY_ENCRYPTION_SECRET') || '').trim();
   return secret.length >= 16 ? secret : '';
@@ -26,18 +28,45 @@ async function sign(payload: string, secret: string): Promise<string> {
   return toHex(new Uint8Array(sig));
 }
 
-function payloadFor(businessId: string, conversationId: string, expiresAt: number): string {
-  return `messenger-reply:${businessId}:${conversationId}:${expiresAt}`;
+function normalizeTaskKind(value: unknown): MessengerReplyTaskKind {
+  return value === 'watchdog' ? 'watchdog' : 'reply';
+}
+
+function normalizeAttempt(value: unknown): number {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(n, 10);
+}
+
+function payloadFor(
+  businessId: string,
+  conversationId: string,
+  expiresAt: number,
+  attempt: number,
+  kind: MessengerReplyTaskKind
+): string {
+  return `messenger-reply:${businessId}:${conversationId}:${expiresAt}:${attempt}:${kind}`;
 }
 
 export async function createMessengerReplyTaskToken(params: {
   businessId: string;
   conversationId: string;
   expiresAt: number;
+  attempt?: number;
+  kind?: MessengerReplyTaskKind;
 }): Promise<string | null> {
   const secret = getTaskSecret();
   if (!secret) return null;
-  return sign(payloadFor(params.businessId, params.conversationId, params.expiresAt), secret);
+  return sign(
+    payloadFor(
+      params.businessId,
+      params.conversationId,
+      params.expiresAt,
+      normalizeAttempt(params.attempt),
+      normalizeTaskKind(params.kind)
+    ),
+    secret
+  );
 }
 
 export async function verifyMessengerReplyTaskToken(params: {
@@ -45,6 +74,8 @@ export async function verifyMessengerReplyTaskToken(params: {
   conversationId: string;
   expiresAt: number;
   token: string;
+  attempt?: number;
+  kind?: MessengerReplyTaskKind;
 }): Promise<boolean> {
   const secret = getTaskSecret();
   if (!secret || !params.token) return false;
@@ -52,7 +83,13 @@ export async function verifyMessengerReplyTaskToken(params: {
   if (!Number.isFinite(params.expiresAt) || params.expiresAt < now) return false;
   if (params.expiresAt > now + 10 * 60_000) return false;
   const expected = await sign(
-    payloadFor(params.businessId, params.conversationId, params.expiresAt),
+    payloadFor(
+      params.businessId,
+      params.conversationId,
+      params.expiresAt,
+      normalizeAttempt(params.attempt),
+      normalizeTaskKind(params.kind)
+    ),
     secret
   );
   const provided = params.token.trim().toLowerCase();

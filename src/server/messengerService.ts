@@ -12,10 +12,12 @@ import type {
 } from '../shared/types';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import {
+  MESSENGER_MAX_AUTO_REPLIES,
   formatMessengerReplyReasonAr,
   mapSubscriptionFailureCode,
   type MessengerReplyReasonCode,
 } from '../shared/messengerReplyReasons';
+import { getEnvVar } from './runtimeEnv';
 import {
   claimWebhookEvent,
   completeWebhookEvent,
@@ -141,6 +143,126 @@ export async function getStoreContext(businessId: string): Promise<SyncedStoreCo
 
 const inboxCache = new Map<string, { expiresAt: number; data: BusinessMessengerInbox }>();
 const INBOX_CACHE_TTL_MS = 30_000;
+
+// ── Automatic Messenger reply protection ────────────────────────────────────
+// A deferred reply task can be dropped or killed by the host. The webhook queues
+// a watchdog task, every failed task schedules a bounded automatic retry, and a
+// persisted lock plus the already-replied check stop duplicate replies.
+const REPLY_LOCK_TTL_MS = 45_000;
+const DEFAULT_WATCHDOG_DELAY_MS = 8_000;
+const DEFAULT_AUTO_RETRY_DELAYS_MS = [4_000, 10_000, 20_000];
+const NON_RETRYABLE_REPLY_CODES = new Set<string>([
+  'ai_channel_off',
+  'ai_paused',
+  'subscription_pending_payment',
+  'subscription_suspended',
+  'subscription_expired',
+  'subscription_cancelled',
+  'subscription_inactive',
+  'subscription_business_suspended',
+]);
+
+export function getMessengerReplyWatchdogDelayMs(): number {
+  const raw = Number(getEnvVar('MESSENGER_REPLY_WATCHDOG_MS'));
+  if (Number.isFinite(raw) && raw >= 0) return Math.min(raw, 60_000);
+  return DEFAULT_WATCHDOG_DELAY_MS;
+}
+
+function getMessengerAutoRetryDelaysMs(override?: number[]): number[] {
+  if (override && override.length > 0) return override;
+  const raw = getEnvVar('MESSENGER_AUTO_RETRY_DELAYS_MS');
+  if (raw) {
+    const parsed = raw
+      .split(',')
+      .map((v) => Number(v.trim()))
+      .filter((v) => Number.isFinite(v) && v >= 0);
+    if (parsed.length > 0) return parsed;
+  }
+  return DEFAULT_AUTO_RETRY_DELAYS_MS;
+}
+
+function findLastCustomerMessageIndex(conv: Conversation): number {
+  for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
+    if (conv.messages[i].senderType === 'customer') return i;
+  }
+  return -1;
+}
+
+function hasNonFailedAgentReplyAfter(conv: Conversation, index: number): boolean {
+  return conv.messages
+    .slice(index + 1)
+    .some(
+      (m) =>
+        (m.senderType === 'ai' || m.senderType === 'human') && m.deliveryStatus !== 'failed'
+    );
+}
+
+function isReplyLockActive(conv: Conversation, nowMs = Date.now()): boolean {
+  if (!conv.replyLockId || !conv.replyLockExpiresAt) return false;
+  const expires = Date.parse(conv.replyLockExpiresAt);
+  return Number.isFinite(expires) && expires > nowMs;
+}
+
+function setReplyLock(conv: Conversation, nowMs = Date.now()): string {
+  const lockId = `lock_${randomHex(6)}`;
+  conv.replyLockId = lockId;
+  conv.replyLockExpiresAt = new Date(nowMs + REPLY_LOCK_TTL_MS).toISOString();
+  return lockId;
+}
+
+function clearReplyLock(conv: Conversation): void {
+  if (conv.replyLockId) delete conv.replyLockId;
+  if (conv.replyLockExpiresAt) delete conv.replyLockExpiresAt;
+}
+
+function clearReplyAutoState(conv: Conversation, nowIso = new Date().toISOString()): void {
+  if (conv.lastError) delete conv.lastError;
+  if (conv.lastErrorCode) delete conv.lastErrorCode;
+  if (conv.processingError) delete conv.processingError;
+  if (conv.autoReplyRetries !== undefined) delete conv.autoReplyRetries;
+  if (conv.autoReplyNextAttemptAt) delete conv.autoReplyNextAttemptAt;
+  clearReplyLock(conv);
+  conv.processingStep = 'completed';
+  conv.processingUpdatedAt = nowIso;
+}
+
+/** Picks a conversation whose automatic retry task was lost, so the server can resume it. */
+export function selectMessengerAutoReplyCandidate(
+  conv: Conversation,
+  nowMs = Date.now()
+): { attempt: number } | null {
+  if (conv.channel !== 'messenger' || conv.aiPaused) return null;
+  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
+  if (lastCustomerIndex < 0) return null;
+  if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) return null;
+  if (isReplyLockActive(conv, nowMs)) return null;
+  if (conv.lastErrorCode && NON_RETRYABLE_REPLY_CODES.has(conv.lastErrorCode)) return null;
+  const attempt = Math.floor(Number(conv.autoReplyRetries) || 0);
+  if (attempt < 1 || attempt > MESSENGER_MAX_AUTO_REPLIES) return null;
+  const dueAt = conv.autoReplyNextAttemptAt ? Date.parse(conv.autoReplyNextAttemptAt) : NaN;
+  if (!Number.isFinite(dueAt) || dueAt > nowMs) return null;
+  return { attempt };
+}
+
+export type MessengerReplyTaskKind = 'reply' | 'watchdog';
+
+export interface MessengerReplyTaskScheduleInput {
+  kind: MessengerReplyTaskKind;
+  attempt: number;
+  delayMs: number;
+}
+
+export interface MessengerReplyTaskResult {
+  ok: boolean;
+  alreadyReplied?: boolean;
+  skipped?: boolean;
+  retryable?: boolean;
+  exhausted?: boolean;
+  error?: string;
+  attempt: number;
+  scheduled?: MessengerReplyTaskScheduleInput;
+  conversation?: Conversation;
+}
 
 export async function getBusinessMessengerInbox(
   businessId: string
@@ -892,6 +1014,7 @@ export interface MessengerWebhookOptions {
     businessId: string;
     conversationId: string;
     origin: string;
+    watchdogDelayMs: number;
   }) => Promise<void> | void;
 }
 
@@ -1054,6 +1177,21 @@ export async function processMetaMessengerWebhookPayload(
         conv.status = 'open';
         conv.updatedAt = new Date().toISOString();
         inbox.updatedAt = conv.updatedAt;
+        // Fresh customer message: clear old reply errors and arm the auto-retry
+        // watchdog (attempt 1 becomes due if the deferred reply never starts).
+        const queuedAtMs = Date.now();
+        conv.processingStep = 'queued';
+        delete conv.processingStartedAt;
+        conv.processingUpdatedAt = new Date(queuedAtMs).toISOString();
+        delete conv.processingError;
+        delete conv.lastError;
+        delete conv.lastErrorCode;
+        delete conv.autoReplyLastAttemptAt;
+        conv.autoReplyRetries = 1;
+        conv.autoReplyNextAttemptAt = new Date(
+          queuedAtMs + getMessengerReplyWatchdogDelayMs()
+        ).toISOString();
+        if (!isReplyLockActive(conv, queuedAtMs)) clearReplyLock(conv);
         inbox.conversations.sort(
           (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
         );
@@ -1097,6 +1235,7 @@ export async function processMetaMessengerWebhookPayload(
             businessId,
             conversationId: conv.id,
             origin: publicBaseUrl,
+            watchdogDelayMs: getMessengerReplyWatchdogDelayMs(),
           });
           summary.deferredReplies = (summary.deferredReplies || 0) + 1;
           continue;
@@ -1114,6 +1253,11 @@ export async function processMetaMessengerWebhookPayload(
         try {
         const markStep = async (step: string, error?: string) => {
           conv.processingStep = step;
+          if (step === 'started') {
+            // Inline processing owns the reply now; stop pending auto retries.
+            delete conv.autoReplyRetries;
+            delete conv.autoReplyNextAttemptAt;
+          }
           if (step === 'started' || !conv.processingStartedAt) {
             conv.processingStartedAt = new Date().toISOString();
           }
@@ -1384,6 +1528,8 @@ export async function processMetaMessengerWebhookPayload(
 
 const retryInFlight = new Set<string>();
 
+const RETRY_IN_PROGRESS_ERROR = 'A retry for this conversation is already in progress.';
+
 export async function retryMessengerAiReply(params: {
   businessId: string;
   conversationId: string;
@@ -1398,12 +1544,33 @@ export async function retryMessengerAiReply(params: {
 }> {
   const retryKey = `${params.businessId}:${params.conversationId}`;
   if (retryInFlight.has(retryKey)) {
-    return { ok: false, error: 'A retry for this conversation is already in progress.' };
+    return { ok: false, error: RETRY_IN_PROGRESS_ERROR };
   }
   retryInFlight.add(retryKey);
+  let lockId: string | undefined;
+  let lockInbox: BusinessMessengerInbox | undefined;
   try {
+    // Persisted lock works across Worker isolates: a manual retry must not run
+    // while an automatic task is generating, and a stale lock expires on its own.
+    const lockCandidate = await getBusinessMessengerInbox(params.businessId);
+    const lockConv = lockCandidate.conversations.find((c) => c.id === params.conversationId);
+    if (lockConv && isReplyLockActive(lockConv)) {
+      return { ok: false, error: RETRY_IN_PROGRESS_ERROR };
+    }
+    if (lockConv) {
+      lockId = setReplyLock(lockConv);
+      lockInbox = lockCandidate;
+      await saveBusinessMessengerInbox(lockCandidate);
+    }
     return await retryMessengerAiReplyUnlocked(params);
   } finally {
+    if (lockId && lockInbox) {
+      const conv = lockInbox.conversations.find((c) => c.id === params.conversationId);
+      if (conv && conv.replyLockId === lockId) {
+        clearReplyLock(conv);
+        await saveBusinessMessengerInbox(lockInbox).catch(() => {});
+      }
+    }
     retryInFlight.delete(retryKey);
   }
 }
@@ -1424,29 +1591,22 @@ async function retryMessengerAiReplyUnlocked(params: {
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.' };
 
-  let lastCustomerIndex = -1;
-  for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
-    if (conv.messages[i].senderType === 'customer') {
-      lastCustomerIndex = i;
-      break;
-    }
-  }
+  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
   if (lastCustomerIndex < 0) {
     return { ok: false, error: 'No customer message found in this conversation.' };
   }
-  const alreadyReplied = conv.messages
-    .slice(lastCustomerIndex + 1)
-    .some(
-      (m) =>
-        (m.senderType === 'ai' || m.senderType === 'human') &&
-        m.deliveryStatus !== 'failed'
-    );
+  const alreadyReplied = hasNonFailedAgentReplyAfter(conv, lastCustomerIndex);
   if (alreadyReplied) {
-    if (conv.lastError || conv.lastErrorCode) {
-      conv.lastError = undefined;
-      conv.lastErrorCode = undefined;
-      await saveBusinessMessengerInbox(inbox);
-    }
+    const hadState = Boolean(
+      conv.lastError ||
+        conv.lastErrorCode ||
+        conv.autoReplyRetries ||
+        conv.autoReplyNextAttemptAt ||
+        conv.replyLockId ||
+        (conv.processingStep && conv.processingStep !== 'completed')
+    );
+    clearReplyAutoState(conv);
+    if (hadState) await saveBusinessMessengerInbox(inbox);
     return { ok: true, alreadyReplied: true, conversation: conv };
   }
 
@@ -1460,6 +1620,8 @@ async function retryMessengerAiReplyUnlocked(params: {
     const skipReason = formatMessengerReplyReasonAr(code);
     conv.lastError = skipReason;
     conv.lastErrorCode = code;
+    conv.processingStep = code;
+    conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInbox(inbox);
     return { ok: false, error: skipReason, conversation: conv };
   }
@@ -1471,9 +1633,22 @@ async function retryMessengerAiReplyUnlocked(params: {
     const message = formatMessengerReplyReasonAr(code, detail);
     conv.lastError = message;
     conv.lastErrorCode = code;
+    conv.processingStep = code;
+    conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInbox(inbox);
     return { ok: false, error: message, conversation: conv };
   }
+
+  // The reply is really starting now: refresh the visible processing step and
+  // drop the previous failure text until this attempt produces a new result.
+  const startedIso = new Date().toISOString();
+  conv.processingStep = 'generation';
+  conv.processingStartedAt = startedIso;
+  conv.processingUpdatedAt = startedIso;
+  delete conv.processingError;
+  delete conv.lastError;
+  delete conv.lastErrorCode;
+  await saveBusinessMessengerInbox(inbox);
 
   const customerMsg = conv.messages[lastCustomerIndex];
   const knowledge =
@@ -1534,6 +1709,9 @@ async function retryMessengerAiReplyUnlocked(params: {
     const err = aiResult.error || 'AI service unavailable for auto-reply.';
     conv.lastError = formatMessengerReplyReasonAr('ai_provider_failed', err);
     conv.lastErrorCode = 'ai_provider_failed';
+    conv.processingStep = 'ai_failed';
+    conv.processingError = err;
+    conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInbox(inbox);
     return { ok: false, error: err, conversation: conv };
   }
@@ -1541,6 +1719,23 @@ async function retryMessengerAiReplyUnlocked(params: {
   const recipientPsid = conv.externalParticipantId || '';
   const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
   const publicBaseUrl = resolvePublicBaseUrl(params.origin);
+
+  // Final duplicate guard: another invocation may have sent the reply while this
+  // one was generating. Never send a second AI reply for the same message.
+  const freshInbox = await getBusinessMessengerInbox(params.businessId);
+  const freshConv = freshInbox.conversations.find((c) => c.id === params.conversationId);
+  if (freshConv) {
+    const freshIdx = findLastCustomerMessageIndex(freshConv);
+    if (freshIdx >= 0 && hasNonFailedAgentReplyAfter(freshConv, freshIdx)) {
+      clearReplyAutoState(freshConv);
+      await saveBusinessMessengerInbox(freshInbox);
+      return { ok: true, alreadyReplied: true, conversation: freshConv };
+    }
+  }
+
+  conv.processingStep = 'sending_reply';
+  conv.processingUpdatedAt = new Date().toISOString();
+  await saveBusinessMessengerInbox(inbox);
   const sendOutcome = await recordAndSendMessengerReply({
     businessId: params.businessId,
     recipientPsid,
@@ -1550,6 +1745,8 @@ async function retryMessengerAiReplyUnlocked(params: {
     providerUsed: aiResult.providerUsed,
     explanation: 'Automated Messenger reply regenerated for the latest customer message.',
   });
+  const finalInbox = sendOutcome.inbox || inbox;
+  const finalConv = sendOutcome.conversation || conv;
   let imageErrors: string[] = [];
   if (sendOutcome.ok && recipientPsid) {
     const imageOutcome = await sendRecommendedMessengerImages({
@@ -1559,20 +1756,261 @@ async function retryMessengerAiReplyUnlocked(params: {
       customerMessage: customerMsg.text,
       products: storeCtx?.products,
       showProductImages,
-      inbox: sendOutcome.inbox,
-      conversation: sendOutcome.conversation,
+      inbox: finalInbox,
+      conversation: finalConv,
       baseUrl: publicBaseUrl,
     });
     imageErrors = imageOutcome.errors;
+  }
+  if (sendOutcome.ok) {
+    // Text was delivered; keep an image error visible but never re-send the text.
+    const imageErrorCode = /^image_/.test(finalConv.lastErrorCode || '')
+      ? finalConv.lastErrorCode
+      : undefined;
+    const imageErrorText = imageErrorCode ? finalConv.lastError : undefined;
+    clearReplyAutoState(finalConv);
+    if (imageErrorCode) {
+      finalConv.lastErrorCode = imageErrorCode;
+      if (imageErrorText) finalConv.lastError = imageErrorText;
+    }
+    await saveBusinessMessengerInbox(finalInbox);
+  } else {
+    finalConv.processingStep = 'send_failed';
+    finalConv.processingError = sendOutcome.error || 'Messenger send failed.';
+    finalConv.processingUpdatedAt = new Date().toISOString();
+    await saveBusinessMessengerInbox(finalInbox);
   }
   return {
     ok: sendOutcome.ok,
     text: aiResult.text,
     providerUsed: aiResult.providerUsed,
     error: sendOutcome.error || imageErrors[0],
-    conversation: sendOutcome.conversation,
+    conversation: finalConv,
   };
 }
+
+/**
+ * Runs one automatic Messenger reply task and guards it with the persisted lock.
+ * On a retryable failure it schedules the next bounded retry; when replies were
+ * already sent it stops so the customer never gets a duplicate answer.
+ */
+export async function processMessengerReplyTask(params: {
+  businessId: string;
+  conversationId: string;
+  origin?: string;
+  attempt: number;
+  kind: MessengerReplyTaskKind;
+  scheduleTask?: (task: MessengerReplyTaskScheduleInput) => Promise<void> | void;
+  retryDelaysMs?: number[];
+}): Promise<MessengerReplyTaskResult> {
+  const attempt = Math.max(0, Math.min(10, Math.floor(Number(params.attempt) || 0)));
+  const inbox = await getBusinessMessengerInbox(params.businessId);
+  const conv = inbox.conversations.find((c) => c.id === params.conversationId);
+  if (!conv) return { ok: false, error: 'Conversation not found.', attempt };
+
+  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
+  if (lastCustomerIndex < 0) {
+    return { ok: false, error: 'No customer message found in this conversation.', attempt };
+  }
+  if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) {
+    clearReplyAutoState(conv);
+    await saveBusinessMessengerInbox(inbox);
+    return { ok: true, alreadyReplied: true, attempt, conversation: conv };
+  }
+
+  const nowMs = Date.now();
+  const retryDelays = getMessengerAutoRetryDelaysMs(params.retryDelaysMs);
+  const schedule = async (task: MessengerReplyTaskScheduleInput): Promise<boolean> => {
+    if (!params.scheduleTask) return false;
+    try {
+      await params.scheduleTask(task);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Another invocation is generating/sending right now. Wait for its lock to
+  // expire instead of generating a second reply.
+  if (isReplyLockActive(conv, nowMs)) {
+    const lockExpires = Date.parse(conv.replyLockExpiresAt || '');
+    const waitMs = Math.max(500, (Number.isFinite(lockExpires) ? lockExpires - nowMs : 1000) + 500);
+    const pendingAt = conv.autoReplyNextAttemptAt ? Date.parse(conv.autoReplyNextAttemptAt) : NaN;
+    const hasFuturePending = Number.isFinite(pendingAt) && pendingAt > nowMs + 250;
+    const watchdogAttempt = attempt > 0 ? attempt : Math.max(1, Number(conv.autoReplyRetries) || 1);
+    if (!hasFuturePending && watchdogAttempt <= MESSENGER_MAX_AUTO_REPLIES) {
+      conv.autoReplyRetries = watchdogAttempt;
+      conv.autoReplyNextAttemptAt = new Date(nowMs + waitMs).toISOString();
+      await saveBusinessMessengerInbox(inbox);
+      const task: MessengerReplyTaskScheduleInput = {
+        kind: 'watchdog',
+        attempt: watchdogAttempt,
+        delayMs: waitMs,
+      };
+      const scheduled = await schedule(task);
+      if (!scheduled) {
+        delete conv.autoReplyNextAttemptAt;
+        await saveBusinessMessengerInbox(inbox).catch(() => {});
+      }
+      return {
+        ok: false,
+        skipped: true,
+        error: 'A reply is already running for this conversation.',
+        attempt,
+        scheduled: scheduled ? task : undefined,
+        conversation: conv,
+      };
+    }
+    return {
+      ok: false,
+      skipped: true,
+      error: 'A reply is already running for this conversation.',
+      attempt,
+      conversation: conv,
+    };
+  }
+
+  // A newer retry is already queued for this message: do not start a parallel one.
+  const queuedAt = conv.autoReplyNextAttemptAt ? Date.parse(conv.autoReplyNextAttemptAt) : NaN;
+  if (attempt > 0 && Number.isFinite(queuedAt) && queuedAt > nowMs + 500) {
+    return { ok: false, skipped: true, error: 'A retry is already scheduled.', attempt, conversation: conv };
+  }
+
+  if (attempt > MESSENGER_MAX_AUTO_REPLIES) {
+    clearReplyLock(conv);
+    delete conv.autoReplyNextAttemptAt;
+    conv.processingStep = 'failed';
+    conv.processingUpdatedAt = new Date(nowMs).toISOString();
+    await saveBusinessMessengerInbox(inbox);
+    return {
+      ok: false,
+      retryable: false,
+      exhausted: true,
+      error: conv.lastError || 'Automatic reply retries were exhausted.',
+      attempt,
+      conversation: conv,
+    };
+  }
+
+  const startedIso = new Date(nowMs).toISOString();
+  setReplyLock(conv, nowMs);
+  delete conv.autoReplyNextAttemptAt;
+  if (attempt > 0) conv.autoReplyRetries = attempt;
+  conv.autoReplyLastAttemptAt = startedIso;
+  conv.processingStep = 'generation';
+  conv.processingStartedAt = startedIso;
+  conv.processingUpdatedAt = startedIso;
+  delete conv.processingError;
+  delete conv.lastError;
+  delete conv.lastErrorCode;
+  await saveBusinessMessengerInbox(inbox);
+
+  let result: { ok: boolean; alreadyReplied?: boolean; error?: string; conversation?: Conversation };
+  try {
+    result = await retryMessengerAiReplyUnlocked({
+      businessId: params.businessId,
+      conversationId: params.conversationId,
+      origin: params.origin,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Reply processing failed.';
+    conv.lastErrorCode = 'processing_interrupted';
+    conv.lastError = formatMessengerReplyReasonAr('processing_interrupted', detail);
+    conv.processingStep = 'interrupted';
+    conv.processingError = detail;
+    conv.processingUpdatedAt = new Date().toISOString();
+    await saveBusinessMessengerInbox(inbox).catch(() => {});
+    result = { ok: false, error: detail };
+  }
+
+  const currentConv = inbox.conversations.find((c) => c.id === params.conversationId) || conv;
+  if (result.ok) {
+    const imageErrorCode = /^image_/.test(currentConv.lastErrorCode || '')
+      ? currentConv.lastErrorCode
+      : undefined;
+    const imageErrorText = imageErrorCode ? currentConv.lastError : undefined;
+    clearReplyAutoState(currentConv);
+    if (imageErrorCode) {
+      // Reply text was delivered; do not auto-retry the text because of an image issue.
+      currentConv.lastErrorCode = imageErrorCode;
+      if (imageErrorText) currentConv.lastError = imageErrorText;
+    }
+    await saveBusinessMessengerInbox(inbox);
+    return {
+      ok: true,
+      alreadyReplied: result.alreadyReplied,
+      attempt,
+      conversation: currentConv,
+    };
+  }
+
+  const errorDetail =
+    result.error || currentConv.processingError || currentConv.lastError || 'AI reply failed.';
+  if (currentConv.lastErrorCode && NON_RETRYABLE_REPLY_CODES.has(currentConv.lastErrorCode)) {
+    clearReplyLock(currentConv);
+    delete currentConv.autoReplyRetries;
+    delete currentConv.autoReplyNextAttemptAt;
+    currentConv.processingStep = currentConv.lastErrorCode;
+    currentConv.processingUpdatedAt = new Date().toISOString();
+    await saveBusinessMessengerInbox(inbox);
+    return {
+      ok: false,
+      retryable: false,
+      error: errorDetail,
+      attempt,
+      conversation: currentConv,
+    };
+  }
+  if (!currentConv.lastError || !currentConv.lastErrorCode) {
+    currentConv.lastErrorCode = 'processing_interrupted';
+    currentConv.lastError = formatMessengerReplyReasonAr('processing_interrupted', errorDetail);
+    currentConv.processingStep = 'interrupted';
+    currentConv.processingError = errorDetail;
+    currentConv.processingUpdatedAt = new Date().toISOString();
+  }
+  clearReplyLock(currentConv);
+
+  if (attempt >= MESSENGER_MAX_AUTO_REPLIES) {
+    delete currentConv.autoReplyNextAttemptAt;
+    currentConv.processingStep = 'failed';
+    currentConv.processingError = currentConv.processingError || errorDetail;
+    currentConv.processingUpdatedAt = new Date().toISOString();
+    await saveBusinessMessengerInbox(inbox);
+    return {
+      ok: false,
+      retryable: true,
+      exhausted: true,
+      error: errorDetail,
+      attempt,
+      conversation: currentConv,
+    };
+  }
+
+  const nextAttempt = attempt + 1;
+  const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)] ?? 5_000;
+  currentConv.autoReplyRetries = nextAttempt;
+  currentConv.autoReplyNextAttemptAt = new Date(Date.now() + delayMs).toISOString();
+  currentConv.processingStep = 'auto_retry_scheduled';
+  currentConv.processingUpdatedAt = new Date().toISOString();
+  await saveBusinessMessengerInbox(inbox);
+  const nextTask: MessengerReplyTaskScheduleInput = { kind: 'reply', attempt: nextAttempt, delayMs };
+  const scheduled = await schedule(nextTask);
+  if (!scheduled) {
+    delete currentConv.autoReplyNextAttemptAt;
+    currentConv.processingStep = 'failed';
+    currentConv.processingUpdatedAt = new Date().toISOString();
+    await saveBusinessMessengerInbox(inbox).catch(() => {});
+  }
+  return {
+    ok: false,
+    retryable: true,
+    error: errorDetail,
+    attempt,
+    scheduled: scheduled ? nextTask : undefined,
+    conversation: currentConv,
+  };
+}
+
 
 export type IncomingMetaChannel = 'instagram' | 'whatsapp';
 
