@@ -582,7 +582,7 @@ export function buildConversationMemoryPrompt(memory: ConversationMemory | undef
     );
   }
   lines.push(
-    'Rules: NEVER ask again for any detail listed above. If the customer changes quantity, product, or address, accept the new value and update the draft. Do not repeat the product description unless the customer asks. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
+    'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
   );
   return lines.join('\n');
 }

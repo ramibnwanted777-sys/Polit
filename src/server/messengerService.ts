@@ -11,6 +11,8 @@ import type {
   Product,
 } from '../shared/types';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
+import { matchProductsBySpellingOrSku } from '../shared/messengerProductSelection';
+import { detectCustomerDialect } from '../shared/darijaEngine';
 import {
   MESSENGER_MAX_AUTO_REPLIES,
   formatMessengerReplyReasonAr,
@@ -570,17 +572,65 @@ function matchProductsInText(text: string | undefined, products: Product[] | und
   const folded = foldForMatch(text || '');
   const compact = compactForMatch(text || '');
   if (!folded.trim()) return [];
-  return (products ?? []).filter((p) => {
+  const matchedIds = new Set<string>();
+  for (const p of products ?? []) {
     const name = foldForMatch((p.name || '').trim());
     const compactName = compactForMatch(p.name || '');
     const sku = foldForMatch((p.sku || '').trim());
     const compactSku = compactForMatch(p.sku || '');
-    if (name.length >= 3 && folded.includes(name)) return true;
-    if (compactName.length >= 3 && compact.includes(compactName)) return true;
-    if (sku.length >= 3 && folded.includes(sku)) return true;
-    if (compactSku.length >= 3 && compact.includes(compactSku)) return true;
-    return false;
-  });
+    if (name.length >= 3 && folded.includes(name)) matchedIds.add(p.id);
+    else if (compactName.length >= 3 && compact.includes(compactName)) matchedIds.add(p.id);
+    else if (sku.length >= 3 && folded.includes(sku)) matchedIds.add(p.id);
+    else if (compactSku.length >= 3 && compact.includes(compactSku)) matchedIds.add(p.id);
+  }
+  for (const p of matchProductsBySpellingOrSku(text, products)) matchedIds.add(p.id);
+  return (products ?? []).filter((p) => matchedIds.has(p.id));
+}
+
+/** Detects an AI reply that promises or claims a product photo was sent. */
+function replyClaimsPhotoSent(text: string): boolean {
+  return /(ها\s*هي\s*الصور|هذي\s*الصور|هذه\s*الصور|الصور[ةه]\s*(تحت|قادم|فالطريق)|راه\s*صيفط|نبعثلك\s*الصور|تفضل\s*الصور|صيفط\s*لك\s*الصور|voici\s+(la\s+|une\s+)?photo|je\s+vous\s+envoie\s+(la\s+|une\s+)?photo|photo\s+envoy[ée]e|here\s+is\s+(the\s+|a\s+)?photo|sending\s+(you\s+)?(the\s+|a\s+)?photo|photo\s+(has\s+been\s+)?sent)/i.test(
+    text || ''
+  );
+}
+
+/** Short honest message when no product photo exists to back an AI photo claim. */
+function noProductPhotoNotice(customerMessage?: string): string {
+  const dialect = detectCustomerDialect(customerMessage || '');
+  if (dialect === 'french') return "Ce produit n'a pas de photo disponible pour le moment.";
+  if (dialect === 'english') return 'This product does not have a photo available right now.';
+  return 'هذا المنتج ما عندوش صورة متوفرة حالياً.';
+}
+
+/** Customer-facing notice when a product photo could not be sent to Messenger. */
+function productPhotoFailureNotice(customerMessage?: string): string {
+  const dialect = detectCustomerDialect(customerMessage || '');
+  if (dialect === 'french') return "Désolé, la photo du produit n'a pas pu être envoyée. Réessayez plus tard.";
+  if (dialect === 'english') return 'Sorry, the product photo could not be sent. Please try again later.';
+  return 'نعتذر، تعذر إرسال صورة المنتج الآن.';
+}
+
+/** If the reply claims a photo is sent but no product has a sendable photo, replace the claim. */
+function ensureHonestPhotoReply(params: {
+  replyText: string;
+  customerMessage?: string;
+  products: Product[] | undefined;
+  businessId: string;
+  baseUrl?: string;
+}): string {
+  if (!replyClaimsPhotoSent(params.replyText)) return params.replyText;
+  const selected = [
+    ...matchProductsInText(params.customerMessage, params.products),
+    ...matchProductsInText(params.replyText, params.products),
+  ];
+  const hasSendablePhoto = selected.some(
+    (p) => productImagePublicUrl(params.businessId, p, params.baseUrl) !== undefined
+  );
+  if (hasSendablePhoto) return params.replyText;
+  if (customerAskedForImage(params.customerMessage)) {
+    return noProductPhotoNotice(params.customerMessage);
+  }
+  return params.replyText;
 }
 
 /** Detects when the customer explicitly asks for a product photo/image. */
@@ -776,6 +826,36 @@ async function sendRecommendedMessengerImages(params: {
   if (result.errors.length === 0 && result.sent > 0) {
     conv.lastError = undefined;
     conv.lastErrorCode = undefined;
+    changed = true;
+  }
+  // A failed photo must be told to the customer, not silently dropped.
+  const hadPhotoSendFailure = result.errors.some((e) =>
+    e.startsWith('Product photo could not be sent')
+  );
+  if (hadPhotoSendFailure) {
+    const notice = productPhotoFailureNotice(params.customerMessage);
+    const noticeRes = await sendOfficialChannelMessage({
+      businessId: params.businessId,
+      channel: 'messenger',
+      recipientId: params.recipientPsid,
+      text: notice,
+    });
+    const noticeAt = new Date().toISOString();
+    conv.messages.push({
+      id: `msg_${Date.now()}_${randomHex(3)}`,
+      businessId: params.businessId,
+      conversationId: conv.id,
+      senderType: 'ai',
+      text: notice,
+      deliveryStatus: noticeRes.ok ? 'sent' : 'failed',
+      deliveryError: noticeRes.ok ? undefined : noticeRes.error,
+      idempotencyKey: noticeRes.externalMessageId,
+      providerUsed: 'platform_ai',
+      createdAt: noticeAt,
+    });
+    if (noticeRes.ok) conv.lastMessage = notice;
+    conv.updatedAt = noticeAt;
+    inbox.updatedAt = noticeAt;
     changed = true;
   }
   if (changed) {
@@ -1396,17 +1476,6 @@ export async function processMetaMessengerWebhookPayload(
         } catch {
           // Memory is best-effort and must never block the reply.
         }
-        const systemInstruction = buildGroundedSystemInstruction({
-          language: conversationLanguage,
-          products: storeCtx?.products ?? [],
-          knowledge,
-          aiSettings: storeCtx?.aiSettings,
-          deliveryAreas: storeCtx?.deliveryAreas,
-          customerMessage: rawText,
-          visualSearchContext,
-          conversationMemoryContext,
-        });
-
         const recentHistory = conv.messages
           .slice(0, -1)
           .filter((m) => m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
@@ -1415,6 +1484,17 @@ export async function processMetaMessengerWebhookPayload(
             role: (m.senderType === 'customer' ? 'user' : 'model') as 'user' | 'model',
             text: m.text,
           }));
+        const systemInstruction = buildGroundedSystemInstruction({
+          language: conversationLanguage,
+          products: storeCtx?.products ?? [],
+          knowledge,
+          aiSettings: storeCtx?.aiSettings,
+          deliveryAreas: storeCtx?.deliveryAreas,
+          customerMessage: rawText,
+          conversationHistory: recentHistory,
+          visualSearchContext,
+          conversationMemoryContext,
+        });
 
         await markStep('ai_generation');
         const aiResult = await generateMessengerAiReply({
@@ -1440,12 +1520,19 @@ export async function processMetaMessengerWebhookPayload(
         }
 
         const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
+        const replyText = ensureHonestPhotoReply({
+          replyText: aiResult.text,
+          customerMessage: rawText,
+          products: storeCtx?.products,
+          businessId,
+          baseUrl: publicBaseUrl,
+        });
         await markStep('sending_reply');
         const sendOutcome = await recordAndSendMessengerReply({
           businessId,
           recipientPsid: senderPsid,
           conversationId: conv.id,
-          text: aiResult.text,
+          text: replyText,
           senderType: 'ai',
           providerUsed: aiResult.providerUsed,
           explanation: visualSearchContext
@@ -1458,7 +1545,7 @@ export async function processMetaMessengerWebhookPayload(
           const imageOutcome = await sendRecommendedMessengerImages({
             businessId,
             recipientPsid: senderPsid,
-            replyText: aiResult.text,
+            replyText,
             customerMessage: rawText,
             products: storeCtx?.products,
             showProductImages,
@@ -1697,15 +1784,6 @@ async function retryMessengerAiReplyUnlocked(params: {
       // Memory is best-effort and must never block the reply.
     }
   }
-  const systemInstruction = buildGroundedSystemInstruction({
-    language: conversationLanguage,
-    products: storeCtx?.products ?? [],
-    knowledge,
-    aiSettings: storeCtx?.aiSettings,
-    deliveryAreas: storeCtx?.deliveryAreas,
-    customerMessage: customerMsg.text,
-    conversationMemoryContext,
-  });
   const recentHistory = conv.messages
     .slice(0, lastCustomerIndex)
     .filter((m) => m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
@@ -1714,6 +1792,16 @@ async function retryMessengerAiReplyUnlocked(params: {
       role: (m.senderType === 'customer' ? 'user' : 'model') as 'user' | 'model',
       text: m.text,
     }));
+  const systemInstruction = buildGroundedSystemInstruction({
+    language: conversationLanguage,
+    products: storeCtx?.products ?? [],
+    knowledge,
+    aiSettings: storeCtx?.aiSettings,
+    deliveryAreas: storeCtx?.deliveryAreas,
+    customerMessage: customerMsg.text,
+    conversationHistory: recentHistory,
+    conversationMemoryContext,
+  });
 
   const aiResult = await generateMessengerAiReply({
     businessId: params.businessId,
@@ -1736,6 +1824,13 @@ async function retryMessengerAiReplyUnlocked(params: {
   const recipientPsid = conv.externalParticipantId || '';
   const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
   const publicBaseUrl = resolvePublicBaseUrl(params.origin);
+  const replyText = ensureHonestPhotoReply({
+    replyText: aiResult.text,
+    customerMessage: customerMsg.text,
+    products: storeCtx?.products,
+    businessId: params.businessId,
+    baseUrl: publicBaseUrl,
+  });
 
   // Final duplicate guard: another invocation may have sent the reply while this
   // one was generating. Never send a second AI reply for the same message.
@@ -1757,7 +1852,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     businessId: params.businessId,
     recipientPsid,
     conversationId: conv.id,
-    text: aiResult.text,
+    text: replyText,
     senderType: 'ai',
     providerUsed: aiResult.providerUsed,
     explanation: 'Automated Messenger reply regenerated for the latest customer message.',
@@ -1769,7 +1864,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     const imageOutcome = await sendRecommendedMessengerImages({
       businessId: params.businessId,
       recipientPsid,
-      replyText: aiResult.text,
+      replyText,
       customerMessage: customerMsg.text,
       products: storeCtx?.products,
       showProductImages,
