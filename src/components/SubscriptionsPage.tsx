@@ -22,7 +22,7 @@ import type {
 } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
-import { evaluateResourceUsageThreshold } from '../shared/aiRouter';
+import { ADMIN_BYPASS_PLAN_ID, evaluateResourceUsageThreshold } from '../shared/aiRouter';
 import {
   auth,
   cancelBusinessSubscriptionInFirestore,
@@ -181,12 +181,17 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           ),
           loadSubscriptionHistoryFromFirestore(workspace.business.id).catch(() => []),
         ]);
-        if (subState?.subscription) {
+        const serverSub = (apiSubRes?.subscription as BusinessSubscriptionRecord | undefined) || null;
+        if (serverSub?.planId === ADMIN_BYPASS_PLAN_ID) {
+          // Admin accounts never pay: the server marks their store active.
+          setLiveSub(serverSub);
+          setDaysRemaining(apiSubRes?.daysRemaining ?? null);
+        } else if (subState?.subscription) {
           setLiveSub(subState.subscription);
           setDaysRemaining(subState.daysRemaining);
-        } else if (apiSubRes?.subscription) {
-          setLiveSub(apiSubRes.subscription);
-          setDaysRemaining(apiSubRes.daysRemaining ?? null);
+        } else if (serverSub) {
+          setLiveSub(serverSub);
+          setDaysRemaining(apiSubRes?.daysRemaining ?? null);
         }
         setPaymentRequests(reqsList);
         const serverHist = Array.isArray(apiSubRes?.history)
@@ -481,6 +486,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const currentPlanId = liveSub?.planId || workspace.subscription.plan;
   const subStatus = (liveSub?.status || workspace.subscription.status || 'pending_payment').toLowerCase();
+  const isAdminPlan = (liveSub?.planId || '') === ADMIN_BYPASS_PLAN_ID;
   const isExpired = liveSub
     ? Date.now() > new Date(liveSub.expiresAt).getTime() ||
       subStatus === 'expired' ||
@@ -585,8 +591,24 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         </div>
       )}
 
+      {/* Admin No-Payment Notice */}
+      {isAdminPlan && (
+        <div className="p-4 rounded-2xl border border-[#16A36A]/40 bg-[#ECFDF5] dark:bg-[#0E2A22] text-xs">
+          <div className="font-bold text-[#166534] dark:text-[#86EFAC]">
+            {language === 'ar'
+              ? 'حساب إدارة: الاشتراك مجاني وبدون دفع'
+              : 'Admin account: subscription is free, no payment needed'}
+          </div>
+          <div className="text-[#166534]/80 dark:text-[#A7F3D0] mt-0.5">
+            {language === 'ar'
+              ? 'كل الميزات والحدود مفتوحة تلقائياً لحساب الإدارة. لا تحتاج إلى اختيار باقة أو إرسال إثبات دفع.'
+              : 'All features and quotas are unlocked automatically for admin accounts. You do not need to choose a plan or send payment proof.'}
+          </div>
+        </div>
+      )}
+
       {/* Pending Payment Notice */}
-      {subStatus === 'pending_payment' && (
+      {!isAdminPlan && subStatus === 'pending_payment' && (
         <div className="p-4 rounded-2xl border border-[#3485E4]/40 bg-[#F5F3FF] dark:bg-[#12233B] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-3">
             <Clock className="w-5 h-5 text-[#3485E4] shrink-0" />
@@ -682,7 +704,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 {language === 'ar' ? 'تواصل مع الدعم' : 'Support'}
               </Button>
             )}
-            {liveSub && subStatus !== 'cancelled' && subStatus !== 'pending_payment' && (
+            {!isAdminPlan && liveSub && subStatus !== 'cancelled' && subStatus !== 'pending_payment' && (
               <Button
                 size="sm"
                 variant="outline"
@@ -692,19 +714,21 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 {language === 'ar' ? 'إلغاء الاشتراك' : 'Cancel Plan'}
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                const defaultPlan =
-                  livePlans.find((p) => p.priceMonthly > 0) || livePlans[0] || null;
-                setSelectedPlanForPayment(defaultPlan);
-                setPaymentCycle(displayCycle);
-                setPaymentModalOpen(true);
-              }}
-            >
-              {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
-            </Button>
+            {!isAdminPlan && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const defaultPlan =
+                    livePlans.find((p) => p.priceMonthly > 0) || livePlans[0] || null;
+                  setSelectedPlanForPayment(defaultPlan);
+                  setPaymentCycle(displayCycle);
+                  setPaymentModalOpen(true);
+                }}
+              >
+                {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
+              </Button>
+            )}
           </div>
         </div>
       </Card>
@@ -937,24 +961,26 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   </div>
                 </div>
 
-                <Button
-                  size="sm"
-                  variant={isCurrent ? 'secondary' : p.isPopular ? 'primary' : 'outline'}
-                  disabled={isCurrent}
-                  onClick={() => {
-                    setSelectedPlanForPayment(p);
-                    setPaymentCycle(displayCycle);
-                    setPaymentModalOpen(true);
-                  }}
-                >
-                  {isCurrent
-                    ? language === 'ar'
-                      ? 'باقتك الحالية'
-                      : 'Current Plan'
-                    : language === 'ar'
-                    ? 'اختيار وتقديم الدفع'
-                    : 'Select & Subscribe'}
-                </Button>
+                {!isAdminPlan && (
+                  <Button
+                    size="sm"
+                    variant={isCurrent ? 'secondary' : p.isPopular ? 'primary' : 'outline'}
+                    disabled={isCurrent}
+                    onClick={() => {
+                      setSelectedPlanForPayment(p);
+                      setPaymentCycle(displayCycle);
+                      setPaymentModalOpen(true);
+                    }}
+                  >
+                    {isCurrent
+                      ? language === 'ar'
+                        ? 'باقتك الحالية'
+                        : 'Current Plan'
+                      : language === 'ar'
+                      ? 'اختيار وتقديم الدفع'
+                      : 'Select & Subscribe'}
+                  </Button>
+                )}
               </Card>
             );
           })}

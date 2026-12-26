@@ -46,6 +46,7 @@ import type {
   ThemeMode,
   UiMode,
 } from './shared/types';
+import { ADMIN_BYPASS_PLAN_ID } from './shared/aiRouter';
 import { buildBusinessProfilePatch } from './shared/storeProfile';
 import { getTranslations } from './shared/i18n';
 import { createStarterWorkspace, type WorkspaceState } from './data/workspaceTemplates';
@@ -1495,7 +1496,12 @@ export function AppContent() {
           if (res.ok) {
             const data = await res.json();
             nextSuspended = nextSuspended || Boolean(data.isSuspended);
-            nextExpired = nextExpired || Boolean(data.isExpired);
+            if (data?.subscription?.planId === ADMIN_BYPASS_PLAN_ID) {
+              // Admin-owned stores never pay: never show the expired banner.
+              nextExpired = false;
+            } else {
+              nextExpired = nextExpired || Boolean(data.isExpired);
+            }
             if (Array.isArray(data.notifications)) {
               for (const n of data.notifications) {
                 if (n && n.id && n.title) {

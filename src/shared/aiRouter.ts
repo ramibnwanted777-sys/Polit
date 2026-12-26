@@ -11,6 +11,10 @@ export interface RoutingDecision {
   reasonCode: 'OK' | 'NO_CONFIGURED_PROVIDERS' | 'FREE_QUOTA_EXHAUSTED';
 }
 
+// Stores owned by platform admins never pay for a subscription. This plan id
+// marks their effective subscription as active with unlimited quotas.
+export const ADMIN_BYPASS_PLAN_ID = 'admin_unlimited';
+
 export const GEMINI_FREE_TIER_MODELS = new Set<string>([
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',

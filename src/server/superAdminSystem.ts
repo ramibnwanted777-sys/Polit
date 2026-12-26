@@ -27,6 +27,7 @@ import { getBusinessAiUsageCounters, getStorePlatformAiStatus } from './platform
 import { getAdminAiUsageSummary } from './merchantAiInsights';
 import { getEnvVar } from './runtimeEnv';
 import { getSupabaseAdmin } from './supabaseAdmin';
+import { ADMIN_BYPASS_PLAN_ID } from '../shared/aiRouter';
 
 const PLANS_COLLECTION = 'serverPlans';
 const SUBSCRIPTIONS_COLLECTION = 'serverSubscriptions';
@@ -167,6 +168,105 @@ export function getDefaultPlans(): SubscriptionPlan[] {
   ];
 }
 
+// ── Admin No-Payment Plan ───────────────────────────────────────────────────
+// Stores owned by platform admins never pay a subscription. They get an
+// effective active plan with unlimited quotas, without changing stored billing.
+export const ADMIN_BYPASS_PLAN_NAME = 'Admin Unlimited — No Payment Required';
+const ADMIN_BYPASS_DURATION_DAYS = 36500;
+const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com', 'islambosnaa1@gmail.com'];
+
+export function getAdminBypassPlan(): SubscriptionPlan {
+  const now = new Date().toISOString();
+  return {
+    id: ADMIN_BYPASS_PLAN_ID,
+    name: ADMIN_BYPASS_PLAN_NAME,
+    tier: 'admin',
+    description: 'Admin account: all store features are free and unlimited. No payment is needed.',
+    priceMonthly: 0,
+    priceYearly: 0,
+    currency: 'DZD',
+    durationDays: ADMIN_BYPASS_DURATION_DAYS,
+    aiLimits: {
+      messagesPerMonth: -1,
+      dailyUsageLimit: -1,
+      maxActiveConversations: -1,
+      allowedFeatures: ['auto_reply', 'suggested_reply', 'order_extraction', 'advanced_ai'],
+      advancedAiAccess: true,
+    },
+    productLimit: -1,
+    teamMemberLimit: -1,
+    channelLimit: -1,
+    enabled: true,
+    isPopular: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+async function isActiveAdminEmail(rawEmail: string | undefined): Promise<boolean> {
+  const clean = String(rawEmail || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (DEFAULT_ADMIN_EMAILS.includes(clean)) return true;
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
+  if (superAdminEnv && clean === superAdminEnv) return true;
+  const envRaw = getEnvVar('ADMIN_EMAILS');
+  if (envRaw && envRaw.trim()) {
+    const envList = envRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (envList.includes(clean)) return true;
+  }
+  const role = await getServerDoc<AdminUserRecord>(ADMIN_ROLES_COLLECTION, clean);
+  return Boolean(role && role.status === 'active' && role.email);
+}
+
+function isAdminUserRole(role: string | undefined): boolean {
+  const clean = String(role || '').trim().toLowerCase();
+  return clean === 'super_admin' || clean === 'platform_admin' || clean === 'admin';
+}
+
+/** True when the store owner is a platform admin and must not pay a subscription. */
+export async function isAdminOwnedBusiness(
+  business: { ownerId?: string; ownerEmail?: string } | undefined,
+  opts?: { ownerEmail?: string }
+): Promise<boolean> {
+  if (!business && !opts?.ownerEmail) return false;
+  const emailCandidates = [business?.ownerEmail, opts?.ownerEmail]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+  for (const email of emailCandidates) {
+    if (await isActiveAdminEmail(email)) return true;
+  }
+  const ownerId = String(business?.ownerId || '').trim();
+  if (ownerId) {
+    const user = await getServerDoc<UserAccountSummary>(USERS_COLLECTION, ownerId);
+    if (user) {
+      if (isAdminUserRole(user.role)) return true;
+      if (await isActiveAdminEmail(user.email)) return true;
+    }
+  }
+  return false;
+}
+
+function buildAdminBypassSubscription(base: BusinessSubscriptionRecord): BusinessSubscriptionRecord {
+  const isSuspended = base.status === 'suspended';
+  const now = Date.now();
+  return {
+    ...base,
+    planId: ADMIN_BYPASS_PLAN_ID,
+    planName: ADMIN_BYPASS_PLAN_NAME,
+    status: isSuspended ? 'suspended' : 'active',
+    billingCycle: base.billingCycle || 'monthly',
+    startDate: base.startDate || new Date(now).toISOString(),
+    expiresAt: new Date(now + ADMIN_BYPASS_DURATION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    pricePaid: 0,
+    autoRenew: false,
+    notes: 'Admin account: subscription fees are waived.',
+    cancelledAt: undefined,
+    cancelReason: undefined,
+    pendingPaymentRequestId: undefined,
+    suspendedReason: isSuspended ? base.suspendedReason : undefined,
+  };
+}
+
 // ── Plans API ───────────────────────────────────────────────────────────────
 export async function getAllPlans(): Promise<SubscriptionPlan[]> {
   const rows = await listServerCollection<SubscriptionPlan>(PLANS_COLLECTION);
@@ -179,6 +279,7 @@ export async function getAllPlans(): Promise<SubscriptionPlan[]> {
 }
 
 export async function getPlanById(planId: string): Promise<SubscriptionPlan | undefined> {
+  if (planId === ADMIN_BYPASS_PLAN_ID) return getAdminBypassPlan();
   const plans = await getAllPlans();
   return plans.find((p) => p.id === planId);
 }
@@ -442,6 +543,9 @@ export async function getBusinessSubscription(
 ): Promise<BusinessSubscriptionRecord> {
   const found = await getServerDoc<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION, businessId);
   if (found) {
+    if (await isAdminOwnedBusiness({ ownerId: found.ownerId, ownerEmail: found.ownerEmail }, opts)) {
+      return buildAdminBypassSubscription(found);
+    }
     const nowMs = Date.now();
     const expiry = new Date(found.expiresAt).getTime();
     if ((found.status === 'active' || found.status === 'trialing') && nowMs > expiry) {
@@ -500,6 +604,15 @@ export async function getBusinessSubscription(
     actorEmail: resolvedOwnerEmail || undefined,
     notes: starter.notes,
   });
+
+  if (
+    await isAdminOwnedBusiness(
+      { ownerId: resolvedOwnerId, ownerEmail: resolvedOwnerEmail },
+      opts
+    )
+  ) {
+    return buildAdminBypassSubscription(starter);
+  }
 
   return starter;
 }
@@ -1799,6 +1912,24 @@ export async function enforceBusinessSubscription(
       httpStatus: 403,
       reasonCode: 'SUBSCRIPTION_SUSPENDED',
       errorMessage: `Subscription is suspended (${sub.suspendedReason || 'Admin action'}). Please review your account in Billing & Subscriptions.`,
+    };
+  }
+
+  const adminOwned = sub.planId === ADMIN_BYPASS_PLAN_ID || (await isAdminOwnedBusiness(b));
+  if (adminOwned) {
+    const counters = await getBusinessAiUsageCounters(businessId);
+    return {
+      allowed: true,
+      planName: ADMIN_BYPASS_PLAN_NAME,
+      limits: getAdminBypassPlan().aiLimits,
+      usage: {
+        dailyUsed:
+          typeof metrics?.dailyAiUsed === 'number' ? metrics.dailyAiUsed : counters.dailyUsed,
+        dailyLimit: -1,
+        monthlyUsed:
+          typeof metrics?.monthlyAiUsed === 'number' ? metrics.monthlyAiUsed : counters.monthlyUsed,
+        monthlyLimit: -1,
+      },
     };
   }
 

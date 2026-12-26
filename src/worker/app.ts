@@ -1,6 +1,6 @@
 import { Hono, type Context, type Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { selectFreeProviderRoute } from '../shared/aiRouter';
+import { ADMIN_BYPASS_PLAN_ID, selectFreeProviderRoute } from '../shared/aiRouter';
 import { PRIVACY_POLICY_HTML } from '../shared/privacyPolicyHtml';
 import { sanitizeCustomerMessage } from '../shared/security';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
@@ -186,6 +186,7 @@ import {
   deletePlan,
   enforceBusinessSubscription,
   getAdminAuditLogs,
+  getAdminBypassPlan,
   getAdminDashboardStats,
   getAllAdminRoles,
   getAllPaymentRequests,
@@ -252,7 +253,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-messenger-ai-provider-self-heal-7';
+const WORKER_BUILD_TAG = '2026-12-26-admin-no-payment-1';
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.
@@ -1401,7 +1402,9 @@ export function createWorkerApp() {
       getPlatformSubscriptionSettings(),
       listStoreNotifications(verified.businessId),
     ]);
-    const plan = allPlans.find((p) => p.id === sub.planId) || allPlans[0];
+    const plan =
+      allPlans.find((p) => p.id === sub.planId) ||
+      (sub.planId === ADMIN_BYPASS_PLAN_ID ? getAdminBypassPlan() : allPlans[0]);
     const expiryMeta = computeTrialExpiryStatus(sub);
 
     return c.json({

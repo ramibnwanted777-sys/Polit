@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { selectFreeProviderRoute } from './src/shared/aiRouter';
+import { ADMIN_BYPASS_PLAN_ID, selectFreeProviderRoute } from './src/shared/aiRouter';
 import { sanitizeCustomerMessage } from './src/shared/security';
 import { matchCatalogProductsByVisualAttributes } from './src/shared/visualSearch';
 import {
@@ -74,6 +74,7 @@ import {
   deletePlan,
   enforceBusinessSubscription,
   getAdminAuditLogs,
+  getAdminBypassPlan,
   getAdminDashboardStats,
   getAllAdminRoles,
   getAllRegisteredBusinesses,
@@ -1070,7 +1071,9 @@ app.get('/api/subscriptions/:businessId', requireAuthenticatedUser, async (req, 
     getPlatformSubscriptionSettings(),
     listStoreNotifications(verified.businessId),
   ]);
-  const plan = allPlans.find((p) => p.id === sub.planId) || allPlans[0];
+  const plan =
+    allPlans.find((p) => p.id === sub.planId) ||
+    (sub.planId === ADMIN_BYPASS_PLAN_ID ? getAdminBypassPlan() : allPlans[0]);
   const expiryMeta = computeTrialExpiryStatus(sub);
 
   return res.json({
