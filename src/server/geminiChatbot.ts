@@ -78,7 +78,7 @@ export async function generateLayeredSvgDraftWithGemini(params: {
   const result = await invokeProviderChat({
     businessId: 'server_global',
     providerId: 'gemini',
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-2.5-flash',
     systemInstruction,
     userPrompt: params.prompt,
   });

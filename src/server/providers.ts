@@ -2,7 +2,9 @@ import { GoogleGenAI } from '@google/genai';
 import {
   classifyProviderHttpError,
   extractRateLimitMetadata,
+  isAccountUnavailableDetail,
   isModelAllowedFree,
+  isModelUnavailableDetail,
   type ProviderErrorClass,
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
@@ -171,11 +173,19 @@ async function readProviderErrorDetail(res: Response): Promise<string> {
   }
 }
 
+function classifyHttpFailure(status: number, detail: string): ProviderErrorClass {
+  // Some providers report a dead model ID as HTTP 400, 403 or 502 in the body
+  // instead of HTTP 404/410. Read the detail so routing can react correctly.
+  if (isModelUnavailableDetail(detail)) return 'MODEL_UNAVAILABLE';
+  if (isAccountUnavailableDetail(detail)) return 'RATE_LIMIT_OR_QUOTA';
+  return classifyProviderHttpError(status);
+}
+
 function describeHttpFailure(providerLabel: string, status: number, detail: string): {
   errorClass: ProviderErrorClass;
   errorMessage: string;
 } {
-  const errorClass = classifyProviderHttpError(status);
+  const errorClass = classifyHttpFailure(status, detail);
   const suffix = detail ? ` (${detail})` : '';
   if (status === 401) {
     return {
@@ -227,8 +237,8 @@ export async function discoverFreeModels(
     return {
       ok: configured,
       models: [
-        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Free Tier)', isFree: true },
-        { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (Free Tier)', isFree: true },
       ],
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
@@ -769,7 +779,17 @@ async function invokeProviderChatOnce(params: {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini request failed';
-      const isQuota = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      const isQuota =
+        msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || isAccountUnavailableDetail(msg);
+      const errorClass: ProviderErrorClass = isModelUnavailableDetail(msg)
+        ? 'MODEL_UNAVAILABLE'
+        : isQuota
+        ? 'RATE_LIMIT_OR_QUOTA'
+        : /API_KEY_INVALID|API key not valid/i.test(msg)
+        ? 'AUTH_ERROR'
+        : /PERMISSION_DENIED/i.test(msg)
+        ? 'PERMISSION_ERROR'
+        : 'PROVIDER_SERVER_ERROR';
       return {
         ok: false,
         providerId,
@@ -777,7 +797,7 @@ async function invokeProviderChatOnce(params: {
         remainingQuota: 'Not provided by provider',
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
-        errorClass: isQuota ? 'RATE_LIMIT_OR_QUOTA' : 'PROVIDER_SERVER_ERROR',
+        errorClass,
         errorMessage: msg,
       };
     }
@@ -1135,12 +1155,20 @@ export async function* invokeProviderChatStream(params: {
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini streaming failed';
-      const isQuota = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      const isQuota =
+        msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || isAccountUnavailableDetail(msg);
+      const errorClass: ProviderErrorClass = isModelUnavailableDetail(msg)
+        ? 'MODEL_UNAVAILABLE'
+        : isQuota
+        ? 'RATE_LIMIT_OR_QUOTA'
+        : /PERMISSION_DENIED/i.test(msg)
+        ? 'PERMISSION_ERROR'
+        : 'PROVIDER_SERVER_ERROR';
       yield {
         type: 'error',
         providerId,
         model,
-        errorClass: isQuota ? 'RATE_LIMIT_OR_QUOTA' : 'PROVIDER_SERVER_ERROR',
+        errorClass,
         errorMessage: msg,
       };
       return;
@@ -1489,7 +1517,7 @@ export async function analyzeProductImageWithGemini(params: {
     .filter(Boolean)
     .join(' ');
 
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   let lastError = 'Visual analysis failed.';
 
   for (const model of candidateModels) {

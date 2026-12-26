@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectPlatformProviderRoute } from '../shared/aiRouter';
+import {
+  classifyProviderHttpError,
+  isAccountUnavailableDetail,
+  isModelUnavailableDetail,
+  selectPlatformProviderRoute,
+} from '../shared/aiRouter';
 import {
   isBusinessAiProviderId,
   runAssignedBusinessAiChat,
@@ -9,6 +14,7 @@ import {
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import {
   discoverAdminProviderModels,
+  listAdminPlatformProviders,
   resetPlatformAiForTest,
   runPlatformAiChat,
   testAdminProviderHealth,
@@ -296,6 +302,176 @@ test('per-store assignment accepts NVIDIA and runs a real chat through it', asyn
     assert.equal(chat.ok, true, chat.error);
     assert.equal(chat.text, 'Assigned AI reply');
     assert.equal(calledUrl, 'https://integrate.api.nvidia.com/v1/chat/completions');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('provider errors classify dead models and empty accounts correctly', () => {
+  assert.equal(classifyProviderHttpError(402), 'RATE_LIMIT_OR_QUOTA');
+  assert.equal(classifyProviderHttpError(410), 'MODEL_UNAVAILABLE');
+  assert.equal(
+    isModelUnavailableDetail("NVIDIA returned HTTP 410. The model 'openai/gpt-oss-120b' has reached its end of life"),
+    true
+  );
+  assert.equal(isModelUnavailableDetail('openrouter/free is not a valid model ID'), true);
+  assert.equal(
+    isModelUnavailableDetail('This model is currently experiencing high demand. Please try again later.'),
+    false,
+    'A temporary demand spike must stay a server error, not a dead model'
+  );
+  assert.equal(isAccountUnavailableDetail('DeepSeek returned HTTP 402: Insufficient Balance'), true);
+  assert.equal(
+    isAccountUnavailableDetail('The Gemini free tier is not available for this project. To use the Gemini API, please set up billing'),
+    true
+  );
+});
+
+test('provider health test replaces a dead selected model with a working model from its own list', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const chatModels: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const json = { 'Content-Type': 'application/json' };
+    if (url === 'https://integrate.api.nvidia.com/v1/models') {
+      return new Response(
+        JSON.stringify({ data: [{ id: 'meta/llama-3.3-70b-instruct' }] }),
+        { status: 200, headers: json }
+      );
+    }
+    if (url === 'https://integrate.api.nvidia.com/v1/chat/completions') {
+      const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      chatModels.push(String(body.model));
+      if (body.model === 'old/dead-model') {
+        return new Response(
+          JSON.stringify({
+            error: { message: "The model 'old/dead-model' has reached its end of life and is no longer available." },
+          }),
+          { status: 410, headers: json }
+        );
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Recovered reply' } }] }), {
+        status: 200,
+        headers: json,
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const saved = await upsertAdminPlatformProvider({
+      providerId: 'nvidia',
+      name: 'NVIDIA',
+      selectedModel: 'old/dead-model',
+      apiKey: 'nvapi-key-1234567890',
+      priority: 1,
+    });
+    assert.equal(saved.ok, true, saved.error);
+    const id = saved.provider!.id;
+
+    const discovered = await discoverAdminProviderModels(id);
+    assert.equal(discovered.ok, true, discovered.errorMessage);
+    assert.equal(discovered.provider?.selectedModel, 'meta/llama-3.3-70b-instruct');
+
+    // Put the dead model back as the selected one, as production has it.
+    const forced = await upsertAdminPlatformProvider({
+      id,
+      providerId: 'nvidia',
+      name: 'NVIDIA',
+      selectedModel: 'old/dead-model',
+    });
+    assert.equal(forced.ok, true, forced.error);
+    chatModels.length = 0;
+
+    const tested = await testAdminProviderHealth(id);
+    assert.equal(tested.ok, true, tested.errorMessage);
+    assert.equal(tested.provider?.selectedModel, 'meta/llama-3.3-70b-instruct');
+    assert.deepEqual(chatModels, ['old/dead-model', 'meta/llama-3.3-70b-instruct']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('platform chat parks a dead-model provider and uses the next healthy provider without retrying it', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const json = { 'Content-Type': 'application/json' };
+    if (url === 'https://api.a.example/v1/chat/completions') {
+      calls.push('dead');
+      return new Response(
+        JSON.stringify({ error: { message: "Model 'a-model' has reached its end of life." } }),
+        { status: 410, headers: json }
+      );
+    }
+    if (url === 'https://api.b.example/v1/chat/completions') {
+      calls.push('healthy');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Healthy reply' } }] }), {
+        status: 200,
+        headers: json,
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const dead = await upsertAdminPlatformProvider({
+      providerId: 'custom',
+      name: 'Dead provider',
+      selectedModel: 'a-model',
+      endpointUrl: 'https://api.a.example/v1',
+      apiKey: 'custom-key-1234567890',
+      priority: 1,
+    });
+    assert.equal(dead.ok, true, dead.error);
+    const healthy = await upsertAdminPlatformProvider({
+      providerId: 'custom',
+      name: 'Healthy provider',
+      selectedModel: 'b-model',
+      endpointUrl: 'https://api.b.example/v1',
+      apiKey: 'custom-key-0987654321',
+      priority: 2,
+    });
+    assert.equal(healthy.ok, true, healthy.error);
+
+    const first = await runPlatformAiChat({
+      businessId: 'biz_heal_1',
+      systemInstruction: 'Test',
+      userPrompt: 'hi',
+      maxRetries: 0,
+    });
+    assert.equal(first.ok, true, first.error);
+    assert.equal(first.text, 'Healthy reply');
+    assert.deepEqual(calls, ['dead', 'healthy']);
+
+    const providers = (await listAdminPlatformProviders()).providers;
+    const parked = providers.find((p) => p.id === dead.provider!.id);
+    assert.equal(parked?.status, 'error');
+    assert.ok(parked?.cooldownUntil, 'Dead-model provider must be parked in cooldown');
+
+    const second = await runPlatformAiChat({
+      businessId: 'biz_heal_2',
+      systemInstruction: 'Test',
+      userPrompt: 'hi again',
+      maxRetries: 0,
+    });
+    assert.equal(second.ok, true, second.error);
+    assert.deepEqual(calls, ['dead', 'healthy', 'healthy'], 'Parked provider must be skipped');
   } finally {
     globalThis.fetch = originalFetch;
     if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];

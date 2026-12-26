@@ -2003,7 +2003,7 @@ app.post('/api/gemini/chat', requireAuthenticatedUser, requireUserAiRateLimit, a
   }
   const startedAt = Date.now();
   const outcome = await invokeGeminiChatTurn({
-    model: model || 'gemini-4-hydrogen',
+    model: model || 'gemini-2.5-flash',
     systemInstruction,
     history,
     message,
@@ -2035,7 +2035,7 @@ app.post('/api/gemini/chat/stream', requireAuthenticatedUser, requireUserAiRateL
   }
   await sendExpressSse(res, () =>
     invokeGeminiChatTurnStream({
-      model: model || 'gemini-4-hydrogen',
+      model: model || 'gemini-2.5-flash',
       systemInstruction,
       history,
       message,

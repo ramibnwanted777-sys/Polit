@@ -973,7 +973,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               const id = e.target.value as AiProviderId;
               setFormProviderId(id);
               if (id === 'openrouter') setFormModel('openrouter/free');
-              else if (id === 'gemini') setFormModel('gemini-4-hydrogen');
+              else if (id === 'gemini') setFormModel('gemini-2.5-flash');
               else if (id === 'groq') setFormModel('llama-3.3-70b-versatile');
               else if (id === 'deepseek') setFormModel('deepseek-chat');
               else if (id === 'nvidia') {

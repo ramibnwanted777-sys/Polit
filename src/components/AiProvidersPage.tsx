@@ -660,7 +660,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
               {docsProvider.providerId === 'openrouter' &&
                 'OpenRouter Free Models filter strictly to models ending in ":free" or the official "openrouter/free" router.'}
               {docsProvider.providerId === 'gemini' &&
-                'Google Gemini Free Tier runs server-side with gemini-4-hydrogen and gemini-3.5-flash-lite respecting free-tier quotas.'}
+                'Google Gemini Free Tier runs server-side with gemini-2.5-flash and gemini-2.5-flash-lite respecting free-tier quotas.'}
               {docsProvider.providerId === 'groq' &&
                 'Groq checks account model availability dynamically and enforces provider rate-limit headers.'}
               {docsProvider.providerId === 'deepseek' &&

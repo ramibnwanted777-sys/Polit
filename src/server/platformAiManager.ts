@@ -2,6 +2,8 @@ import {
   buildToneInstruction,
   evaluateResourceUsageThreshold,
   isModelAllowedFree,
+  isModelUnavailableDetail,
+  MODEL_UNAVAILABLE_COOLDOWN_MS,
   selectPlatformProviderRoute,
   type PlatformProviderCandidate,
 } from '../shared/aiRouter';
@@ -57,6 +59,7 @@ import {
   isGeminiConfiguredOnServer,
   isProviderEnvConfigured,
   normalizeProviderBaseUrl,
+  type ProviderChatResult,
 } from './providers';
 import {
   normalizeExtractedImageAttributes,
@@ -160,10 +163,10 @@ function defaultProviders(): StoredPlatformProvider[] {
       enabled: true,
       paused: false,
       priority: 1,
-      selectedModel: 'gemini-4-hydrogen',
+      selectedModel: 'gemini-2.5-flash',
       availableModels: [
-        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Free Tier)', isFree: true },
-        { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (Free Tier)', isFree: true },
       ],
       managedViaEnv: true,
       status: isGeminiConfiguredOnServer() ? 'connected' : 'not_configured',
@@ -1008,7 +1011,7 @@ export async function upsertAdminPlatformProvider(input: {
     (id === 'openrouter'
       ? 'openrouter/free'
       : id === 'gemini'
-      ? 'gemini-4-hydrogen'
+      ? 'gemini-2.5-flash'
       : id === 'groq'
       ? 'llama-3.3-70b-versatile'
       : id === 'deepseek'
@@ -1056,6 +1059,15 @@ export async function upsertAdminPlatformProvider(input: {
         name: resolvedModel,
         isFree: input.providerId !== 'deepseek',
       });
+    }
+    // Choosing a new model (or key) re-enables a provider that was parked
+    // after a dead-model or auth error.
+    if (input.selectedModel?.trim() || (input.apiKey && input.apiKey.trim().length >= 8)) {
+      existing.lastError = undefined;
+      existing.cooldownUntil = undefined;
+      if (existing.status === 'error' || existing.status === 'rate_limited') {
+        existing.status = 'connected';
+      }
     }
     if (typeof input.enabled === 'boolean') existing.enabled = input.enabled;
     if (typeof input.paused === 'boolean') existing.paused = input.paused;
@@ -1194,6 +1206,10 @@ export async function discoverAdminProviderModels(id: string): Promise<{
       target.selectedModel = disc.models[0].id;
     }
     target.lastError = undefined;
+    target.cooldownUntil = undefined;
+    if (target.status === 'error' || target.status === 'rate_limited') {
+      target.status = 'connected';
+    }
   } else {
     target.lastError = disc.errorMessage;
   }
@@ -1222,16 +1238,15 @@ export async function testAdminProviderHealth(id: string): Promise<{
   target.totalRequests += 1;
   target.lastHealthCheckAt = now;
 
-  const res = await invokeProviderChat({
+  const call = await invokeStoredPlatformProvider({
     businessId: 'platform',
-    providerId: target.providerId,
-    model: target.selectedModel,
+    stored: target,
     systemInstruction: 'Reply with a single word: OK.',
     userPrompt: 'Platform provider health check.',
-    ollamaEndpoint: target.endpointUrl,
     overrideApiKey: key,
     maxRetries: 0,
   });
+  const res = call.result;
 
   target.remainingQuota = res.remainingQuota;
   target.rateLimitInfo = res.rateLimitInfo;
@@ -1243,13 +1258,21 @@ export async function testAdminProviderHealth(id: string): Promise<{
     target.lastSuccessAt = now;
     target.lastError = undefined;
     target.cooldownUntil = undefined;
+    // A working alternate model replaces the dead one, so auto-replies heal.
+    if (call.model !== target.selectedModel) {
+      target.selectedModel = call.model;
+      if (!target.availableModels.some((m) => m.id === call.model)) {
+        target.availableModels.unshift({
+          id: call.model,
+          name: call.model,
+          isFree: target.providerId !== 'deepseek',
+        });
+      }
+    }
   } else {
     target.totalErrors += 1;
     target.lastError = res.errorMessage;
-    target.status = res.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
-    if (res.errorClass === 'RATE_LIMIT_OR_QUOTA') {
-      target.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
-    }
+    applyProviderCooldown(target, res.errorClass, res.errorMessage);
   }
 
   await savePlatformProvider(target);
@@ -1425,6 +1448,94 @@ function parseRetryDelayMs(message?: string): number {
   return 5 * 60_000;
 }
 
+// Bound how many providers one request may try, so a chain of failing providers
+// cannot exhaust the Worker subrequest budget before reaching a healthy one.
+const MAX_PLATFORM_PROVIDERS_PER_CALL = 3;
+const MAX_MODEL_ATTEMPTS_PER_PROVIDER = 2;
+
+function isDeadModelFailure(result: { errorClass?: string; errorMessage?: string }): boolean {
+  return result.errorClass === 'MODEL_UNAVAILABLE' || isModelUnavailableDetail(result.errorMessage);
+}
+
+/**
+ * Models to try for one provider: the selected model first, then an allowed
+ * alternative from its own model list (or the provider's safe default).
+ */
+function buildModelAttemptList(stored: StoredPlatformProvider): string[] {
+  const attempts: string[] = [];
+  const push = (raw?: string) => {
+    const id = (raw || '').trim();
+    if (!id || attempts.includes(id)) return;
+    if (!isModelAllowedFree(stored.providerId, id)) return;
+    attempts.push(id);
+  };
+  push(stored.selectedModel);
+  for (const m of stored.availableModels || []) push(m.id);
+  if (stored.providerId === 'openrouter') push('openrouter/free');
+  if (stored.providerId === 'gemini') push('gemini-2.5-flash');
+  if (stored.providerId === 'groq') push('llama-3.3-70b-versatile');
+  if (stored.providerId === 'nvidia') push('meta/llama-3.3-70b-instruct');
+  return attempts.slice(0, MAX_MODEL_ATTEMPTS_PER_PROVIDER);
+}
+
+/** Parks a failing provider so the next auto-reply skips it right away. */
+function applyProviderCooldown(
+  stored: StoredPlatformProvider,
+  errorClass: string | undefined,
+  errorMessage: string | undefined
+): void {
+  if (errorClass === 'RATE_LIMIT_OR_QUOTA') {
+    stored.status = 'rate_limited';
+    stored.cooldownUntil = new Date(Date.now() + parseRetryDelayMs(errorMessage)).toISOString();
+  } else if (isDeadModelFailure({ errorClass, errorMessage })) {
+    stored.status = 'error';
+    stored.cooldownUntil = new Date(Date.now() + MODEL_UNAVAILABLE_COOLDOWN_MS).toISOString();
+  } else {
+    // Key and permission errors stay retryable: the admin may fix the key and
+    // the next reply must pick the provider up again.
+    stored.status = 'error';
+  }
+}
+
+/**
+ * Calls one stored platform provider. When the model is unknown, retired or
+ * overloaded with a dead ID, it tries the provider's next allowed model once.
+ */
+async function invokeStoredPlatformProvider(params: {
+  businessId: string;
+  stored: StoredPlatformProvider;
+  systemInstruction: string;
+  userPrompt: string;
+  conversationHistory?: { role: 'user' | 'model'; text: string }[];
+  overrideApiKey?: string;
+  maxRetries?: number;
+}): Promise<{ result: ProviderChatResult; model: string; latencyMs: number }> {
+  const models = buildModelAttemptList(params.stored);
+  let last: { result: ProviderChatResult; model: string; latencyMs: number } | undefined;
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i];
+    const startedAt = Date.now();
+    const result = await invokeProviderChat({
+      businessId: params.businessId,
+      providerId: params.stored.providerId,
+      model,
+      systemInstruction: params.systemInstruction,
+      userPrompt: params.userPrompt,
+      conversationHistory: params.conversationHistory,
+      ollamaEndpoint: params.stored.endpointUrl,
+      overrideApiKey: params.overrideApiKey,
+      maxRetries:
+        i === 0 && typeof params.maxRetries === 'number' ? params.maxRetries : 0,
+    });
+    last = { result, model, latencyMs: Date.now() - startedAt };
+    if (result.ok && result.text) return last;
+    // Only a dead model ID justifies another model. Quota, auth and network
+    // errors need a different provider or a new key, not another model.
+    if (!isDeadModelFailure(result)) return last;
+  }
+  return last!;
+}
+
 // ── Platform-Managed Chat Execution with Automatic Free Fallback ────────────
 
 export async function runPlatformAiChat(params: {
@@ -1506,28 +1617,24 @@ export async function runPlatformAiChat(params: {
   ).filter((c) => !skipIds.has(c.id) && !skipIds.has(c.providerId));
 
   const failures: string[] = [];
-  for (const candidate of eligibleCandidates) {
+  for (const candidate of eligibleCandidates.slice(0, MAX_PLATFORM_PROVIDERS_PER_CALL)) {
     const stored = providers.find((p) => p.id === candidate.id);
     if (!stored) continue;
 
     stored.totalRequests += 1;
     stored.lastHealthCheckAt = nowIso;
     const key = await getDecryptedPlatformKey(stored);
-    const startedAt = Date.now();
 
-    const result = await invokeProviderChat({
+    const { result, model: usedModel, latencyMs } = await invokeStoredPlatformProvider({
       businessId: params.businessId,
-      providerId: stored.providerId,
-      model: stored.selectedModel,
+      stored,
       systemInstruction: params.systemInstruction,
       userPrompt: sanitized,
       conversationHistory: params.conversationHistory,
-      ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
       maxRetries: typeof params.maxRetries === 'number' ? params.maxRetries : 0,
     });
 
-    const latencyMs = Date.now() - startedAt;
     stored.remainingQuota = result.remainingQuota;
     stored.rateLimitInfo = result.rateLimitInfo;
     stored.resetTimeInfo = result.resetTimeInfo;
@@ -1538,6 +1645,18 @@ export async function runPlatformAiChat(params: {
       stored.lastSuccessAt = nowIso;
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
+      // Save the working fallback model so the next auto-reply does not retry
+      // the dead model ID again.
+      if (usedModel !== stored.selectedModel) {
+        stored.selectedModel = usedModel;
+        if (!stored.availableModels.some((m) => m.id === usedModel)) {
+          stored.availableModels.unshift({
+            id: usedModel,
+            name: usedModel,
+            isFree: stored.providerId !== 'deepseek',
+          });
+        }
+      }
       await Promise.all([
         savePlatformProvider(stored),
         recordBusinessUsage(params.businessId, result.totalTokens || 0, isTestRequest),
@@ -1574,18 +1693,12 @@ export async function runPlatformAiChat(params: {
     stored.totalErrors += 1;
     stored.lastError = result.errorMessage;
     failures.push(`${stored.providerId}: ${result.errorMessage || result.errorClass || 'failed'}`);
-    if (result.errorClass === 'RATE_LIMIT_OR_QUOTA') {
-      stored.status = 'rate_limited';
-      const retryMs = parseRetryDelayMs(result.errorMessage);
-      stored.cooldownUntil = new Date(Date.now() + retryMs).toISOString();
-    } else {
-      stored.status = 'error';
-    }
+    applyProviderCooldown(stored, result.errorClass, result.errorMessage);
     await Promise.all([
       savePlatformProvider(stored),
       recordAiLatencyMetric({
         providerId: stored.providerId,
-        model: stored.selectedModel,
+        model: usedModel,
         endpoint: 'reply',
         latencyMs,
         success: false,
@@ -1594,7 +1707,7 @@ export async function runPlatformAiChat(params: {
       recordAiUsageEvent({
         businessId: params.businessId,
         providerId: stored.providerId,
-        model: result.model || stored.selectedModel,
+        model: result.model || usedModel,
         requestType,
         success: false,
         rateLimited: result.errorClass === 'RATE_LIMIT_OR_QUOTA',
@@ -1762,10 +1875,7 @@ export async function* runPlatformAiChatStream(params: {
         stored.totalErrors += 1;
         stored.lastError = evt.errorMessage;
         failures.push(`${stored.providerId}: ${evt.errorMessage || evt.errorClass || 'failed'}`);
-        stored.status = evt.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
-        if (evt.errorClass === 'RATE_LIMIT_OR_QUOTA') {
-          stored.cooldownUntil = new Date(Date.now() + parseRetryDelayMs(evt.errorMessage)).toISOString();
-        }
+        applyProviderCooldown(stored, evt.errorClass, evt.errorMessage);
         stored.updatedAt = nowIso;
         await Promise.all([
           savePlatformProvider(stored),
@@ -1977,17 +2087,16 @@ export async function runPlatformActivationFlow(params: {
     stored.lastHealthCheckAt = nowIso;
     const key = await getDecryptedPlatformKey(stored);
 
-    const ping = await invokeProviderChat({
+    const pingCall = await invokeStoredPlatformProvider({
       businessId,
-      providerId: stored.providerId,
-      model: stored.selectedModel,
+      stored,
       systemInstruction: 'Respond with a single short confirmation word: READY.',
       userPrompt: 'Verify live connection.',
-      ollamaEndpoint: stored.endpointUrl,
       overrideApiKey: key,
       // No retries here: keeps the activation request well under the Worker subrequest limit.
       maxRetries: 0,
     });
+    const ping = pingCall.result;
 
     stored.remainingQuota = ping.remainingQuota;
     stored.rateLimitInfo = ping.rateLimitInfo;
@@ -1999,16 +2108,23 @@ export async function runPlatformActivationFlow(params: {
       stored.lastSuccessAt = nowIso;
       stored.lastError = undefined;
       stored.cooldownUntil = undefined;
+      if (pingCall.model !== stored.selectedModel) {
+        stored.selectedModel = pingCall.model;
+        if (!stored.availableModels.some((m) => m.id === pingCall.model)) {
+          stored.availableModels.unshift({
+            id: pingCall.model,
+            name: pingCall.model,
+            isFree: stored.providerId !== 'deepseek',
+          });
+        }
+      }
       await savePlatformProvider(stored);
       verifiedCandidate = stored;
       break;
     } else {
       stored.totalErrors += 1;
       stored.lastError = ping.errorMessage;
-      stored.status = ping.errorClass === 'RATE_LIMIT_OR_QUOTA' ? 'rate_limited' : 'error';
-      if (ping.errorClass === 'RATE_LIMIT_OR_QUOTA') {
-        stored.cooldownUntil = new Date(Date.now() + 5 * 60_000).toISOString();
-      }
+      applyProviderCooldown(stored, ping.errorClass, ping.errorMessage);
       lastTestError = ping.errorMessage || 'Upstream provider error';
       await savePlatformProvider(stored);
     }

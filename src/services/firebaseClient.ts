@@ -2589,7 +2589,7 @@ export async function loadGeminiChatsFromFirestore(
           id: String(data.id || d.id),
           userId: String(data.userId || uid),
           title: String(data.title || 'Conversation'),
-          model: String(data.model || 'gemini-4-hydrogen'),
+          model: String(data.model || 'gemini-2.5-flash'),
           roleId: String(data.roleId || 'ecommerce_assistant'),
           systemInstruction: String(data.systemInstruction || ''),
           messages: rawMessages.map((m) => ({

@@ -12,9 +12,50 @@ export interface RoutingDecision {
 }
 
 export const GEMINI_FREE_TIER_MODELS = new Set<string>([
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  // Legacy IDs kept so already-saved providers still route until they heal.
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
 ]);
+
+// A provider whose model is gone stays parked for a while so one auto-reply
+// does not keep paying latency and subrequests for a dead model.
+export const MODEL_UNAVAILABLE_COOLDOWN_MS = 30 * 60_000;
+
+/** True when a provider error says the model ID is dead, unknown or retired. */
+export function isModelUnavailableDetail(text: string | undefined): boolean {
+  const message = String(text || '');
+  if (!message) return false;
+  return (
+    /not a valid model/i.test(message) ||
+    /no endpoints found/i.test(message) ||
+    /model_not_found/i.test(message) ||
+    /unknown model/i.test(message) ||
+    /invalid model/i.test(message) ||
+    /end of life/i.test(message) ||
+    /decommissioned/i.test(message) ||
+    /model[^.]{0,80}(does not exist|is not supported|is not available|no longer available|has been deprecated|is deprecated)/i.test(
+      message
+    ) ||
+    /models\/[^\s"']+\s+is not found/i.test(message) ||
+    /is not found for API version/i.test(message)
+  );
+}
+
+/** True when a provider error says the account or free tier cannot run requests. */
+export function isAccountUnavailableDetail(text: string | undefined): boolean {
+  const message = String(text || '');
+  if (!message) return false;
+  return (
+    /insufficient balance/i.test(message) ||
+    /credit balance is too low/i.test(message) ||
+    /free tier (is not|isn't) available/i.test(message) ||
+    /set up billing/i.test(message) ||
+    /billing (is )?not (enabled|set up|active)/i.test(message) ||
+    /payment required/i.test(message)
+  );
+}
 
 /**
  * Strictly enforces free-only model selection.
@@ -127,8 +168,10 @@ export type ProviderErrorClass =
 
 export function classifyProviderHttpError(status: number): ProviderErrorClass {
   if (status === 401) return 'AUTH_ERROR';
+  if (status === 402) return 'RATE_LIMIT_OR_QUOTA';
   if (status === 403) return 'PERMISSION_ERROR';
   if (status === 404) return 'MODEL_UNAVAILABLE';
+  if (status === 410) return 'MODEL_UNAVAILABLE';
   if (status === 429) return 'RATE_LIMIT_OR_QUOTA';
   if (status >= 500) return 'PROVIDER_SERVER_ERROR';
   return 'INVALID_RESPONSE';
