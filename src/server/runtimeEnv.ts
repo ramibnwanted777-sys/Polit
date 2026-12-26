@@ -26,6 +26,7 @@ export interface WorkerEnv {
   FIREBASE_PRIVATE_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   API_KEY_ENCRYPTION_SECRET?: string;
+  MESSENGER_CRON_SECRET?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   GROQ_API_KEY?: string;

@@ -58,6 +58,7 @@ import {
   getFirebaseAuthHeaders,
   getFirebaseRuntimeDiagnostics,
   loadBusinessConversationsAndIntegrationsFromFirestore,
+  loadBusinessOrdersFromFirestore,
   loadBusinessProductsFromFirestore,
   loadBusinessSubscriptionFromFirestore,
   loadBusinessWorkspaceExtrasFromFirestore,
@@ -1234,7 +1235,7 @@ export function AppContent() {
       const token = await getIdToken();
       if (!token) return;
       const bizId = encodeURIComponent(workspace.business.id);
-      const [statusRes, convRes, loadedOrders] = await Promise.all([
+      const [statusRes, convRes, supabaseOrders, firestoreOrders] = await Promise.all([
         fetch(`/api/integrations/channels/${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
@@ -1242,7 +1243,16 @@ export function AppContent() {
           headers: { Authorization: `Bearer ${token}` },
         }),
         loadOrdersFromSupabase(workspace.business.id).catch(() => []),
+        loadBusinessOrdersFromFirestore(workspace.business.id).catch(() => []),
       ]);
+      const ordersById = new Map<string, Order>();
+      for (const o of [...supabaseOrders, ...firestoreOrders]) {
+        const existing = ordersById.get(o.id);
+        if (!existing || new Date(o.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
+          ordersById.set(o.id, o);
+        }
+      }
+      const loadedOrders = Array.from(ordersById.values());
 
       const statusData = statusRes.ok
         ? ((await statusRes.json().catch(() => null)) as {

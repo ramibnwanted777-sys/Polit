@@ -266,7 +266,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-orders-firestore-pending-1';
+const WORKER_BUILD_TAG = '2026-12-26-orders-refresh-pending-secret-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -3724,13 +3724,10 @@ export function createWorkerApp() {
   });
 
   app.post('/api/internal/messenger/process-pending', async (c) => {
-    const cronSecret = (
-      getEnvVar('MESSENGER_CRON_SECRET') || getEnvVar('API_KEY_ENCRYPTION_SECRET') || ''
-    ).trim();
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
     const provided =
       (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
-    const querySecret = (c.req.query('secret') || '').trim();
-    if (!cronSecret || (provided !== cronSecret && querySecret !== cronSecret)) {
+    if (!cronSecret || provided !== cronSecret) {
       return c.json({ ok: false, error: 'Unauthorized.' }, 401);
     }
     const origin = new URL(c.req.url).origin;
