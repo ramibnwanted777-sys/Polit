@@ -50,25 +50,96 @@ function hostOf(input: RequestInfo | URL | string): string {
   }
 }
 
+export interface SubrequestCall {
+  seq: number;
+  step: string;
+  host: string;
+  method: string;
+  /** Firestore document path for Firestore calls, otherwise URL path. */
+  path: string;
+  /** read / write / delete for Firestore, HTTP method otherwise. */
+  op: string;
+}
+
 export interface SubrequestBudget {
   readonly flow: WorkerFlowKind;
   readonly count: () => number;
   readonly hostCounts: () => Record<string, number>;
   readonly lastHost: () => string;
   readonly currentStep: () => string;
+  readonly calls: () => SubrequestCall[];
   setStep(step: string): void;
   /** Logs the current count and URL host for the given step. */
   logStep(step: string): void;
   /** Real fetch for this invocation. Counts the call and blocks the 45th call. */
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
   /** Counts a real subrequest made through a non-global binding (Firestore WIF). */
-  recordBinding(input: string): void;
+  recordBinding(input: string, init?: RequestInit): void;
   restore(): void;
+}
+
+interface CallDetails {
+  host: string;
+  method: string;
+  path: string;
+  op: string;
+}
+
+function describeCall(input: RequestInfo | URL | string, init?: RequestInit): CallDetails {
+  let url: URL;
+  try {
+    const raw =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+        ? input.toString()
+        : typeof input === 'object' && input && 'url' in input
+        ? String((input as Request).url)
+        : '';
+    url = new URL(raw, 'https://worker.local');
+  } catch {
+    return { host: 'unknown', method: 'GET', path: '', op: 'http' };
+  }
+  const method = (
+    init?.method ||
+    (typeof input === 'object' && input && 'method' in input ? (input as Request).method : '') ||
+    'GET'
+  ).toUpperCase();
+  const host = url.host || 'unknown';
+  if (host === 'firestore.googleapis.com') {
+    const decodedPath = decodeURIComponent(url.pathname);
+    const marker = '/documents/';
+    let path = decodedPath;
+    const idx = decodedPath.indexOf(marker);
+    if (idx >= 0) {
+      const rest = decodedPath.slice(idx + marker.length);
+      // Drop the project/database prefix for readability, keep collection/doc path.
+      path = rest;
+      const docsIdx = path.indexOf('documents/');
+      if (docsIdx >= 0) path = path.slice(docsIdx + 'documents/'.length);
+    } else {
+      const colon = decodedPath.indexOf('documents:');
+      if (colon >= 0) path = decodedPath.slice(colon + 'documents'.length);
+    }
+    let op = 'read';
+    if (method === 'DELETE') op = 'delete';
+    else if (method === 'PATCH' || method === 'PUT') op = 'write';
+    else if (method === 'POST') {
+      if (decodedPath.includes('documents:commit')) op = 'write';
+      else if (decodedPath.includes('documents:batchGet') || decodedPath.includes('documents:runQuery'))
+        op = 'read';
+      else if (url.pathname.endsWith('/documents')) op = 'write';
+      else op = 'write';
+    }
+    return { host, method, path, op };
+  }
+  return { host, method, path: url.pathname || '/', op: method };
 }
 
 class ActiveSubrequestBudget implements SubrequestBudget {
   readonly flow: WorkerFlowKind;
-  private calls = 0;
+  private callCount = 0;
+  private callLog: SubrequestCall[] = [];
   private hosts: Record<string, number> = {};
   private last = '';
   private step = 'start';
@@ -86,7 +157,11 @@ class ActiveSubrequestBudget implements SubrequestBudget {
   }
 
   count(): number {
-    return this.calls;
+    return this.callCount;
+  }
+
+  calls(): SubrequestCall[] {
+    return this.callLog.map((c) => ({ ...c }));
   }
 
   hostCounts(): Record<string, number> {
@@ -113,35 +188,54 @@ class ActiveSubrequestBudget implements SubrequestBudget {
         event: 'worker_subrequest_count',
         flow: this.flow,
         step,
-        count: this.calls,
+        count: this.callCount,
         host: this.last || undefined,
         hosts: { ...this.hosts },
+        calls: this.callLog,
       })
     );
   }
 
-  private registerHost(host: string): void {
-    if (this.calls >= this.maxCalls()) {
+  private registerCall(details: CallDetails): void {
+    if (this.callCount >= this.maxCalls()) {
       throw new SubrequestBudgetExceededError({
         flow: this.flow,
         step: this.step,
-        host,
-        count: this.calls,
+        host: details.host,
+        count: this.callCount,
       });
     }
-    this.calls += 1;
-    this.last = host;
-    this.hosts[host] = (this.hosts[host] || 0) + 1;
+    this.callCount += 1;
+    this.last = details.host;
+    this.hosts[details.host] = (this.hosts[details.host] || 0) + 1;
+    const call: SubrequestCall = {
+      seq: this.callCount,
+      step: this.step,
+      host: details.host,
+      method: details.method,
+      path: details.path,
+      op: details.op,
+    };
+    this.callLog.push(call);
+    // eslint-disable-next-line no-console
+    console.log(
+      JSON.stringify({
+        event: 'worker_subrequest_call',
+        flow: this.flow,
+        count: this.callCount,
+        ...call,
+      })
+    );
   }
 
-  recordBinding(input: string): void {
-    this.registerHost(hostOf(input));
+  recordBinding(input: string, init?: RequestInit): void {
+    this.registerCall(describeCall(input, init));
   }
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const host = hostOf(input);
+    const details = describeCall(input, init);
     try {
-      this.registerHost(host);
+      this.registerCall(details);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.log(
@@ -149,8 +243,10 @@ class ActiveSubrequestBudget implements SubrequestBudget {
           event: 'worker_subrequest_limit',
           flow: this.flow,
           step: this.step,
-          count: this.calls,
-          host,
+          count: this.callCount,
+          host: details.host,
+          path: details.path,
+          op: details.op,
           hosts: { ...this.hosts },
         })
       );

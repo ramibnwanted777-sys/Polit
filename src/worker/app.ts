@@ -241,6 +241,11 @@ import {
   type SubrequestBudget,
 } from '../server/subrequestBudget';
 import {
+  beginFirestoreRequestSession,
+  endFirestoreRequestSession,
+  flushFirestoreRequestSession,
+} from '../server/firestoreRest';
+import {
   createAiFeedback,
   getAdminAiUsageSummary,
   listBusinessAiFeedback,
@@ -259,7 +264,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-subrequest-budget-1';
+const WORKER_BUILD_TAG = '2026-12-26-firestore-session-1';
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.
@@ -470,14 +475,30 @@ export function createWorkerApp() {
     setWorkerEnv(c.env);
     const flow = resolveFlowKind(c.req.path);
     const budget = beginSubrequestBudget(flow);
+    beginFirestoreRequestSession();
     const previousFetch = globalThis.fetch;
     const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       budget.fetch(input, init)) as typeof fetch;
     globalThis.fetch = trackedFetch;
     try {
       await next();
+      budget.logStep(`${flow}_waiting_commit`);
+      try {
+        await flushFirestoreRequestSession();
+      } catch (err) {
+        // Never hide the original response; log the commit failure.
+        // eslint-disable-next-line no-console
+        console.log(
+          JSON.stringify({
+            event: 'worker_firestore_commit_failed',
+            flow,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      }
       budget.logStep(`${flow}_done`);
     } finally {
+      endFirestoreRequestSession();
       if (globalThis.fetch === trackedFetch) globalThis.fetch = previousFetch;
       budget.restore();
     }
@@ -3577,6 +3598,17 @@ export function createWorkerApp() {
             budget,
           }),
       });
+      // Commit buffered Firestore reads/writes now so the trace includes the commit.
+      await flushFirestoreRequestSession().catch((err) => {
+        // eslint-disable-next-line no-console
+        console.log(
+          JSON.stringify({
+            event: 'worker_firestore_commit_failed',
+            flow: 'internal_reply',
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      });
       budget?.logStep('internal_task_done');
       return c.json({
         ok: result.ok,
@@ -3587,6 +3619,8 @@ export function createWorkerApp() {
         attempt: result.attempt,
         scheduled: result.scheduled,
         error: result.error,
+        subrequestCount: budget?.count?.() ?? 0,
+        subrequestCalls: budget?.calls?.() ?? [],
       });
     } catch (err) {
       budget?.logStep('internal_task_error');
@@ -3704,6 +3738,8 @@ export function createWorkerApp() {
         const summary = await processMetaMessengerWebhookPayload(body, {
           origin,
           deferReply: async ({ businessId, conversationId, origin: taskOrigin, watchdogDelayMs }) => {
+            // Commit the stored customer message before a separate invocation reads the inbox.
+            await flushFirestoreRequestSession();
             const replyExpiresAt = Date.now() + 120_000;
             const replyToken = await createMessengerReplyTaskToken({
               businessId,

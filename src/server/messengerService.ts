@@ -48,7 +48,9 @@ import {
 import { getBusinessProviderKeys } from './cryptoVault';
 import { getAppUrl } from './metaOAuth';
 import {
+  flushFirestoreRequestSession,
   getServerDoc,
+  getServerDocs,
   resetInMemoryServerStoreForTest,
   setServerDoc,
 } from './firestoreRest';
@@ -270,6 +272,31 @@ export interface MessengerReplyTaskResult {
   attempt: number;
   scheduled?: MessengerReplyTaskScheduleInput;
   conversation?: Conversation;
+}
+
+async function prefetchReplyDocuments(
+  businessId: string,
+  conversationId: string
+): Promise<void> {
+  try {
+    const nowIso = new Date().toISOString();
+    const dayKey = nowIso.slice(0, 10);
+    const monthKey = nowIso.slice(0, 7);
+    await getServerDocs([
+      { collection: MESSENGER_INBOXES_COLLECTION, docId: businessId },
+      { collection: 'channelConnections', docId: `${businessId}:messenger` },
+      { collection: STORE_CONTEXTS_COLLECTION, docId: businessId },
+      { collection: 'serverBusinesses', docId: businessId },
+      { collection: 'serverSubscriptions', docId: businessId },
+      { collection: 'businessAiAssignments', docId: businessId },
+      { collection: 'platformConfig', docId: 'aiMeta' },
+      { collection: 'aiDailyQuotas', docId: `${businessId}:${dayKey}` },
+      { collection: 'aiMonthlyQuotas', docId: `${businessId}:${monthKey}` },
+      { collection: 'conversationMemories', docId: conversationId },
+    ]);
+  } catch {
+    // Prefetch is an optimisation; normal reads still run if it fails.
+  }
 }
 
 export async function getBusinessMessengerInbox(
@@ -1714,6 +1741,9 @@ async function retryMessengerAiReplyUnlocked(params: {
     return { ok: true, alreadyReplied: true, conversation: conv };
   }
 
+  // One :batchGet warms every document this reply needs (reads hit the session cache).
+  await prefetchReplyDocuments(params.businessId, params.conversationId);
+  markSubrequestStep('reply_prefetched');
   const [latestConn, storeCtx] = await Promise.all([
     getChannelConnectionRecord(params.businessId, 'messenger'),
     getStoreContext(params.businessId),
@@ -1753,7 +1783,6 @@ async function retryMessengerAiReplyUnlocked(params: {
   delete conv.processingError;
   delete conv.lastError;
   delete conv.lastErrorCode;
-  await saveBusinessMessengerInbox(inbox);
 
   const customerMsg = conv.messages[lastCustomerIndex];
   const knowledge =
@@ -1775,7 +1804,6 @@ async function retryMessengerAiReplyUnlocked(params: {
         conv,
         draft: memResult.memory.orderDraft,
       });
-      await saveBusinessMessengerInbox(inbox);
       await maybeNotifyOrderDraft({
         businessId: params.businessId,
         conv,
@@ -1851,7 +1879,6 @@ async function retryMessengerAiReplyUnlocked(params: {
 
   conv.processingStep = 'sending_reply';
   conv.processingUpdatedAt = new Date().toISOString();
-  await saveBusinessMessengerInbox(inbox);
   const sendOutcome = await recordAndSendMessengerReply({
     businessId: params.businessId,
     recipientPsid,
@@ -1925,6 +1952,8 @@ export async function processMessengerReplyTask(params: {
   retryDelaysMs?: number[];
 }): Promise<MessengerReplyTaskResult> {
   const attempt = Math.max(0, Math.min(10, Math.floor(Number(params.attempt) || 0)));
+  // Prefetch all reply documents in one :batchGet before reading the inbox.
+  await prefetchReplyDocuments(params.businessId, params.conversationId);
   const inbox = await getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.', attempt };
@@ -1944,6 +1973,8 @@ export async function processMessengerReplyTask(params: {
   const schedule = async (task: MessengerReplyTaskScheduleInput): Promise<boolean> => {
     if (!params.scheduleTask) return false;
     try {
+      // Make the saved failure state visible to the next invocation before queueing it.
+      await flushFirestoreRequestSession().catch(() => {});
       await params.scheduleTask(task);
       return true;
     } catch {
@@ -2033,6 +2064,9 @@ export async function processMessengerReplyTask(params: {
   delete conv.lastError;
   delete conv.lastErrorCode;
   await saveBusinessMessengerInbox(inbox);
+  // Persist the reply lock once before AI generation so a duplicate invocation
+  // cannot generate/send a second reply. Final state is committed once at the end.
+  await flushFirestoreRequestSession().catch(() => {});
 
   let result: { ok: boolean; alreadyReplied?: boolean; error?: string; conversation?: Conversation };
   try {

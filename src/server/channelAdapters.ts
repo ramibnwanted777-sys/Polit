@@ -302,6 +302,18 @@ export async function findConnectionByPageId(
   const cleanId = pageOrPhoneId.trim();
   if (!cleanId) return undefined;
   const rows = await listServerCollection<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  // Warm the per-connection cache from the list so the same request does not
+  // read the connection document again with a separate GET.
+  for (const row of rows) {
+    const conn = row.data;
+    if (conn?.businessId && conn?.channel) {
+      channelConnectionCache.set(`${gen}:${connectionDocId(conn.businessId, conn.channel)}`, {
+        expiresAt: Date.now() + CHANNEL_CONN_CACHE_TTL_MS,
+        data: conn,
+      });
+    }
+  }
   for (const row of rows) {
     const conn = row.data;
     if (conn.channel === channel && conn.pageOrPhoneId === cleanId) {

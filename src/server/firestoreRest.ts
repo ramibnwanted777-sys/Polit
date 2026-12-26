@@ -83,6 +83,83 @@ export function hasRealFirestoreWifBinding(): boolean {
   return getFirestoreGcpFetcher() !== null;
 }
 
+// ── Per-invocation Firestore session ────────────────────────────────────────
+// In live mode (WIF or service account) reads are cached for the invocation,
+// several document reads go through one :batchGet, and all writes are buffered
+// and sent in one :commit request. This removes repeated reads/writes to the
+// same document during one Messenger reply. In-memory tests stay immediate.
+
+interface PendingFirestoreWrite {
+  collection: string;
+  docId: string;
+  data?: unknown;
+  delete?: boolean;
+}
+
+interface FirestoreRequestSession {
+  reads: Map<string, unknown>;
+  lists: Map<string, { id: string; data: unknown }[]>;
+  writes: Map<string, PendingFirestoreWrite>;
+}
+
+const sessionHolder = globalThis as typeof globalThis & {
+  __opFirestoreRequestSessionStack?: FirestoreRequestSession[];
+};
+
+function sessionStack(): FirestoreRequestSession[] {
+  if (!sessionHolder.__opFirestoreRequestSessionStack) {
+    sessionHolder.__opFirestoreRequestSessionStack = [];
+  }
+  return sessionHolder.__opFirestoreRequestSessionStack;
+}
+
+function activeLiveSession(): FirestoreRequestSession | null {
+  const stack = sessionStack();
+  if (stack.length === 0) return null;
+  // Only buffer when a real Firestore backend is configured.
+  if (!getFirestoreGcpFetcher() && !hasServiceAccountCredentials()) return null;
+  return stack[stack.length - 1];
+}
+
+function docKey(collection: string, docId: string): string {
+  return `${collection}/${docId}`;
+}
+
+export function beginFirestoreRequestSession(): void {
+  sessionStack().push({ reads: new Map(), lists: new Map(), writes: new Map() });
+}
+
+export function endFirestoreRequestSession(): void {
+  sessionStack().pop();
+}
+
+export async function flushFirestoreRequestSession(): Promise<void> {
+  const session = activeLiveSession();
+  if (!session || session.writes.size === 0) return;
+  const pending = [...session.writes.entries()];
+  const projectId = encodeURIComponent(getFirebaseProjectId());
+  const databaseId = encodeURIComponent(getFirebaseDatabaseId());
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents:commit`;
+  const writes = pending.map(([, op]) => {
+    const name = getFirestoreDocumentName(op.collection, op.docId);
+    if (op.delete) return { delete: name };
+    return { update: { name, fields: toFirestoreDocumentFields(op.data) } };
+  });
+  const resp = await firestoreWifFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writes }),
+  });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore commit failed (${resp.status}): ${txt.slice(0, 300)}`);
+  }
+  // Clear only the ops that were committed; keep any write queued during the request.
+  for (const [key, op] of pending) {
+    if (session.writes.get(key) === op) session.writes.delete(key);
+  }
+}
+
 interface ServiceAccountCredentials {
   clientEmail: string;
   privateKey: string;
@@ -333,7 +410,7 @@ async function firestoreWifFetch(
   try {
     if (fetcher) {
       // The WIF binding fetch is a real Worker subrequest too; count it.
-      getActiveSubrequestBudget()?.recordBinding(url);
+      getActiveSubrequestBudget()?.recordBinding(url, init);
       return await fetcher.fetch(url, { ...init, signal: controller.signal });
     }
     const token = await getServiceAccountAccessToken(serviceAccount as ServiceAccountCredentials);
@@ -450,8 +527,15 @@ export async function getServerDoc<T>(collection: string, docId: string): Promis
     }
   }
 
+  const session = activeLiveSession();
+  const key = docKey(collection, docId);
+  if (session && session.reads.has(key)) {
+    return session.reads.get(key) as T | null;
+  }
+
   const resp = await firestoreWifFetch(getFirestoreDocumentUrl(collection, docId), { method: 'GET' });
   if (resp.status === 404) {
+    session?.reads.set(key, null);
     return null;
   }
   if (!resp.ok) {
@@ -459,7 +543,9 @@ export async function getServerDoc<T>(collection: string, docId: string): Promis
     throw new Error(`Firestore GET ${collection}/${docId} failed (${resp.status}): ${txt}`);
   }
   const doc = (await resp.json()) as { fields?: Record<string, FirestoreValue> };
-  return fromFirestoreDocumentFields<T>(doc.fields);
+  const parsed = fromFirestoreDocumentFields<T>(doc.fields);
+  session?.reads.set(key, parsed);
+  return parsed;
 }
 
 export interface FirestoreDocRef {
@@ -484,10 +570,25 @@ export async function getServerDocs<T>(refs: FirestoreDocRef[]): Promise<(T | nu
     });
   }
 
+  const session = activeLiveSession();
+  const missingIndexes: number[] = [];
+  const missingRefs: FirestoreDocRef[] = [];
+  const results: (T | null)[] = new Array(refs.length).fill(null);
+  refs.forEach((r, index) => {
+    const key = docKey(r.collection, r.docId);
+    if (session && session.reads.has(key)) {
+      results[index] = session.reads.get(key) as T | null;
+    } else {
+      missingIndexes.push(index);
+      missingRefs.push(r);
+    }
+  });
+  if (missingRefs.length === 0) return results;
+
   const projectId = encodeURIComponent(getFirebaseProjectId());
   const databaseId = encodeURIComponent(getFirebaseDatabaseId());
   const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents:batchGet`;
-  const names = refs.map((r) => getFirestoreDocumentName(r.collection, r.docId));
+  const names = missingRefs.map((r) => getFirestoreDocumentName(r.collection, r.docId));
   const resp = await firestoreWifFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -507,7 +608,12 @@ export async function getServerDocs<T>(refs: FirestoreDocRef[]): Promise<(T | nu
       byName.set(item.found.name, fromFirestoreDocumentFields<T>(item.found.fields));
     }
   }
-  return names.map((name) => byName.get(name) ?? null);
+  missingRefs.forEach((r, offset) => {
+    const value = byName.get(names[offset]) ?? null;
+    results[missingIndexes[offset]] = value;
+    session?.reads.set(docKey(r.collection, r.docId), value);
+  });
+  return results;
 }
 
 export async function setServerDoc<T>(collection: string, docId: string, data: T): Promise<void> {
@@ -522,6 +628,20 @@ export async function setServerDoc<T>(collection: string, docId: string, data: T
       col.set(docId, JSON.stringify(data));
       return;
     }
+  }
+
+  const session = activeLiveSession();
+  if (session) {
+    const key = docKey(collection, docId);
+    session.reads.set(key, data);
+    const list = session.lists.get(collection);
+    if (list) {
+      const idx = list.findIndex((row) => row.id === docId);
+      if (idx >= 0) list[idx] = { id: docId, data };
+      else list.push({ id: docId, data });
+    }
+    session.writes.set(key, { collection, docId, data });
+    return;
   }
 
   const fields = toFirestoreDocumentFields(data);
@@ -652,6 +772,19 @@ export async function deleteServerDoc(collection: string, docId: string): Promis
     }
   }
 
+  const session = activeLiveSession();
+  if (session) {
+    const key = docKey(collection, docId);
+    session.reads.delete(key);
+    const list = session.lists.get(collection);
+    if (list) {
+      const idx = list.findIndex((row) => row.id === docId);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    session.writes.set(key, { collection, docId, delete: true });
+    return;
+  }
+
   const resp = await firestoreWifFetch(getFirestoreDocumentUrl(collection, docId), { method: 'DELETE' });
   if (!resp.ok && resp.status !== 404) {
     const txt = await resp.text().catch(() => '');
@@ -673,6 +806,11 @@ export async function listServerCollection<T>(
       }
       return results;
     }
+  }
+
+  const session = activeLiveSession();
+  if (session && session.lists.has(collection)) {
+    return session.lists.get(collection)!.map((row) => ({ id: row.id, data: row.data as T }));
   }
 
   const items: { id: string; data: T }[] = [];
@@ -702,6 +840,10 @@ export async function listServerCollection<T>(
     pageToken = body.nextPageToken || '';
   } while (pageToken);
 
+  session?.lists.set(
+    collection,
+    items.map((row) => ({ id: row.id, data: row.data }))
+  );
   return items;
 }
 
