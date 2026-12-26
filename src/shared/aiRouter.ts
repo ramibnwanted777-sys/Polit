@@ -193,6 +193,28 @@ export function classifyProviderHttpError(status: number): ProviderErrorClass {
   return 'INVALID_RESPONSE';
 }
 
+/**
+ * Parses a Retry-After header (seconds or HTTP date) into milliseconds.
+ * Returns undefined when the header is missing or invalid.
+ */
+export function parseRetryAfterHeader(
+  value: string | null | undefined,
+  nowMs: number = Date.now()
+): number | undefined {
+  const raw = String(value ?? '').trim();
+  if (!raw) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw);
+    if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+    return Math.ceil(seconds * 1000);
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - nowMs);
+  }
+  return undefined;
+}
+
 export function extractRateLimitMetadata(headers: Record<string, string | undefined>): {
   remainingQuota: string;
   rateLimitInfo: string;

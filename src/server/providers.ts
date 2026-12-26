@@ -5,6 +5,7 @@ import {
   isAccountUnavailableDetail,
   isModelAllowedFree,
   isModelUnavailableDetail,
+  parseRetryAfterHeader,
   type ProviderErrorClass,
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
@@ -27,6 +28,8 @@ export interface ProviderChatResult {
   resetTimeInfo: string;
   errorClass?: ProviderErrorClass;
   errorMessage?: string;
+  /** Milliseconds to wait before retrying, from a Retry-After header. */
+  retryAfterMs?: number;
 }
 
 export interface ProviderDiscoveryResult {
@@ -640,6 +643,7 @@ export type ProviderStreamChunk =
       model: string;
       errorClass: ProviderErrorClass;
       errorMessage: string;
+      retryAfterMs?: number;
     };
 
 function delayMs(ms: number): Promise<void> {
@@ -865,10 +869,13 @@ async function invokeProviderChatOnce(params: {
         }),
       });
 
+      const retryAfterHeader = res.headers.get('retry-after');
+      const retryAfterMs = parseRetryAfterHeader(retryAfterHeader);
       const rl = extractRateLimitMetadata({
         'x-ratelimit-remaining-requests': res.headers.get('x-ratelimit-remaining-requests') ?? undefined,
         'x-ratelimit-limit-requests': res.headers.get('x-ratelimit-limit-requests') ?? undefined,
         'x-ratelimit-reset-requests': res.headers.get('x-ratelimit-reset-requests') ?? undefined,
+        'retry-after': retryAfterHeader ?? undefined,
       });
 
       if (!res.ok) {
@@ -879,6 +886,7 @@ async function invokeProviderChatOnce(params: {
           providerId,
           model,
           ...rl,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           errorClass: failure.errorClass,
           errorMessage: failure.errorMessage,
         };
@@ -1214,12 +1222,17 @@ export async function* invokeProviderChatStream(params: {
       );
 
       if (!res.ok || !res.body) {
+        const retryAfterMs = parseRetryAfterHeader(res.headers.get('retry-after'));
+        const detail = res.ok ? '' : await readProviderErrorDetail(res);
+        const label = providerId === 'openrouter' ? 'OpenRouter' : providerId === 'groq' ? 'Groq' : 'DeepSeek';
+        const failure = describeHttpFailure(label, res.status, detail);
         yield {
           type: 'error',
           providerId,
           model,
-          errorClass: classifyProviderHttpError(res.status),
-          errorMessage: `${providerId} returned HTTP ${res.status}`,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          errorClass: failure.errorClass,
+          errorMessage: failure.errorMessage,
         };
         return;
       }
@@ -1317,6 +1330,7 @@ export async function* invokeProviderChatStream(params: {
       type: 'error',
       providerId,
       model,
+      ...(single.retryAfterMs !== undefined ? { retryAfterMs: single.retryAfterMs } : {}),
       errorClass: single.errorClass || 'PROVIDER_SERVER_ERROR',
       errorMessage: single.errorMessage || 'Streaming failed',
     };

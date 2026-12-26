@@ -497,3 +497,167 @@ test('platform chat parks a dead-model provider and uses the next healthy provid
     else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
   }
 });
+
+test('platform fallback uses Groq first, then OpenRouter free, and skips a 429 provider until Retry-After', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const calls: { provider: string; model: string }[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const json = { 'Content-Type': 'application/json' };
+    if (url === 'https://api.groq.com/openai/v1/chat/completions') {
+      calls.push({ provider: 'groq', model: '' });
+      return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), {
+        status: 429,
+        headers: { ...json, 'retry-after': '20' },
+      });
+    }
+    if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+      const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      calls.push({ provider: 'openrouter', model: String(body.model || '') });
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'OpenRouter reply' } }] }), {
+        status: 200,
+        headers: json,
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    // Default seeded order is Groq first, then OpenRouter free.
+    const seeded = await listAdminPlatformProviders();
+    assert.equal(seeded.providers.find((p) => p.id === 'plat_groq')?.priority, 1);
+    assert.equal(seeded.providers.find((p) => p.id === 'plat_openrouter')?.priority, 2);
+
+    const groq = await upsertAdminPlatformProvider({
+      id: 'plat_groq',
+      providerId: 'groq',
+      name: 'Platform Groq Free Tier',
+      selectedModel: 'llama-3.3-70b-versatile',
+      apiKey: 'gsk-test-key-1234567890',
+    });
+    assert.equal(groq.ok, true, groq.error);
+    const openrouter = await upsertAdminPlatformProvider({
+      id: 'plat_openrouter',
+      providerId: 'openrouter',
+      name: 'Platform OpenRouter Free',
+      selectedModel: 'openrouter/free',
+      apiKey: 'sk-or-test-key-1234567890',
+    });
+    assert.equal(openrouter.ok, true, openrouter.error);
+
+    const first = await runPlatformAiChat({
+      businessId: 'biz_fallback_1',
+      systemInstruction: 'Test',
+      userPrompt: 'hi',
+      maxRetries: 0,
+    });
+    assert.equal(first.ok, true, first.error);
+    assert.equal(first.text, 'OpenRouter reply');
+    assert.deepEqual(calls.map((c) => c.provider), ['groq', 'openrouter']);
+    assert.equal(calls[1].model, 'openrouter/free');
+    assert.ok(calls.length < 40, `Fallback must stay under the subrequest budget (calls=${calls.length})`);
+
+    const parked = (await listAdminPlatformProviders()).providers.find((p) => p.id === 'plat_groq');
+    assert.equal(parked?.status, 'rate_limited');
+    assert.ok(parked?.cooldownUntil, '429 provider must have a Retry-After cooldown');
+    const waitMs = Date.parse(parked?.cooldownUntil || '') - Date.now();
+    assert.ok(waitMs > 10_000 && waitMs <= 21_000, `Expected ~20s cooldown, got ${waitMs}ms`);
+
+    const second = await runPlatformAiChat({
+      businessId: 'biz_fallback_1',
+      systemInstruction: 'Test',
+      userPrompt: 'hi again',
+      maxRetries: 0,
+    });
+    assert.equal(second.ok, true, second.error);
+    assert.deepEqual(
+      calls.map((c) => c.provider),
+      ['groq', 'openrouter', 'openrouter'],
+      'Groq must be skipped while its Retry-After cooldown is active'
+    );
+    assert.ok(calls.length < 40, `Fallback must stay under the subrequest budget (calls=${calls.length})`);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
+
+test('OpenRouter falls back to its next free model when the selected free model is dead', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const models: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const json = { 'Content-Type': 'application/json' };
+    if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+      const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      models.push(String(body.model || ''));
+      if (body.model === 'openrouter/free') {
+        return new Response(
+          JSON.stringify({ error: { message: 'openrouter/free is not a valid model ID' } }),
+          { status: 404, headers: json }
+        );
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Free model reply' } }] }), {
+        status: 200,
+        headers: json,
+      });
+    }
+    if (url.includes('api.groq.com')) {
+      return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), {
+        status: 429,
+        headers: { ...json, 'retry-after': '60' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    await listAdminPlatformProviders();
+    const groq = await upsertAdminPlatformProvider({
+      id: 'plat_groq',
+      providerId: 'groq',
+      name: 'Platform Groq Free Tier',
+      selectedModel: 'llama-3.3-70b-versatile',
+      apiKey: 'gsk-test-key-1234567890',
+    });
+    assert.equal(groq.ok, true, groq.error);
+    const openrouter = await upsertAdminPlatformProvider({
+      id: 'plat_openrouter',
+      providerId: 'openrouter',
+      name: 'Platform OpenRouter Free',
+      selectedModel: 'openrouter/free',
+      apiKey: 'sk-or-test-key-1234567890',
+    });
+    assert.equal(openrouter.ok, true, openrouter.error);
+
+    const result = await runPlatformAiChat({
+      businessId: 'biz_fallback_free_models',
+      systemInstruction: 'Test',
+      userPrompt: 'hi',
+      maxRetries: 0,
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.text, 'Free model reply');
+    assert.deepEqual(models, ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free']);
+    assert.ok(models.length < 40);
+    const saved = (await listAdminPlatformProviders()).providers.find(
+      (p) => p.id === 'plat_openrouter'
+    );
+    assert.equal(saved?.selectedModel, 'meta-llama/llama-3.3-70b-instruct:free');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});

@@ -162,21 +162,21 @@ export function resetPlatformAiForTest(): void {
 
 function defaultProviders(): StoredPlatformProvider[] {
   const now = new Date().toISOString();
+  // Free fallback order: Groq first, then OpenRouter free models.
   return [
     {
-      id: 'plat_gemini',
-      providerId: 'gemini',
-      name: 'Platform Gemini Free Tier',
+      id: 'plat_groq',
+      providerId: 'groq',
+      name: 'Platform Groq Free Tier',
       enabled: true,
       paused: false,
       priority: 1,
-      selectedModel: 'gemini-2.5-flash',
+      selectedModel: 'llama-3.3-70b-versatile',
       availableModels: [
-        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Free Tier)', isFree: true },
-        { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (Free Tier)', isFree: true },
+        { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', isFree: true },
       ],
       managedViaEnv: true,
-      status: isGeminiConfiguredOnServer() ? 'connected' : 'not_configured',
+      status: isProviderEnvConfigured('groq') ? 'connected' : 'not_configured',
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
       resetTimeInfo: 'Reset time unknown',
@@ -210,18 +210,19 @@ function defaultProviders(): StoredPlatformProvider[] {
       updatedAt: now,
     },
     {
-      id: 'plat_groq',
-      providerId: 'groq',
-      name: 'Platform Groq Free Tier',
-      enabled: false,
+      id: 'plat_gemini',
+      providerId: 'gemini',
+      name: 'Platform Gemini Free Tier',
+      enabled: true,
       paused: false,
       priority: 3,
-      selectedModel: 'llama-3.3-70b-versatile',
+      selectedModel: 'gemini-2.5-flash',
       availableModels: [
-        { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', isFree: true },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (Free Tier)', isFree: true },
       ],
       managedViaEnv: true,
-      status: isProviderEnvConfigured('groq') ? 'connected' : 'not_configured',
+      status: isGeminiConfiguredOnServer() ? 'connected' : 'not_configured',
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
       resetTimeInfo: 'Reset time unknown',
@@ -253,13 +254,63 @@ function defaultProviders(): StoredPlatformProvider[] {
   ];
 }
 
+/**
+ * Migrates the old seeded order (Gemini 1, OpenRouter 2, Groq 3) to the
+ * requested free fallback order (Groq 1, OpenRouter 2, Gemini 3). Admin-made
+ * custom orders are left untouched.
+ */
+function migrateLegacyProviderOrder(providers: StoredPlatformProvider[]): {
+  providers: StoredPlatformProvider[];
+  changed: boolean;
+} {
+  const gemini = providers.find((p) => p.id === 'plat_gemini');
+  const openrouter = providers.find((p) => p.id === 'plat_openrouter');
+  const groq = providers.find((p) => p.id === 'plat_groq');
+  const isLegacyDefaultOrder = Boolean(
+    gemini &&
+      openrouter &&
+      groq &&
+      gemini.priority === 1 &&
+      openrouter.priority === 2 &&
+      groq.priority >= 3
+  );
+  if (!isLegacyDefaultOrder) return { providers, changed: false };
+
+  const now = new Date().toISOString();
+  groq!.priority = 1;
+  groq!.enabled = true;
+  openrouter!.priority = 2;
+  gemini!.priority = 3;
+  groq!.updatedAt = now;
+  openrouter!.updatedAt = now;
+  gemini!.updatedAt = now;
+  const others = providers
+    .filter((p) => p !== groq && p !== openrouter && p !== gemini)
+    .sort((a, b) => a.priority - b.priority);
+  let rank = 4;
+  for (const other of others) {
+    if (other.priority !== rank) {
+      other.priority = rank;
+      other.updatedAt = now;
+    }
+    rank += 1;
+  }
+  return { providers, changed: true };
+}
+
 async function loadPlatformProviders(): Promise<StoredPlatformProvider[]> {
   if (providersCache && Date.now() < providersCache.expiresAt) {
     return providersCache.data.map((p) => ({ ...p }));
   }
   const rows = await listServerCollection<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION);
   if (rows.length > 0) {
-    const sorted = rows.map((r) => r.data).sort((a, b) => a.priority - b.priority);
+    const migrated = migrateLegacyProviderOrder(rows.map((r) => r.data));
+    if (migrated.changed) {
+      await Promise.all(
+        migrated.providers.map((p) => setServerDoc(PLATFORM_PROVIDERS_COLLECTION, p.id, p))
+      );
+    }
+    const sorted = migrated.providers.sort((a, b) => a.priority - b.priority);
     providersCache = { expiresAt: Date.now() + CACHE_TTL_MS, data: sorted };
     return sorted.map((p) => ({ ...p }));
   }
@@ -1279,7 +1330,7 @@ export async function testAdminProviderHealth(id: string): Promise<{
   } else {
     target.totalErrors += 1;
     target.lastError = res.errorMessage;
-    applyProviderCooldown(target, res.errorClass, res.errorMessage);
+    applyProviderCooldown(target, res.errorClass, res.errorMessage, res.retryAfterMs);
   }
 
   await savePlatformProvider(target);
@@ -1451,16 +1502,20 @@ export function buildGroundedSystemInstruction(params: {
     .join('\n');
 }
 
-/** Parse a retry delay (ms) from a provider 429 error message; default 5 minutes. */
+/**
+ * Parse a retry delay (ms) from a provider 429 error message. Honors the real
+ * Retry-After value when present; default 5 minutes when the provider gives none.
+ */
 function parseRetryDelayMs(message?: string): number {
   const text = String(message || '');
+  const clamp = (ms: number) => Math.max(0, Math.min(24 * 60 * 60_000, Math.round(ms)));
   // Gemini: "Please retry in 53.484s." or JSON "retryDelay": "53s"
   let match = text.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
-  if (match) return Math.max(60_000, Math.round(Number(match[1]) * 1000));
-  match = text.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-  if (match) return Math.max(60_000, Number(match[1]) * 1000);
-  match = text.match(/retry-after[^\d]*(\d+)/i);
-  if (match) return Math.max(60_000, Number(match[1]) * 1000);
+  if (match) return clamp(Number(match[1]) * 1000);
+  match = text.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (match) return clamp(Number(match[1]) * 1000);
+  match = text.match(/retry-after[^\d]*(\d+(?:\.\d+)?)/i);
+  if (match) return clamp(Number(match[1]) * 1000);
   return 5 * 60_000;
 }
 
@@ -1513,7 +1568,8 @@ export function buildModelAttemptList(stored: {
 function applyProviderCooldown(
   stored: StoredPlatformProvider,
   errorClass: string | undefined,
-  errorMessage: string | undefined
+  errorMessage: string | undefined,
+  retryAfterMs?: number
 ): void {
   if (isAccountUnavailableDetail(errorMessage)) {
     // Empty balance or no free tier needs the admin to fix billing. Park it
@@ -1522,7 +1578,11 @@ function applyProviderCooldown(
     stored.cooldownUntil = new Date(Date.now() + ACCOUNT_UNAVAILABLE_COOLDOWN_MS).toISOString();
   } else if (errorClass === 'RATE_LIMIT_OR_QUOTA') {
     stored.status = 'rate_limited';
-    stored.cooldownUntil = new Date(Date.now() + parseRetryDelayMs(errorMessage)).toISOString();
+    const waitMs =
+      typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)
+        ? Math.max(0, Math.min(24 * 60 * 60_000, Math.round(retryAfterMs)))
+        : parseRetryDelayMs(errorMessage);
+    stored.cooldownUntil = new Date(Date.now() + waitMs).toISOString();
   } else if (isDeadModelFailure({ errorClass, errorMessage })) {
     stored.status = 'error';
     stored.cooldownUntil = new Date(Date.now() + MODEL_UNAVAILABLE_COOLDOWN_MS).toISOString();
@@ -1729,7 +1789,7 @@ export async function runPlatformAiChat(params: {
     stored.totalErrors += 1;
     stored.lastError = result.errorMessage;
     failures.push(`${stored.providerId}: ${result.errorMessage || result.errorClass || 'failed'}`);
-    applyProviderCooldown(stored, result.errorClass, result.errorMessage);
+    applyProviderCooldown(stored, result.errorClass, result.errorMessage, result.retryAfterMs);
     await Promise.all([
       savePlatformProvider(stored),
       recordAiLatencyMetric({
@@ -1836,7 +1896,8 @@ export async function* runPlatformAiChatStream(params: {
   await setLastGlobalHealthCheckAt(nowIso);
 
   const failures: string[] = [];
-  for (const candidate of route.eligible) {
+  // Bound providers per stream call so one reply stays under the Worker subrequest budget.
+  for (const candidate of route.eligible.slice(0, MAX_PLATFORM_PROVIDERS_PER_CALL)) {
     const stored = providers.find((p) => p.id === candidate.id);
     if (!stored) continue;
 
@@ -1911,7 +1972,7 @@ export async function* runPlatformAiChatStream(params: {
         stored.totalErrors += 1;
         stored.lastError = evt.errorMessage;
         failures.push(`${stored.providerId}: ${evt.errorMessage || evt.errorClass || 'failed'}`);
-        applyProviderCooldown(stored, evt.errorClass, evt.errorMessage);
+        applyProviderCooldown(stored, evt.errorClass, evt.errorMessage, evt.retryAfterMs);
         stored.updatedAt = nowIso;
         await Promise.all([
           savePlatformProvider(stored),

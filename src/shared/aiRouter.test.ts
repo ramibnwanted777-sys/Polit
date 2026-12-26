@@ -5,6 +5,7 @@ import {
   selectFreeProviderRoute,
   classifyProviderHttpError,
   extractRateLimitMetadata,
+  parseRetryAfterHeader,
 } from './aiRouter';
 import type { AiProviderState } from './types';
 
@@ -98,6 +99,15 @@ test('extractRateLimitMetadata never invents missing quota numbers', () => {
   const empty = extractRateLimitMetadata({});
   assert.equal(empty.remainingQuota, 'Not provided by provider');
   assert.equal(empty.resetTimeInfo, 'Reset time unknown');
+});
+
+test('parseRetryAfterHeader honors seconds and HTTP dates', () => {
+  assert.equal(parseRetryAfterHeader('30'), 30_000);
+  assert.equal(parseRetryAfterHeader('0'), 0);
+  assert.equal(parseRetryAfterHeader(''), undefined);
+  assert.equal(parseRetryAfterHeader(undefined), undefined);
+  const now = Date.parse('2026-12-26T10:00:00Z');
+  assert.equal(parseRetryAfterHeader('Sat, 26 Dec 2026 10:00:45 GMT', now), 45_000);
 });
 
 import {
