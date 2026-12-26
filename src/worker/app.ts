@@ -257,6 +257,7 @@ import {
 export type WorkerVariables = {
   authUser?: AuthenticatedUserContext;
   adminUser?: VerifiedAdminContext;
+  workerBackground?: { add(task: Promise<unknown>): void };
 };
 
 export type WorkerHonoContext = Context<{
@@ -264,7 +265,30 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-firestore-session-1';
+const WORKER_BUILD_TAG = '2026-12-26-reply-lock-1';
+
+/** True when a Worker fetch to its own public origin cannot reach an origin server. */
+function isSelfFetchUnreachableStatus(status: number): boolean {
+  return status === 521 || status === 522 || status === 523 || status === 524 || status === 0;
+}
+
+/**
+ * Registers background work with the Worker runtime and with this request's
+ * runtime tracker, so the Firestore session and subrequest budget stay active
+ * until every waitUntil task finishes (and are cleaned up afterwards).
+ */
+function registerWorkerWaitUntil(c: WorkerHonoContext, task: Promise<unknown>): void {
+  let runtimeAccept = false;
+  try {
+    c.executionCtx.waitUntil(task);
+    runtimeAccept = true;
+  } catch {
+    // No execution context (tests/local): caller handles awaiting if needed.
+  }
+  if (runtimeAccept) {
+    c.get('workerBackground')?.add(task);
+  }
+}
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.
@@ -301,31 +325,65 @@ async function scheduleInternalMessengerTask(
     const doFetch: typeof fetch = budget
       ? (input, init) => budget.fetch(input, init)
       : (input, init) => fetch(input, init);
-    const res = await doFetch(
-      new URL('/api/internal/messenger/process-reply', params.origin).toString(),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          businessId: params.businessId,
-          conversationId: params.conversationId,
-          expiresAt,
-          token,
-          attempt: params.attempt,
-          kind: params.kind,
-          lean,
-        }),
-      }
-    );
-    await res.text().catch(() => '');
+    let res: Response | null = null;
+    try {
+      res = await doFetch(
+        new URL('/api/internal/messenger/process-reply', params.origin).toString(),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: params.businessId,
+            conversationId: params.conversationId,
+            expiresAt,
+            token,
+            attempt: params.attempt,
+            kind: params.kind,
+            lean,
+          }),
+        }
+      );
+      await res.text().catch(() => '');
+    } catch {
+      res = null;
+    }
+    // Freebuff Sites answers a Worker fetch to its own public origin with a fast
+    // 522, so a queued internal task would never run in production. Run the same
+    // reply task locally in this already-tracked waitUntil invocation instead.
+    if ((!res || isSelfFetchUnreachableStatus(res.status)) && params.kind !== 'watchdog') {
+      budget?.logStep('internal_task_local_fallback');
+      await processMessengerReplyTask({
+        businessId: params.businessId,
+        conversationId: params.conversationId,
+        origin: params.origin,
+        attempt: params.attempt,
+        kind: params.kind,
+        lean,
+        scheduleTask: (nextTask) =>
+          scheduleInternalMessengerTask(c, {
+            businessId: params.businessId,
+            conversationId: params.conversationId,
+            origin: params.origin,
+            attempt: nextTask.attempt,
+            kind: nextTask.kind,
+            delayMs: nextTask.delayMs,
+            lean,
+            budget,
+          }),
+      }).catch(() => {});
+      await flushFirestoreRequestSession().catch(() => {});
+    }
     budget?.logStep('internal_task_scheduled');
   })();
+  let runtimeAccept = false;
   try {
     c.executionCtx.waitUntil(task);
+    runtimeAccept = true;
   } catch {
     // No execution context: wait so the scheduled retry really runs.
     await task.catch(() => {});
   }
+  if (runtimeAccept) c.get('workerBackground')?.add(task);
 }
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
@@ -480,27 +538,63 @@ export function createWorkerApp() {
     const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       budget.fetch(input, init)) as typeof fetch;
     globalThis.fetch = trackedFetch;
+    const backgroundTasks = new Set<Promise<unknown>>();
+    c.set('workerBackground', {
+      add(task: Promise<unknown>) {
+        backgroundTasks.add(task);
+        void task.finally(() => backgroundTasks.delete(task)).catch(() => {});
+      },
+    });
+    let finalized = false;
+    const finalize = async () => {
+      if (finalized) return;
+      finalized = true;
+      try {
+        budget.logStep(`${flow}_waiting_commit`);
+        try {
+          await flushFirestoreRequestSession();
+        } catch (err) {
+          // Never hide the original response; log the commit failure.
+          // eslint-disable-next-line no-console
+          console.log(
+            JSON.stringify({
+              event: 'worker_firestore_commit_failed',
+              flow,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+        budget.logStep(`${flow}_done`);
+      } finally {
+        endFirestoreRequestSession();
+        if (globalThis.fetch === trackedFetch) globalThis.fetch = previousFetch;
+        budget.restore();
+      }
+    };
+    const waitForBackgroundThenFinalize = async (): Promise<void> => {
+      while (backgroundTasks.size > 0) {
+        await Promise.allSettled(Array.from(backgroundTasks));
+      }
+      await finalize();
+    };
     try {
       await next();
-      budget.logStep(`${flow}_waiting_commit`);
+    } catch (err) {
+      await finalize();
+      throw err;
+    }
+    if (backgroundTasks.size > 0) {
+      const cleanup = waitForBackgroundThenFinalize();
+      let accepted = false;
       try {
-        await flushFirestoreRequestSession();
-      } catch (err) {
-        // Never hide the original response; log the commit failure.
-        // eslint-disable-next-line no-console
-        console.log(
-          JSON.stringify({
-            event: 'worker_firestore_commit_failed',
-            flow,
-            error: err instanceof Error ? err.message : String(err),
-          })
-        );
+        c.executionCtx.waitUntil(cleanup);
+        accepted = true;
+      } catch {
+        // No execution context: clean up after the background work settles.
       }
-      budget.logStep(`${flow}_done`);
-    } finally {
-      endFirestoreRequestSession();
-      if (globalThis.fetch === trackedFetch) globalThis.fetch = previousFetch;
-      budget.restore();
+      if (!accepted) await cleanup;
+    } else {
+      await finalize();
     }
   });
 
@@ -3070,11 +3164,7 @@ export function createWorkerApp() {
           }).catch(() => {});
         }
       })();
-      try {
-        c.executionCtx.waitUntil(sweep);
-      } catch {
-        // No execution context (tests): the sweep runs best-effort.
-      }
+      registerWorkerWaitUntil(c, sweep);
     }
     return response;
   });
@@ -3763,6 +3853,7 @@ export function createWorkerApp() {
               lean: false,
             });
             if (!watchdogToken) throw new Error('Internal task signing secret is missing.');
+            let usedLocalFallback = false;
             const postTask = async (
               payload: Record<string, unknown>,
               delayMs: number
@@ -3770,15 +3861,49 @@ export function createWorkerApp() {
               if (delayMs > 0) {
                 await new Promise((resolve) => setTimeout(resolve, delayMs));
               }
-              const res = await trackedWebhookFetch(
-                new URL('/api/internal/messenger/process-reply', taskOrigin).toString(),
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(payload),
-                }
-              );
-              await res.text().catch(() => '');
+              let res: Response | null = null;
+              try {
+                res = await trackedWebhookFetch(
+                  new URL('/api/internal/messenger/process-reply', taskOrigin).toString(),
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  }
+                );
+                await res.text().catch(() => '');
+              } catch {
+                res = null;
+              }
+              // The host returns a fast 522 for a Worker self-fetch. Run the same
+              // reply locally in this waitUntil invocation so the customer is answered.
+              if (
+                (!res || isSelfFetchUnreachableStatus(res.status)) &&
+                payload.kind !== 'watchdog'
+              ) {
+                usedLocalFallback = true;
+                budget?.logStep('webhook_reply_local_fallback');
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                await processMessengerReplyTask({
+                  businessId,
+                  conversationId,
+                  origin: taskOrigin,
+                  attempt: 0,
+                  kind: 'reply',
+                  lean: false,
+                  scheduleTask: (nextTask) =>
+                    scheduleInternalMessengerTask(c, {
+                      businessId,
+                      conversationId,
+                      origin: taskOrigin,
+                      attempt: nextTask.attempt,
+                      kind: nextTask.kind,
+                      delayMs: nextTask.delayMs,
+                      budget,
+                    }),
+                }).catch(() => {});
+                await flushFirestoreRequestSession().catch(() => {});
+              }
             };
             const replyTask = postTask(
               {
@@ -3791,21 +3916,27 @@ export function createWorkerApp() {
               },
               0
             ).catch(() => '');
-            const watchdogTask = postTask(
-              {
-                businessId,
-                conversationId,
-                expiresAt: watchdogExpiresAt,
-                token: watchdogToken,
-                attempt: 1,
-                kind: 'watchdog',
-              },
-              watchdogDelay
-            ).catch(() => '');
+            const watchdogTask = (async () => {
+              // If this invocation answered the message locally (self-fetch 522),
+              // no delayed watchdog is needed and nothing long stays in waitUntil.
+              await replyTask.catch(() => {});
+              if (usedLocalFallback) return;
+              await postTask(
+                {
+                  businessId,
+                  conversationId,
+                  expiresAt: watchdogExpiresAt,
+                  token: watchdogToken,
+                  attempt: 1,
+                  kind: 'watchdog',
+                },
+                watchdogDelay
+              );
+            })().catch(() => '');
             replyTasks.push(replyTask, watchdogTask);
             try {
-              c.executionCtx.waitUntil(replyTask);
-              c.executionCtx.waitUntil(watchdogTask);
+              registerWorkerWaitUntil(c, replyTask);
+              registerWorkerWaitUntil(c, watchdogTask);
               keepAliveRegistered = true;
             } catch {
               // No execution context (tests): awaited below before returning.

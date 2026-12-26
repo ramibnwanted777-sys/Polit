@@ -203,6 +203,8 @@ export interface Message {
   providerUsed?: string;
   modelUsed?: string;
   explanation?: string;
+  /** Customer message this agent reply answers (prevents a late reply to an older message being counted for a newer one). */
+  replyToMessageId?: string;
   imageUrl?: string;
   /** Set when the customer message arrived as a voice note or image. */
   mediaType?: 'image' | 'audio';

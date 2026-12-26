@@ -1473,6 +1473,9 @@ export function buildGroundedSystemInstruction(params: {
     conversationMemoryContext
       ? 'Memory Rule: The customer already gave the details listed in the memory above. NEVER ask again for their name, phone, wilaya, or quantity if already remembered. Only ask for ONE detail that is still missing.'
       : '',
+    conversationMemoryContext
+      ? 'Order Confirmation Rule: When the customer confirms the order (words like أكد / اكد / تأكيد / confirm / confirmer / valider), the order draft is created automatically. Tell the customer briefly that the order is registered and the store owner will confirm it. NEVER say the order is confirmed or approved; only the owner confirms it.'
+      : '',
     `Personality & Tone: ${buildToneInstruction(aiSettings?.tone)} Max length: ~${
       aiSettings?.maxResponseLength || 450
     } characters.`,

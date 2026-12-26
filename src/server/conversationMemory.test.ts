@@ -183,3 +183,36 @@ test('conversation memory persists per conversation and never leaks across store
   // A different store cannot read this conversation memory.
   assert.equal(await getConversationMemory('biz_other', 'conv_persist_1'), undefined);
 });
+
+test('conversation memory creates an order draft on order confirmation wording and tells the customer the owner will confirm', () => {
+  const step1 = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_confirm_1',
+    messages: customerMessages([
+      'هل لديكم منتج دمية؟ اريد 9 حبات، اسمي رامي، رقم الهاتف 0796528020، سطيف.',
+    ]),
+    products,
+    deliveryAreas,
+  });
+  assert.equal(step1.memory.selectedProductId, 'prod_doll_atl10');
+  assert.equal(step1.memory.orderDraft, undefined);
+
+  const confirmed = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_confirm_1',
+    previous: step1.memory,
+    messages: customerMessages([
+      'هل لديكم منتج دمية؟ اريد 9 حبات، اسمي رامي، رقم الهاتف 0796528020، سطيف.',
+      'نعم و اكد طلبيتي',
+    ]),
+    products,
+    deliveryAreas,
+  });
+  assert.ok(confirmed.memory.orderDraft, 'Confirm wording must create the order draft');
+  assert.equal(confirmed.memory.orderDraft?.productId, 'prod_doll_atl10');
+  assert.equal(confirmed.memory.orderDraft?.quantity, 9);
+  const prompt = buildConversationMemoryPrompt(confirmed.memory);
+  assert.match(prompt, /store owner will confirm it/i);
+  assert.match(prompt, /order is registered/i);
+  assert.match(prompt, /never say the order is already confirmed/i);
+});

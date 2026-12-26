@@ -50,7 +50,10 @@ import { getAppUrl } from './metaOAuth';
 import {
   flushFirestoreRequestSession,
   getServerDoc,
+  getServerDocFresh,
   getServerDocs,
+  invalidateServerDocCache,
+  isLiveServerFirestoreConfigured,
   resetInMemoryServerStoreForTest,
   setServerDoc,
 } from './firestoreRest';
@@ -199,12 +202,17 @@ function findLastCustomerMessageIndex(conv: Conversation): number {
 }
 
 function hasNonFailedAgentReplyAfter(conv: Conversation, index: number): boolean {
+  const customerId = conv.messages[index]?.id;
   return conv.messages
     .slice(index + 1)
-    .some(
-      (m) =>
-        (m.senderType === 'ai' || m.senderType === 'human') && m.deliveryStatus !== 'failed'
-    );
+    .some((m) => {
+      if (m.senderType !== 'ai' && m.senderType !== 'human') return false;
+      if (m.deliveryStatus === 'failed') return false;
+      // Replies tied to a customer message only answer that message. Legacy
+      // replies without a target keep the old positional behavior.
+      if (m.replyToMessageId) return m.replyToMessageId === customerId;
+      return true;
+    });
 }
 
 function isReplyLockActive(conv: Conversation, nowMs = Date.now()): boolean {
@@ -306,6 +314,16 @@ export async function getBusinessMessengerInbox(
   const cacheKey = `${gen}:${businessId}`;
   const cached = inboxCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
+    // Live invocations get their own copy so concurrent requests cannot mutate a
+    // cached inbox object that another request is still working with. In-memory
+    // tests keep the shared reference they mutate directly.
+    if (isLiveServerFirestoreConfigured()) {
+      try {
+        return structuredClone(cached.data);
+      } catch {
+        return JSON.parse(JSON.stringify(cached.data)) as BusinessMessengerInbox;
+      }
+    }
     return cached.data;
   }
   const existing = await getServerDoc<BusinessMessengerInbox>(
@@ -330,6 +348,107 @@ async function saveBusinessMessengerInbox(inbox: BusinessMessengerInbox): Promis
   await setServerDoc(MESSENGER_INBOXES_COLLECTION, inbox.businessId, inbox);
   const gen = (globalThis as any).__opStoreGeneration || 0;
   inboxCache.set(`${gen}:${inbox.businessId}`, { expiresAt: Date.now() + INBOX_CACHE_TTL_MS, data: inbox });
+}
+
+function invalidateMessengerInboxCache(businessId: string): void {
+  for (const key of Array.from(inboxCache.keys())) {
+    if (key.endsWith(`:${businessId}`)) inboxCache.delete(key);
+  }
+  invalidateServerDocCache(MESSENGER_INBOXES_COLLECTION, businessId);
+}
+
+async function loadFreshMessengerInbox(businessId: string): Promise<BusinessMessengerInbox> {
+  invalidateMessengerInboxCache(businessId);
+  const existing = await getServerDocFresh<BusinessMessengerInbox>(
+    MESSENGER_INBOXES_COLLECTION,
+    businessId
+  );
+  if (existing && existing.businessId === businessId) return existing;
+  return { businessId, customers: [], conversations: [], updatedAt: new Date().toISOString() };
+}
+
+/**
+ * Merges a locally updated inbox into the latest stored inbox so a stale whole-doc
+ * write can never erase a customer message or reply written by another invocation.
+ * Local conversation state wins; messages from both sides are kept once each.
+ */
+function mergeMessengerInbox(
+  local: BusinessMessengerInbox,
+  fresh: BusinessMessengerInbox
+): BusinessMessengerInbox {
+  const conversations = new Map<string, Conversation>();
+  for (const conv of fresh.conversations || []) conversations.set(conv.id, conv);
+  for (const localConv of local.conversations || []) {
+    const remoteConv = conversations.get(localConv.id);
+    if (!remoteConv) {
+      conversations.set(localConv.id, localConv);
+      continue;
+    }
+    const messages = new Map<string, Message>();
+    for (const msg of remoteConv.messages || []) messages.set(msg.id, msg);
+    for (const msg of localConv.messages || []) messages.set(msg.id, msg);
+    const mergedMessages = Array.from(messages.values()).sort(
+      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+    );
+    const mergedConv: Conversation = {
+      ...remoteConv,
+      ...localConv,
+      messages: mergedMessages,
+    };
+    // A field deleted in the local update (clearReplyAutoState uses delete) must
+    // also disappear from the merged conversation instead of persisting remotely.
+    for (const key of [
+      'lastError',
+      'lastErrorCode',
+      'processingError',
+      'processingStartedAt',
+      'autoReplyRetries',
+      'autoReplyNextAttemptAt',
+      'autoReplyLastAttemptAt',
+    ]) {
+      if (!(key in localConv)) delete (mergedConv as unknown as Record<string, unknown>)[key];
+    }
+    // Never resurrect a lock that the other writer already released, and never
+    // drop a newer lock another invocation acquired after our local read.
+    const localLockId = localConv.replyLockId;
+    const remoteLockId = remoteConv.replyLockId;
+    if (!localLockId) {
+      // Local writer explicitly released (or never held) the lock: never restore it.
+      delete mergedConv.replyLockId;
+      delete mergedConv.replyLockExpiresAt;
+    } else if (remoteLockId && localLockId === remoteLockId) {
+      mergedConv.replyLockId = localConv.replyLockId;
+      mergedConv.replyLockExpiresAt = localConv.replyLockExpiresAt;
+    } else if (remoteLockId && isReplyLockActive(remoteConv)) {
+      mergedConv.replyLockId = remoteConv.replyLockId;
+      mergedConv.replyLockExpiresAt = remoteConv.replyLockExpiresAt;
+    } else {
+      // The stored inbox no longer holds this lock, so it is stale.
+      delete mergedConv.replyLockId;
+      delete mergedConv.replyLockExpiresAt;
+    }
+    conversations.set(localConv.id, mergedConv);
+  }
+  return {
+    ...fresh,
+    ...local,
+    customers: local.customers?.length ? local.customers : fresh.customers,
+    conversations: Array.from(conversations.values()).sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    ),
+    updatedAt: local.updatedAt || fresh.updatedAt || new Date().toISOString(),
+  };
+}
+
+async function saveBusinessMessengerInboxMerged(inbox: BusinessMessengerInbox): Promise<void> {
+  let fresh: BusinessMessengerInbox;
+  try {
+    fresh = await loadFreshMessengerInbox(inbox.businessId);
+  } catch {
+    await saveBusinessMessengerInbox(inbox);
+    return;
+  }
+  await saveBusinessMessengerInbox(mergeMessengerInbox(inbox, fresh));
 }
 
 function channelKey(channel: ChannelType): string {
@@ -465,6 +584,9 @@ export async function recordAndSendMessengerReply(params: {
   senderType: 'human' | 'ai';
   providerUsed?: string;
   explanation?: string;
+  replyToMessageId?: string;
+  /** Inbox object already held by this invocation (keeps freshly attached order draft / state). */
+  inbox?: BusinessMessengerInbox;
 }): Promise<{
   ok: boolean;
   message?: Message;
@@ -507,6 +629,7 @@ export async function recordAndSendMessengerReply(params: {
     idempotencyKey: sendRes.externalMessageId,
     providerUsed: params.providerUsed,
     explanation: params.explanation,
+    replyToMessageId: params.replyToMessageId,
     createdAt: now,
   };
 
@@ -735,6 +858,8 @@ async function sendRecommendedMessengerImages(params: {
   inbox?: BusinessMessengerInbox;
   conversation?: Conversation;
   baseUrl?: string;
+  /** Customer message this reply answers. */
+  replyToMessageId?: string;
   /** Upper bound for product photos in this reply (retry budget protection). */
   maxImages?: number;
 }): Promise<{ sent: number; errors: string[] }> {
@@ -821,6 +946,7 @@ async function sendRecommendedMessengerImages(params: {
         deliveryStatus: 'failed',
         deliveryError: sent.error,
         providerUsed: 'platform_ai',
+        replyToMessageId: params.replyToMessageId,
         createdAt: now,
       });
       conv.updatedAt = now;
@@ -839,6 +965,7 @@ async function sendRecommendedMessengerImages(params: {
       deliveryStatus: 'sent',
       idempotencyKey: sent.externalMessageId,
       providerUsed: 'platform_ai',
+      replyToMessageId: params.replyToMessageId,
       createdAt: now,
     });
     conv.lastMessage = 'Product photo';
@@ -1312,7 +1439,7 @@ export async function processMetaMessengerWebhookPayload(
         inbox.conversations.sort(
           (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
         );
-        await saveBusinessMessengerInbox(inbox);
+        await saveBusinessMessengerInboxMerged(inbox);
       }
       summary.processedMessages += 1;
       // Record the terminal result at every exit below. A crash leaves the claim
@@ -1566,6 +1693,8 @@ export async function processMetaMessengerWebhookPayload(
           explanation: visualSearchContext
             ? 'Automated Messenger reply grounded in visual catalog matching, store prices, and policies.'
             : 'Automated Messenger reply grounded in store products, prices, and policies.',
+          replyToMessageId: customerMsg.id,
+          inbox,
         });
 
         if (sendOutcome.ok) {
@@ -1580,6 +1709,7 @@ export async function processMetaMessengerWebhookPayload(
             inbox: sendOutcome.inbox,
             conversation: sendOutcome.conversation,
             baseUrl: publicBaseUrl,
+            replyToMessageId: customerMsg.id,
           });
           summary.errors.push(...imageOutcome.errors);
           if (imageOutcome.errors.length > 0) {
@@ -1672,7 +1802,6 @@ export async function retryMessengerAiReply(params: {
   }
   retryInFlight.add(retryKey);
   let lockId: string | undefined;
-  let lockInbox: BusinessMessengerInbox | undefined;
   try {
     // Persisted lock works across Worker isolates: a manual retry must not run
     // while an automatic task is generating, and a stale lock expires on its own.
@@ -1683,16 +1812,24 @@ export async function retryMessengerAiReply(params: {
     }
     if (lockConv) {
       lockId = setReplyLock(lockConv);
-      lockInbox = lockCandidate;
       await saveBusinessMessengerInbox(lockCandidate);
     }
     return await retryMessengerAiReplyUnlocked(params);
   } finally {
-    if (lockId && lockInbox) {
-      const conv = lockInbox.conversations.find((c) => c.id === params.conversationId);
-      if (conv && conv.replyLockId === lockId) {
-        clearReplyLock(conv);
-        await saveBusinessMessengerInbox(lockInbox).catch(() => {});
+    if (lockId) {
+      // Release only our lock on the latest stored inbox so stale pre-retry state
+      // (old errors/pending flags) is never written back over the new reply.
+      try {
+        const latestInbox = isLiveServerFirestoreConfigured()
+          ? await loadFreshMessengerInbox(params.businessId)
+          : await getBusinessMessengerInbox(params.businessId);
+        const conv = latestInbox.conversations.find((c) => c.id === params.conversationId);
+        if (conv && conv.replyLockId === lockId) {
+          clearReplyLock(conv);
+          await saveBusinessMessengerInboxMerged(latestInbox);
+        }
+      } catch {
+        // Best-effort lock release; expiry covers a failure here.
       }
     }
     retryInFlight.delete(retryKey);
@@ -1737,7 +1874,7 @@ async function retryMessengerAiReplyUnlocked(params: {
         (conv.processingStep && conv.processingStep !== 'completed')
     );
     clearReplyAutoState(conv);
-    if (hadState) await saveBusinessMessengerInbox(inbox);
+    if (hadState) await saveBusinessMessengerInboxMerged(inbox);
     return { ok: true, alreadyReplied: true, conversation: conv };
   }
 
@@ -1872,7 +2009,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     const freshIdx = findLastCustomerMessageIndex(freshConv);
     if (freshIdx >= 0 && hasNonFailedAgentReplyAfter(freshConv, freshIdx)) {
       clearReplyAutoState(freshConv);
-      await saveBusinessMessengerInbox(freshInbox);
+      await saveBusinessMessengerInboxMerged(freshInbox);
       return { ok: true, alreadyReplied: true, conversation: freshConv };
     }
   }
@@ -1887,6 +2024,8 @@ async function retryMessengerAiReplyUnlocked(params: {
     senderType: 'ai',
     providerUsed: aiResult.providerUsed,
     explanation: 'Automated Messenger reply regenerated for the latest customer message.',
+    replyToMessageId: customerMsg.id,
+    inbox,
   });
   markSubrequestStep('reply_sent');
   const finalInbox = sendOutcome.inbox || inbox;
@@ -1903,6 +2042,7 @@ async function retryMessengerAiReplyUnlocked(params: {
       inbox: finalInbox,
       conversation: finalConv,
       baseUrl: publicBaseUrl,
+      replyToMessageId: customerMsg.id,
       maxImages: leanRetry ? 1 : 3,
     });
     imageErrors = imageOutcome.errors;
@@ -1919,12 +2059,12 @@ async function retryMessengerAiReplyUnlocked(params: {
       finalConv.lastErrorCode = imageErrorCode;
       if (imageErrorText) finalConv.lastError = imageErrorText;
     }
-    await saveBusinessMessengerInbox(finalInbox);
+    await saveBusinessMessengerInboxMerged(finalInbox);
   } else {
     finalConv.processingStep = 'send_failed';
     finalConv.processingError = sendOutcome.error || 'Messenger send failed.';
     finalConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(finalInbox);
+    await saveBusinessMessengerInboxMerged(finalInbox);
   }
   return {
     ok: sendOutcome.ok,
@@ -1950,6 +2090,8 @@ export async function processMessengerReplyTask(params: {
   lean?: boolean;
   scheduleTask?: (task: MessengerReplyTaskScheduleInput) => Promise<void> | void;
   retryDelaysMs?: number[];
+  /** Internal recursion guard: how many newer customer messages this invocation may answer. */
+  round?: number;
 }): Promise<MessengerReplyTaskResult> {
   const attempt = Math.max(0, Math.min(10, Math.floor(Number(params.attempt) || 0)));
   // Prefetch all reply documents in one :batchGet before reading the inbox.
@@ -1964,7 +2106,7 @@ export async function processMessengerReplyTask(params: {
   }
   if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) {
     clearReplyAutoState(conv);
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return { ok: true, alreadyReplied: true, attempt, conversation: conv };
   }
 
@@ -1982,35 +2124,11 @@ export async function processMessengerReplyTask(params: {
     }
   };
 
-  // Another invocation is generating/sending right now. Wait for its lock to
-  // expire instead of generating a second reply.
+  // Another invocation is generating/sending right now. Do not queue a delayed
+  // watchdog inside waitUntil: the running invocation releases the lock right
+  // after it sends and immediately answers any newer unanswered customer message.
+  // If it dies, the persisted autoReplyNextAttemptAt still lets the inbox sweep resume.
   if (isReplyLockActive(conv, nowMs)) {
-    const lockExpires = Date.parse(conv.replyLockExpiresAt || '');
-    const waitMs = Math.max(500, (Number.isFinite(lockExpires) ? lockExpires - nowMs : 1000) + 500);
-    const pendingAt = conv.autoReplyNextAttemptAt ? Date.parse(conv.autoReplyNextAttemptAt) : NaN;
-    const hasFuturePending = Number.isFinite(pendingAt) && pendingAt > nowMs + 250;
-    const watchdogAttempt = attempt > 0 ? attempt : Math.max(1, Number(conv.autoReplyRetries) || 1);
-    if (!hasFuturePending && watchdogAttempt <= MESSENGER_MAX_AUTO_REPLIES) {
-      conv.autoReplyRetries = watchdogAttempt;
-      conv.autoReplyNextAttemptAt = new Date(nowMs + waitMs).toISOString();
-      await saveBusinessMessengerInbox(inbox);
-      const task: MessengerReplyTaskScheduleInput = {
-        kind: 'watchdog',
-        attempt: watchdogAttempt,
-        delayMs: waitMs,
-      };
-      // If scheduling fails (for example, the subrequest limit was hit), keep
-      // autoReplyNextAttemptAt so the inbox sweep starts this retry later.
-      const scheduled = await schedule(task);
-      return {
-        ok: false,
-        skipped: true,
-        error: 'A reply is already running for this conversation.',
-        attempt,
-        scheduled: scheduled ? task : undefined,
-        conversation: conv,
-      };
-    }
     return {
       ok: false,
       skipped: true,
@@ -2090,22 +2208,39 @@ export async function processMessengerReplyTask(params: {
   markSubrequestStep('reply_task_result');
   const currentConv = inbox.conversations.find((c) => c.id === params.conversationId) || conv;
   if (result.ok) {
-    const imageErrorCode = /^image_/.test(currentConv.lastErrorCode || '')
-      ? currentConv.lastErrorCode
-      : undefined;
-    const imageErrorText = imageErrorCode ? currentConv.lastError : undefined;
-    clearReplyAutoState(currentConv);
-    if (imageErrorCode) {
-      // Reply text was delivered; do not auto-retry the text because of an image issue.
-      currentConv.lastErrorCode = imageErrorCode;
-      if (imageErrorText) currentConv.lastError = imageErrorText;
+    // retryMessengerAiReplyUnlocked already cleared the lock and saved the final
+    // state merged with the latest stored inbox. Release is committed now so the
+    // next message's task (or our own immediate follow-up) sees the fresh inbox.
+    await flushFirestoreRequestSession().catch(() => {});
+    const round = params.round || 0;
+    if (round < 2) {
+      try {
+        const latestInbox = await loadFreshMessengerInbox(params.businessId);
+        const latestConv = latestInbox.conversations.find((c) => c.id === params.conversationId);
+        const latestCustomerIndex = latestConv ? findLastCustomerMessageIndex(latestConv) : -1;
+        if (
+          latestConv &&
+          latestCustomerIndex >= 0 &&
+          !hasNonFailedAgentReplyAfter(latestConv, latestCustomerIndex)
+        ) {
+          // A newer customer message arrived while we were generating/sending.
+          // Answer it immediately in this same invocation, without any long delay.
+          return await processMessengerReplyTask({
+            ...params,
+            attempt: 0,
+            kind: 'reply',
+            round: round + 1,
+          });
+        }
+      } catch {
+        // Follow-up check is best-effort; the persisted pending state covers a failure.
+      }
     }
-    await saveBusinessMessengerInbox(inbox);
     return {
       ok: true,
       alreadyReplied: result.alreadyReplied,
       attempt,
-      conversation: currentConv,
+      conversation: result.conversation || currentConv,
     };
   }
 

@@ -292,7 +292,11 @@ function hasOrderIntent(text: string): boolean {
   if (/(نحب|نطلب|نريد|بغيت|بغينا|اشتري|أشتري|اطلب|خليهم|خليها|بدلهم|بدلها|commande|commander|je veux|i want|\bbuy\b|\bacheter\b|\border\b)/i.test(folded)) {
     return true;
   }
-  return /\b(n7eb|n7ebou|bghit|commander|commande|order)\b/i.test(text);
+  // Order confirmation wording must also create/keep the draft so the owner can approve it.
+  if (/(أكد|اكد|أكدي|اكدي|تأكيد|تاكيد|مؤكد|موكد|confirm|confirme|confirmer|valide|valider|validation)/i.test(folded)) {
+    return true;
+  }
+  return /\b(n7eb|n7ebou|bghit|commander|commande|order|confirm|confirme|confirmer|valider)\b/i.test(folded);
 }
 
 function hasCorrectionIntent(text: string): boolean {
@@ -582,7 +586,7 @@ export function buildConversationMemoryPrompt(memory: ConversationMemory | undef
     );
   }
   lines.push(
-    'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
+    'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. When the customer confirms the order (تأكيد / confirm / valider), say briefly that the order is registered and the store owner will confirm it — never say the order is already confirmed. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
   );
   return lines.join('\n');
 }

@@ -83,6 +83,11 @@ export function hasRealFirestoreWifBinding(): boolean {
   return getFirestoreGcpFetcher() !== null;
 }
 
+/** True when Firestore is live (WIF binding or service account), not in-memory test mode. */
+export function isLiveServerFirestoreConfigured(): boolean {
+  return getFirestoreGcpFetcher() !== null || hasServiceAccountCredentials();
+}
+
 // ── Per-invocation Firestore session ────────────────────────────────────────
 // In live mode (WIF or service account) reads are cached for the invocation,
 // several document reads go through one :batchGet, and all writes are buffered
@@ -100,6 +105,7 @@ interface FirestoreRequestSession {
   reads: Map<string, unknown>;
   lists: Map<string, { id: string; data: unknown }[]>;
   writes: Map<string, PendingFirestoreWrite>;
+  updateTimes: Map<string, string>;
 }
 
 const sessionHolder = globalThis as typeof globalThis & {
@@ -126,7 +132,12 @@ function docKey(collection: string, docId: string): string {
 }
 
 export function beginFirestoreRequestSession(): void {
-  sessionStack().push({ reads: new Map(), lists: new Map(), writes: new Map() });
+  sessionStack().push({
+    reads: new Map(),
+    lists: new Map(),
+    writes: new Map(),
+    updateTimes: new Map(),
+  });
 }
 
 export function endFirestoreRequestSession(): void {
@@ -542,9 +553,12 @@ export async function getServerDoc<T>(collection: string, docId: string): Promis
     const txt = await resp.text().catch(() => '');
     throw new Error(`Firestore GET ${collection}/${docId} failed (${resp.status}): ${txt}`);
   }
-  const doc = (await resp.json()) as { fields?: Record<string, FirestoreValue> };
+  const doc = (await resp.json()) as { fields?: Record<string, FirestoreValue>; updateTime?: string };
   const parsed = fromFirestoreDocumentFields<T>(doc.fields);
-  session?.reads.set(key, parsed);
+  if (session) {
+    session.reads.set(key, parsed);
+    if (doc.updateTime) session.updateTimes.set(key, doc.updateTime);
+  }
   return parsed;
 }
 
@@ -614,6 +628,45 @@ export async function getServerDocs<T>(refs: FirestoreDocRef[]): Promise<(T | nu
     session?.reads.set(docKey(r.collection, r.docId), value);
   });
   return results;
+}
+
+/**
+ * Reads a document straight from Firestore, bypassing the in-session cache and
+ * any earlier expression of it, then updates the session cache with the result.
+ * Used to merge a reply into an inbox that another invocation updated.
+ */
+export async function getServerDocFresh<T>(collection: string, docId: string): Promise<T | null> {
+  if (!getFirestoreGcpFetcher()) {
+    if (isInMemoryServerStoreEnabledForTest()) {
+      const raw = getMemoryStore().get(collection)?.get(docId);
+      return raw ? (JSON.parse(raw) as T) : null;
+    }
+  }
+  const resp = await firestoreWifFetch(getFirestoreDocumentUrl(collection, docId), { method: 'GET' });
+  if (resp.status === 404) {
+    activeLiveSession()?.reads.set(docKey(collection, docId), null);
+    return null;
+  }
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore GET ${collection}/${docId} failed (${resp.status}): ${txt}`);
+  }
+  const doc = (await resp.json()) as { fields?: Record<string, FirestoreValue>; updateTime?: string };
+  const parsed = fromFirestoreDocumentFields<T>(doc.fields);
+  const session = activeLiveSession();
+  if (session) {
+    session.reads.set(docKey(collection, docId), parsed);
+    if (doc.updateTime) session.updateTimes.set(docKey(collection, docId), doc.updateTime);
+  }
+  return parsed;
+}
+
+export function invalidateServerDocCache(collection: string, docId: string): void {
+  const session = activeLiveSession();
+  if (session) {
+    session.reads.delete(docKey(collection, docId));
+    session.updateTimes.delete(docKey(collection, docId));
+  }
 }
 
 export async function setServerDoc<T>(collection: string, docId: string, data: T): Promise<void> {

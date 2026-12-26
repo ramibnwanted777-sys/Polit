@@ -556,3 +556,90 @@ test('Auto retry: a watchdog cannot repeat an attempt that is already queued', a
     else process.env['MESSENGER_REPLY_WATCHDOG_MS'] = prevWatchdog;
   }
 });
+
+test('Consecutive Messenger messages 3 seconds apart are both answered with no duplicate (self-fetch 522 fallback)', async () => {
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  const prevWatchdog = process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = ENCRYPTION_SECRET;
+  process.env['MESSENGER_REPLY_WATCHDOG_MS'] = '80';
+  const originalFetch = globalThis.fetch;
+  resetPlatformAiForTest();
+  resetMessengerServiceForTest();
+  resetInMemoryServerStoreForTest();
+
+  let aiCalls = 0;
+  let sends = 0;
+  let internalFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/internal/messenger/process-reply')) {
+      internalFetches += 1;
+      // Production host: Worker self-fetch to its own public origin gets a fast 522.
+      return new Response('error code: 522\n', { status: 522 });
+    }
+    if (url.includes('integrate.api.nvidia.com')) {
+      aiCalls += 1;
+      const call = aiCalls;
+      if (call === 1) await new Promise((resolve) => setTimeout(resolve, 3600));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: `رد تجريبي رقم ${call}` } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graph.facebook.com')) {
+      if (String(init?.method || 'GET').toUpperCase() === 'POST') {
+        sends += 1;
+        return new Response(JSON.stringify({ message_id: `m_consecutive_${sends}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ name: 'Consecutive Customer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const { bizId, pageId } = await setupStore('consecutive');
+    const first = await postSignedWebhook(
+      buildPayload(pageId, `m_consec_1_${Date.now()}`, 'سلام، واش عندكم؟')
+    );
+    assert.equal(first.res.status, 200);
+    // Second customer message arrives exactly 3 seconds later, while reply 1 is still generating.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const second = await postSignedWebhook(
+      buildPayload(pageId, `m_consec_2_${Date.now()}`, 'شكرا، واش السعر؟')
+    );
+    assert.equal(second.res.status, 200);
+
+    await Promise.all([...first.pending, ...second.pending]);
+
+    assert.equal(internalFetches, 2, 'Both webhooks hit the self-fetch 522 fallback');
+    assert.equal(aiCalls, 2, 'Both customer messages must be answered');
+    assert.equal(sends, 2, 'Exactly one reply per customer message, no duplicate');
+    const inbox = await getBusinessMessengerInbox(bizId);
+    const conv = inbox.conversations[0];
+    const customers = conv.messages.filter((m) => m.senderType === 'customer');
+    const aiSent = conv.messages.filter((m) => m.senderType === 'ai' && m.deliveryStatus === 'sent');
+    assert.equal(customers.length, 2);
+    assert.equal(aiSent.length, 2);
+    for (const customer of customers) {
+      const index = conv.messages.findIndex((m) => m.id === customer.id);
+      const repliedAfter = conv.messages
+        .slice(index + 1)
+        .some((m) => m.senderType === 'ai' && m.deliveryStatus === 'sent');
+      assert.equal(repliedAfter, true, 'Every customer message must have a reply after it');
+    }
+    assert.equal(conv.replyLockId, undefined, 'Reply lock must be released right after sending');
+    assert.equal(conv.autoReplyNextAttemptAt, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+    if (prevWatchdog === undefined) delete process.env['MESSENGER_REPLY_WATCHDOG_MS'];
+    else process.env['MESSENGER_REPLY_WATCHDOG_MS'] = prevWatchdog;
+  }
+});
