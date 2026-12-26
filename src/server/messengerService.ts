@@ -20,6 +20,7 @@ import {
   type MessengerReplyReasonCode,
 } from '../shared/messengerReplyReasons';
 import { getEnvVar } from './runtimeEnv';
+import { markSubrequestStep } from './subrequestBudget';
 import {
   claimWebhookEvent,
   completeWebhookEvent,
@@ -1688,6 +1689,7 @@ async function retryMessengerAiReplyUnlocked(params: {
   const inbox = await getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.' };
+  markSubrequestStep('reply_loaded');
 
   const leanRetry =
     params.lean === true ||
@@ -1716,6 +1718,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     getChannelConnectionRecord(params.businessId, 'messenger'),
     getStoreContext(params.businessId),
   ]);
+  markSubrequestStep('reply_context_loaded');
   const aiEnabled = latestConn ? latestConn.aiAutoReplyEnabled !== false : false;
   if (!aiEnabled || conv.aiPaused) {
     const code: MessengerReplyReasonCode = !aiEnabled ? 'ai_channel_off' : 'ai_paused';
@@ -1810,6 +1813,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     conversationHistory: recentHistory,
     source: 'messenger_retry',
   });
+  markSubrequestStep('reply_ai_generated');
   if (!aiResult.ok || !aiResult.text) {
     const err = aiResult.error || 'AI service unavailable for auto-reply.';
     conv.lastError = formatMessengerReplyReasonAr('ai_provider_failed', err);
@@ -1857,6 +1861,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     providerUsed: aiResult.providerUsed,
     explanation: 'Automated Messenger reply regenerated for the latest customer message.',
   });
+  markSubrequestStep('reply_sent');
   const finalInbox = sendOutcome.inbox || inbox;
   const finalConv = sendOutcome.conversation || conv;
   let imageErrors: string[] = [];
@@ -1875,6 +1880,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     });
     imageErrors = imageOutcome.errors;
   }
+  markSubrequestStep('reply_images_done');
   if (sendOutcome.ok) {
     // Text was delivered; keep an image error visible but never re-send the text.
     const imageErrorCode = /^image_/.test(finalConv.lastErrorCode || '')
@@ -1913,6 +1919,8 @@ export async function processMessengerReplyTask(params: {
   origin?: string;
   attempt: number;
   kind: MessengerReplyTaskKind;
+  /** Skip non-essential work (memory, extra photos) to stay under the subrequest limit. */
+  lean?: boolean;
   scheduleTask?: (task: MessengerReplyTaskScheduleInput) => Promise<void> | void;
   retryDelaysMs?: number[];
 }): Promise<MessengerReplyTaskResult> {
@@ -2009,7 +2017,8 @@ export async function processMessengerReplyTask(params: {
     };
   }
 
-  const leanRetry = isMessengerSubrequestLimitError(conv.processingError || conv.lastError || '');
+  const leanRetry =
+    params.lean === true || isMessengerSubrequestLimitError(conv.processingError || conv.lastError || '');
   const startedIso = new Date(nowMs).toISOString();
   setReplyLock(conv, nowMs);
   // Recovery marker: if this invocation dies mid-run (host kill or subrequest
@@ -2044,6 +2053,7 @@ export async function processMessengerReplyTask(params: {
     result = { ok: false, error: detail };
   }
 
+  markSubrequestStep('reply_task_result');
   const currentConv = inbox.conversations.find((c) => c.id === params.conversationId) || conv;
   if (result.ok) {
     const imageErrorCode = /^image_/.test(currentConv.lastErrorCode || '')

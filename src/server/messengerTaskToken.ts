@@ -43,9 +43,10 @@ function payloadFor(
   conversationId: string,
   expiresAt: number,
   attempt: number,
-  kind: MessengerReplyTaskKind
+  kind: MessengerReplyTaskKind,
+  lean: boolean
 ): string {
-  return `messenger-reply:${businessId}:${conversationId}:${expiresAt}:${attempt}:${kind}`;
+  return `messenger-reply:${businessId}:${conversationId}:${expiresAt}:${attempt}:${kind}:${lean ? 'lean' : 'full'}`;
 }
 
 export async function createMessengerReplyTaskToken(params: {
@@ -54,6 +55,7 @@ export async function createMessengerReplyTaskToken(params: {
   expiresAt: number;
   attempt?: number;
   kind?: MessengerReplyTaskKind;
+  lean?: boolean;
 }): Promise<string | null> {
   const secret = getTaskSecret();
   if (!secret) return null;
@@ -63,7 +65,8 @@ export async function createMessengerReplyTaskToken(params: {
       params.conversationId,
       params.expiresAt,
       normalizeAttempt(params.attempt),
-      normalizeTaskKind(params.kind)
+      normalizeTaskKind(params.kind),
+      params.lean === true
     ),
     secret
   );
@@ -76,6 +79,7 @@ export async function verifyMessengerReplyTaskToken(params: {
   token: string;
   attempt?: number;
   kind?: MessengerReplyTaskKind;
+  lean?: boolean;
 }): Promise<boolean> {
   const secret = getTaskSecret();
   if (!secret || !params.token) return false;
@@ -88,7 +92,8 @@ export async function verifyMessengerReplyTaskToken(params: {
       params.conversationId,
       params.expiresAt,
       normalizeAttempt(params.attempt),
-      normalizeTaskKind(params.kind)
+      normalizeTaskKind(params.kind),
+      params.lean === true
     ),
     secret
   );

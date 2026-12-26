@@ -1480,6 +1480,7 @@ export function buildGroundedSystemInstruction(params: {
     PRODUCT_MEASUREMENT_AI_RULE,
     `Currency Rule: Always show the currency code ${currency} next to every price and delivery fee (example: 7500 ${currency}). Never write a price or fee without ${currency}.`,
     `SKU Rule: Never mention internal SKUs to the customer unless the customer explicitly asks for a product code or SKU.`,
+    `Catalog Question Rule: If the customer asks a general question about your products (for example "هل لديكم منتجات", "واش عندكم", "what do you have?"), list the available products from the verified catalog below (name and price with ${currency}). NEVER reply that the store has no products when catalog items are listed below. Only say no products are listed if the catalog section below is empty.`,
     conversationMemoryContext ? conversationMemoryContext : '',
     visualSearchContext ? visualSearchContext : '',
     `Business Description: ${knowledge.description}`,

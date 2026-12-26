@@ -137,7 +137,6 @@ import {
   processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
-  retryMessengerAiReply,
   selectMessengerAutoReplyCandidate,
   setMessengerConversationAiPaused,
   upsertStoreContext,
@@ -235,6 +234,13 @@ import {
 } from '../server/supportService';
 import { synthesizeSpeech, transcribeVoiceAudio } from '../server/voiceService';
 import {
+  beginSubrequestBudget,
+  getActiveSubrequestBudget,
+  markSubrequestStep,
+  resolveFlowKind,
+  type SubrequestBudget,
+} from '../server/subrequestBudget';
+import {
   createAiFeedback,
   getAdminAiUsageSummary,
   listBusinessAiFeedback,
@@ -253,7 +259,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-groq-openrouter-fallback-1';
+const WORKER_BUILD_TAG = '2026-12-26-subrequest-budget-1';
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.
@@ -266,9 +272,13 @@ async function scheduleInternalMessengerTask(
     attempt: number;
     kind: 'reply' | 'watchdog';
     delayMs: number;
+    lean?: boolean;
+    budget?: SubrequestBudget | null;
   }
 ): Promise<void> {
   const delayMs = Math.max(0, Number(params.delayMs) || 0);
+  const lean = params.lean === true;
+  const budget = params.budget ?? null;
   const task = (async () => {
     const expiresAt = Date.now() + delayMs + 120_000;
     const token = await createMessengerReplyTaskToken({
@@ -277,12 +287,16 @@ async function scheduleInternalMessengerTask(
       expiresAt,
       attempt: params.attempt,
       kind: params.kind,
+      lean,
     });
     if (!token) throw new Error('Internal task signing secret is missing.');
     if (delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
-    const res = await fetch(
+    const doFetch: typeof fetch = budget
+      ? (input, init) => budget.fetch(input, init)
+      : (input, init) => fetch(input, init);
+    const res = await doFetch(
       new URL('/api/internal/messenger/process-reply', params.origin).toString(),
       {
         method: 'POST',
@@ -294,10 +308,12 @@ async function scheduleInternalMessengerTask(
           token,
           attempt: params.attempt,
           kind: params.kind,
+          lean,
         }),
       }
     );
     await res.text().catch(() => '');
+    budget?.logStep('internal_task_scheduled');
   })();
   try {
     c.executionCtx.waitUntil(task);
@@ -447,10 +463,24 @@ async function readJsonBody<T extends Record<string, unknown>>(c: WorkerHonoCont
 export function createWorkerApp() {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: WorkerVariables }>();
 
-  // Bind Worker environment variables per request without Node process.env
+  // Bind Worker environment variables per request without Node process.env,
+  // and count every real outgoing fetch in this invocation against a safe
+  // subrequest budget that stops before Cloudflare's 50-call hard limit.
   app.use('*', async (c, next) => {
     setWorkerEnv(c.env);
-    await next();
+    const flow = resolveFlowKind(c.req.path);
+    const budget = beginSubrequestBudget(flow);
+    const previousFetch = globalThis.fetch;
+    const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      budget.fetch(input, init)) as typeof fetch;
+    globalThis.fetch = trackedFetch;
+    try {
+      await next();
+      budget.logStep(`${flow}_done`);
+    } finally {
+      if (globalThis.fetch === trackedFetch) globalThis.fetch = previousFetch;
+      budget.restore();
+    }
   });
 
   // Security headers
@@ -2996,6 +3026,7 @@ export function createWorkerApp() {
     if (due.length > 0) {
       const origin = new URL(c.req.url).origin;
       const businessId = verified.businessId;
+      const budget = getActiveSubrequestBudget();
       const sweep = (async () => {
         for (const entry of due) {
           await processMessengerReplyTask({
@@ -3012,6 +3043,8 @@ export function createWorkerApp() {
                 attempt: task.attempt,
                 kind: task.kind,
                 delayMs: task.delayMs,
+                lean: true,
+                budget,
               }),
           }).catch(() => {});
         }
@@ -3148,12 +3181,30 @@ export function createWorkerApp() {
     const { businessId } = await readJsonBody<{ businessId?: string }>(c);
     const verified = await assertOwnedBusiness(c, businessId);
     if (!verified.ok) return verified.response;
-    const result = await retryMessengerAiReply({
+    const conversationId = reqParam(c, 'convId');
+    const inbox = await getBusinessMessengerInbox(verified.businessId);
+    const conv = inbox.conversations.find((entry) => entry.id === conversationId);
+    if (!conv) {
+      return c.json({ ok: false, error: 'Conversation not found.' }, 404);
+    }
+    // Same pattern as the webhook: queue the reply in its own Worker invocation
+    // in lean mode (skip memory/order extras) and return immediately so this
+    // request never spends its subrequest budget generating the reply.
+    const origin = new URL(c.req.url).origin;
+    const budget = getActiveSubrequestBudget();
+    budget?.logStep('retry_ai_queueing');
+    await scheduleInternalMessengerTask(c, {
       businessId: verified.businessId,
-      conversationId: reqParam(c, 'convId'),
-      origin: new URL(c.req.url).origin,
+      conversationId,
+      origin,
+      attempt: 0,
+      kind: 'reply',
+      delayMs: 0,
+      lean: true,
+      budget,
     });
-    return c.json(result, asStatus(result.ok ? 200 : result.error === 'Conversation not found.' ? 404 : 400));
+    budget?.logStep('retry_ai_queued');
+    return c.json({ ok: true, queued: true, conversationId });
   });
 
   app.post('/api/integrations/messenger/conversations/:convId/read', requireAuth, async (c) => {
@@ -3482,6 +3533,7 @@ export function createWorkerApp() {
       token?: string;
       attempt?: number;
       kind?: string;
+      lean?: boolean;
     }>(c);
     const businessId = (body.businessId || '').trim();
     const conversationId = (body.conversationId || '').trim();
@@ -3489,6 +3541,9 @@ export function createWorkerApp() {
     const token = String(body.token || '');
     const attempt = Math.max(0, Math.min(10, Math.floor(Number(body.attempt) || 0)));
     const kind: 'reply' | 'watchdog' = body.kind === 'watchdog' ? 'watchdog' : 'reply';
+    const lean = body.lean === true;
+    const budget = getActiveSubrequestBudget();
+    budget?.logStep('internal_task_auth');
     const valid = await verifyMessengerReplyTaskToken({
       businessId,
       conversationId,
@@ -3496,6 +3551,7 @@ export function createWorkerApp() {
       token,
       attempt,
       kind,
+      lean,
     }).catch(() => false);
     if (!valid) {
       return c.json({ ok: false, error: 'Invalid or expired internal task token.' }, 401);
@@ -3508,6 +3564,7 @@ export function createWorkerApp() {
         origin,
         attempt,
         kind,
+        lean,
         scheduleTask: (task) =>
           scheduleInternalMessengerTask(c, {
             businessId,
@@ -3516,8 +3573,11 @@ export function createWorkerApp() {
             attempt: task.attempt,
             kind: task.kind,
             delayMs: task.delayMs,
+            lean,
+            budget,
           }),
       });
+      budget?.logStep('internal_task_done');
       return c.json({
         ok: result.ok,
         alreadyReplied: result.alreadyReplied === true,
@@ -3529,6 +3589,7 @@ export function createWorkerApp() {
         error: result.error,
       });
     } catch (err) {
+      budget?.logStep('internal_task_error');
       return c.json(
         { ok: false, error: err instanceof Error ? err.message : 'Internal reply task failed.' },
         500
@@ -3587,6 +3648,7 @@ export function createWorkerApp() {
       }
     }
     if (!signatureValid) {
+      markSubrequestStep('webhook_invalid_signature');
       if (channel === 'messenger') {
         await appendMessengerWebhookDiag({
           stage: 'invalid_signature',
@@ -3597,6 +3659,7 @@ export function createWorkerApp() {
       }
       return c.json({ ok: false, error: 'Invalid webhook signature.' }, 401);
     }
+    markSubrequestStep('webhook_signature_verified');
     if (!bodyParsed) {
       return c.json({ ok: false, error: 'Malformed webhook JSON payload.' }, 400);
     }
@@ -3632,6 +3695,10 @@ export function createWorkerApp() {
         // (the same path the manual retry button uses), then answer Meta quickly.
         // Inline processing exceeded Meta's webhook timeout in production.
         const origin = new URL(c.req.url).origin;
+        const budget = getActiveSubrequestBudget();
+        const trackedWebhookFetch: typeof fetch = budget
+          ? (input, init) => budget.fetch(input, init)
+          : (input, init) => fetch(input, init);
         const replyTasks: Promise<unknown>[] = [];
         let keepAliveRegistered = false;
         const summary = await processMetaMessengerWebhookPayload(body, {
@@ -3644,6 +3711,7 @@ export function createWorkerApp() {
               expiresAt: replyExpiresAt,
               attempt: 0,
               kind: 'reply',
+              lean: false,
             });
             if (!replyToken) throw new Error('Internal task signing secret is missing.');
             // Watchdog: if the reply task is dropped or never starts, this task
@@ -3656,6 +3724,7 @@ export function createWorkerApp() {
               expiresAt: watchdogExpiresAt,
               attempt: 1,
               kind: 'watchdog',
+              lean: false,
             });
             if (!watchdogToken) throw new Error('Internal task signing secret is missing.');
             const postTask = async (
@@ -3665,7 +3734,7 @@ export function createWorkerApp() {
               if (delayMs > 0) {
                 await new Promise((resolve) => setTimeout(resolve, delayMs));
               }
-              const res = await fetch(
+              const res = await trackedWebhookFetch(
                 new URL('/api/internal/messenger/process-reply', taskOrigin).toString(),
                 {
                   method: 'POST',
@@ -3710,7 +3779,9 @@ export function createWorkerApp() {
         if (!keepAliveRegistered && replyTasks.length > 0) {
           await Promise.allSettled(replyTasks);
         }
+        budget?.logStep('webhook_reply_queued');
         await appendDiagFromSummary(summary);
+        budget?.logStep('webhook_done');
         return c.json({ ok: true, ...summary }, 200);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Webhook processing failed.';

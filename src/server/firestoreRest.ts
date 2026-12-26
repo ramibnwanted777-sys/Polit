@@ -1,4 +1,5 @@
 import { getEnvVar, getFirebaseDatabaseId, getFirebaseProjectId, getFirestoreGcpFetcher } from './runtimeEnv';
+import { getActiveSubrequestBudget } from './subrequestBudget';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -331,6 +332,8 @@ async function firestoreWifFetch(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (fetcher) {
+      // The WIF binding fetch is a real Worker subrequest too; count it.
+      getActiveSubrequestBudget()?.recordBinding(url);
       return await fetcher.fetch(url, { ...init, signal: controller.signal });
     }
     const token = await getServiceAccountAccessToken(serviceAccount as ServiceAccountCredentials);

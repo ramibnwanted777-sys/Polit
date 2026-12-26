@@ -247,6 +247,15 @@ export interface RelevantProductSelection {
   matched: boolean;
 }
 
+/** True for general catalog questions like "هل لديكم منتجات" / "what do you have?". */
+export function isGeneralCatalogQuestion(text: string | undefined): boolean {
+  const folded = fold(text || '');
+  if (!folded.trim()) return false;
+  return /(هل\s*(عندكم|لديكم|تتوفر|كاين|توجد)|عندكم|واش\s*(عندكم|كاين)|شنو\s*عندكم|وش\s*عندكم|ما\s*(هي\s*)?(المنتجات|السلع)|المنتجات\s*(المتوفره|المتاحه|المتوفرة|المتاحة)?|قائمه\s*المنتجات|الكتالوج|منتجاتكم|what\s+do\s+you\s+(have|sell)|do\s+you\s+have\s+(any\s+)?products|what\s+products|your\s+products|vos\s+produits|quels\s+produits|avez[-\s]?vous\s+des\s+produits|catalogue|produits\s+disponibles)/.test(
+    folded
+  );
+}
+
 /**
  * Picks at most `maxProducts` products relevant to the customer message and the
  * recent conversation. Out-of-stock products that the customer explicitly asks
@@ -295,8 +304,18 @@ export function selectRelevantMessengerProducts(params: {
   }
 
   const hideOutOfStock = params.hideOutOfStock !== false;
-  const fallback = scored
-    .filter((s) => !hideOutOfStock || s.stockRank >= 2)
+  // General questions ("هل لديكم منتجات", "what do you have?") and messages with
+  // no product keyword must list available products. Prefer in-stock products,
+  // then products marked available even if stock is 0, and finally the catalog
+  // itself (flagged OUT OF STOCK) so the AI never sees an empty catalog when the
+  // store has products.
+  const inStockPool = scored.filter((s) => s.stockRank >= 2);
+  const availablePool = scored.filter((s) => s.product.available !== false);
+  let fallbackPool = inStockPool;
+  if (fallbackPool.length === 0) fallbackPool = availablePool;
+  if (fallbackPool.length === 0 && !hideOutOfStock) fallbackPool = scored;
+  if (fallbackPool.length === 0) fallbackPool = scored;
+  const fallback = fallbackPool
     .sort((a, b) => b.stockRank - a.stockRank || a.index - b.index)
     .slice(0, maxProducts);
 

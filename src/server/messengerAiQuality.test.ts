@@ -23,6 +23,7 @@ import {
   deriveConversationMemory,
 } from './conversationMemory';
 import {
+  isGeneralCatalogQuestion,
   selectRelevantMessengerProducts,
 } from '../shared/messengerProductSelection';
 import type { AiSettings, BusinessKnowledge, Product } from '../shared/types';
@@ -646,4 +647,42 @@ test('Darija customer is told when the product photo fails to send', async () =>
     if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
     else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
   }
+});
+
+test('General question "هل لديكم منتجات" lists available products and never returns an empty list', () => {
+  const businessId = 'biz_general_catalog';
+  const catalog = makeCatalog(businessId);
+  assert.equal(isGeneralCatalogQuestion('هل لديكم منتجات'), true);
+  assert.equal(isGeneralCatalogQuestion('what do you have?'), true);
+  assert.equal(isGeneralCatalogQuestion('شحال ساعة ذكية؟'), false);
+
+  const general = selectRelevantMessengerProducts({
+    products: catalog,
+    customerMessage: 'هل لديكم منتجات',
+    hideOutOfStock: true,
+  });
+  assert.equal(general.matched, false);
+  assert.ok(general.products.length > 0, 'General question must list available products');
+  assert.ok(general.products.every((p) => p.available && p.stockQuantity > 0));
+
+  // Products marked available with zero stock still appear for general questions.
+  const zeroStock = catalog.map((p) => ({ ...p, stockQuantity: 0 }));
+  const fromAvailable = selectRelevantMessengerProducts({
+    products: zeroStock,
+    customerMessage: 'هل لديكم منتجات',
+    hideOutOfStock: true,
+  });
+  assert.ok(fromAvailable.products.length > 0);
+
+  const prompt = buildGroundedSystemInstruction({
+    language: 'ar',
+    products: catalog,
+    knowledge: makeContext(businessId, catalog).knowledge,
+    aiSettings: makeContext(businessId, catalog).aiSettings,
+    customerMessage: 'هل لديكم منتجات',
+  });
+  assert.equal(prompt.includes('No products listed.'), false);
+  assert.match(prompt, /Catalog Question Rule/);
+  assert.match(prompt, /NEVER reply that the store has no products/);
+  assert.match(prompt, /ساعة ذكية/);
 });
