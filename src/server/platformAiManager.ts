@@ -1,8 +1,11 @@
 import {
+  ACCOUNT_UNAVAILABLE_COOLDOWN_MS,
   buildToneInstruction,
   evaluateResourceUsageThreshold,
+  isAccountUnavailableDetail,
   isModelAllowedFree,
   isModelUnavailableDetail,
+  isRetiredVirtualModelId,
   MODEL_UNAVAILABLE_COOLDOWN_MS,
   selectPlatformProviderRoute,
   type PlatformProviderCandidate,
@@ -1461,18 +1464,33 @@ function isDeadModelFailure(result: { errorClass?: string; errorMessage?: string
  * Models to try for one provider: the selected model first, then an allowed
  * alternative from its own model list (or the provider's safe default).
  */
-function buildModelAttemptList(stored: StoredPlatformProvider): string[] {
+export function buildModelAttemptList(stored: {
+  providerId: AiProviderId;
+  selectedModel: string;
+  availableModels?: { id: string }[];
+}): string[] {
   const attempts: string[] = [];
   const push = (raw?: string) => {
     const id = (raw || '').trim();
     if (!id || attempts.includes(id)) return;
     if (!isModelAllowedFree(stored.providerId, id)) return;
+    // Never spend a request on a fake legacy Gemini ID; its real replacement
+    // is tried first and saved when it works.
+    if (isRetiredVirtualModelId(stored.providerId, id)) return;
     attempts.push(id);
   };
-  push(stored.selectedModel);
+  // A dead or legacy selected model must not block a working model that is
+  // already listed on the provider. Put the selected model first only when it
+  // can still work.
+  if (stored.providerId === 'gemini') {
+    push('gemini-2.5-flash');
+    push('gemini-2.5-flash-lite');
+    push(stored.selectedModel);
+  } else {
+    push(stored.selectedModel);
+  }
   for (const m of stored.availableModels || []) push(m.id);
   if (stored.providerId === 'openrouter') push('openrouter/free');
-  if (stored.providerId === 'gemini') push('gemini-2.5-flash');
   if (stored.providerId === 'groq') push('llama-3.3-70b-versatile');
   if (stored.providerId === 'nvidia') push('meta/llama-3.3-70b-instruct');
   return attempts.slice(0, MAX_MODEL_ATTEMPTS_PER_PROVIDER);
@@ -1484,7 +1502,12 @@ function applyProviderCooldown(
   errorClass: string | undefined,
   errorMessage: string | undefined
 ): void {
-  if (errorClass === 'RATE_LIMIT_OR_QUOTA') {
+  if (isAccountUnavailableDetail(errorMessage)) {
+    // Empty balance or no free tier needs the admin to fix billing. Park it
+    // longer so replies do not keep hitting the same dead account.
+    stored.status = 'rate_limited';
+    stored.cooldownUntil = new Date(Date.now() + ACCOUNT_UNAVAILABLE_COOLDOWN_MS).toISOString();
+  } else if (errorClass === 'RATE_LIMIT_OR_QUOTA') {
     stored.status = 'rate_limited';
     stored.cooldownUntil = new Date(Date.now() + parseRetryDelayMs(errorMessage)).toISOString();
   } else if (isDeadModelFailure({ errorClass, errorMessage })) {

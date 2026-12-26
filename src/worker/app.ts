@@ -252,7 +252,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-messenger-ai-provider-self-heal-6';
+const WORKER_BUILD_TAG = '2026-12-26-messenger-ai-provider-self-heal-7';
 
 // Schedules a signed internal Messenger reply task. With an execution context the
 // wait runs in waitUntil (after the response); without one (tests) it is awaited.

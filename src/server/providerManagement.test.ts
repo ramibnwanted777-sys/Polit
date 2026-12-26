@@ -4,6 +4,7 @@ import {
   classifyProviderHttpError,
   isAccountUnavailableDetail,
   isModelUnavailableDetail,
+  isRetiredVirtualModelId,
   selectPlatformProviderRoute,
 } from '../shared/aiRouter';
 import {
@@ -13,6 +14,7 @@ import {
 } from './businessAiAssignment';
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import {
+  buildModelAttemptList,
   discoverAdminProviderModels,
   listAdminPlatformProviders,
   resetPlatformAiForTest,
@@ -327,6 +329,23 @@ test('provider errors classify dead models and empty accounts correctly', () => 
     isAccountUnavailableDetail('The Gemini free tier is not available for this project. To use the Gemini API, please set up billing'),
     true
   );
+});
+
+test('legacy fake Gemini IDs are skipped so the real free model is tried first', () => {
+  assert.equal(isRetiredVirtualModelId('gemini', 'gemini-4-hydrogen'), true);
+  assert.equal(isRetiredVirtualModelId('gemini', 'gemini-2.5-flash'), false);
+  const attempts = buildModelAttemptList({
+    providerId: 'gemini',
+    selectedModel: 'gemini-4-hydrogen',
+    availableModels: [{ id: 'gemini-4-hydrogen' }],
+  });
+  assert.deepEqual(attempts, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+  const nvidia = buildModelAttemptList({
+    providerId: 'nvidia',
+    selectedModel: 'openai/gpt-oss-120b',
+    availableModels: [{ id: 'meta/llama-3.3-70b-instruct' }],
+  });
+  assert.deepEqual(nvidia, ['openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct']);
 });
 
 test('provider health test replaces a dead selected model with a working model from its own list', async () => {

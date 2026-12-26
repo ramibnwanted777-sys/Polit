@@ -22,6 +22,18 @@ export const GEMINI_FREE_TIER_MODELS = new Set<string>([
 // A provider whose model is gone stays parked for a while so one auto-reply
 // does not keep paying latency and subrequests for a dead model.
 export const MODEL_UNAVAILABLE_COOLDOWN_MS = 30 * 60_000;
+export const ACCOUNT_UNAVAILABLE_COOLDOWN_MS = 30 * 60_000;
+
+// IDs that older app versions saved but Google never served. They are kept in
+// the allowlist only so old records still route; calls must use a real model.
+export const RETIRED_VIRTUAL_GEMINI_MODELS = new Set<string>([
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+export function isRetiredVirtualModelId(providerId: AiProviderId, modelId: string): boolean {
+  return providerId === 'gemini' && RETIRED_VIRTUAL_GEMINI_MODELS.has(modelId.trim());
+}
 
 /** True when a provider error says the model ID is dead, unknown or retired. */
 export function isModelUnavailableDetail(text: string | undefined): boolean {
