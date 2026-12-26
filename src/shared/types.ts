@@ -358,6 +358,12 @@ export interface AiSettings {
   dailyMessageLimit: number;
   maxTurns: number;
   requireHumanApproval: boolean;
+  /** Off by default: automatically confirm a complete, eligible order draft. */
+  autoConfirmOrders?: boolean;
+  /** Maximum quantity allowed for an auto-confirmed order (default 5). */
+  autoConfirmMaxQuantity?: number;
+  /** Maximum total allowed for an auto-confirmed order (default 100000). */
+  autoConfirmMaxTotal?: number;
   recommendProducts?: boolean;
   maxRecommendations?: number;
   showProductPrices?: boolean;

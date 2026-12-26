@@ -5,6 +5,8 @@ import {
   calculateRevenueBreakdown,
   canTransitionOrderStatus,
   isDuplicateIdempotencyKey,
+  canAutoConfirmOrder,
+  isValidAlgerianPhone,
 } from './orderLogic';
 import type { Order, Product } from './types';
 
@@ -124,4 +126,77 @@ test('isDuplicateIdempotencyKey prevents duplicate webhook processing', () => {
   const keys = new Set(['wh_msg_123']);
   assert.equal(isDuplicateIdempotencyKey(keys, 'wh_msg_123'), true);
   assert.equal(isDuplicateIdempotencyKey(keys, 'wh_msg_124'), false);
+});
+
+test('isValidAlgerianPhone accepts valid Algerian mobile numbers', () => {
+  assert.equal(isValidAlgerianPhone('0550112233'), true);
+  assert.equal(isValidAlgerianPhone('0796528020'), true);
+  assert.equal(isValidAlgerianPhone('123'), false);
+  assert.equal(isValidAlgerianPhone('0999999999'), false);
+});
+
+test('canAutoConfirmOrder is off by default', () => {
+  const draft = {
+    readyForApproval: true,
+    productId: 'prod_1',
+    productName: 'Jacket',
+    customerName: 'Amine',
+    phone: '0550112233',
+    wilaya: 'Alger',
+    quantity: 2,
+    total: 15000,
+    deliveryFee: 500,
+  } as any;
+  assert.equal(canAutoConfirmOrder({ draft, customerConfirmed: true }), false);
+});
+
+test('canAutoConfirmOrder requires every condition', () => {
+  const draft = {
+    readyForApproval: true,
+    productId: 'prod_1',
+    productName: 'Jacket',
+    customerName: 'Amine',
+    phone: '0550112233',
+    wilaya: 'Alger',
+    quantity: 2,
+    total: 15000,
+    deliveryFee: 500,
+  } as any;
+  const settings = { autoConfirmOrders: true, autoConfirmMaxQuantity: 5, autoConfirmMaxTotal: 20000 };
+  const product = { id: 'prod_1', available: true, stockQuantity: 10 };
+
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
+    true
+  );
+  // missing confirmation
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: false }),
+    false
+  );
+  // insufficient stock
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft, product: { ...product, stockQuantity: 1 }, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
+    false
+  );
+  // quantity over max
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft: { ...draft, quantity: 9 }, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
+    false
+  );
+  // total over max
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft: { ...draft, total: 25000 }, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
+    false
+  );
+  // delivery fee not configured
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft, product, deliveryAreas: [{ name: 'Oran', fee: 500 }], customerConfirmed: true }),
+    false
+  );
+  // invalid phone
+  assert.equal(
+    canAutoConfirmOrder({ settings, draft: { ...draft, phone: '123' }, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
+    false
+  );
 });

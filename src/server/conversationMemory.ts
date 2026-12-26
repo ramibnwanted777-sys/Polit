@@ -7,6 +7,7 @@ import type {
   Product,
 } from '../shared/types';
 import { getServerDoc, setServerDoc } from './firestoreRest';
+export { canAutoConfirmOrder, shouldAutoConfirmOrder, isAutoConfirmEligible, autoConfirmEligible, isValidAlgerianPhone } from '../shared/orderLogic';
 
 const CONVERSATION_MEMORY_COLLECTION = 'conversationMemories';
 
@@ -559,7 +560,16 @@ export function deriveConversationMemory(params: {
   return { memory, draftChanged: nextSignature !== prevSignature };
 }
 
-export function buildConversationMemoryPrompt(memory: ConversationMemory | undefined): string {
+export function hasExplicitOrderConfirmation(text: string | undefined): boolean {
+  if (!text) return false;
+  const folded = fold(text);
+  return /(نعم|أكد|اكد|تأكيد|تاكيد|confirm|confirme|confirmer|valide|valider|oui|yes|تمام|موافق|ok)/i.test(folded);
+}
+
+export function buildConversationMemoryPrompt(
+  memory: ConversationMemory | undefined,
+  autoConfirmEnabled: boolean = false
+): string {
   if (!memory || !memory.summary) return '';
   const lines: string[] = [
     'Persistent conversation memory (facts already given earlier in this conversation):',
@@ -586,7 +596,9 @@ export function buildConversationMemoryPrompt(memory: ConversationMemory | undef
     );
   }
   lines.push(
-    'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. When the customer confirms the order (تأكيد / confirm / valider), say briefly that the order is registered and the store owner will confirm it — never say the order is already confirmed. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
+    autoConfirmEnabled
+      ? 'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. This store has auto-confirm enabled: when the customer confirms the order (تأكيد / confirm / valider) and all details are complete, the order is confirmed automatically. Tell the customer briefly that the order is confirmed. Do not say the owner will confirm it.'
+      : 'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time. Do not repeat the product description unless the customer asks. When the customer confirms the order (تأكيد / confirm / valider), say briefly that the order is registered and the store owner will confirm it — never say the order is already confirmed. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
   );
   return lines.join('\n');
 }

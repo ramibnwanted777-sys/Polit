@@ -1281,6 +1281,44 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                     : 'Require Human Owner Approval for Orders'
                 }
               />
+              <ToggleSwitch
+                checked={Boolean(aiSettings.autoConfirmOrders)}
+                onChange={(v) => updateAi({ autoConfirmOrders: v })}
+                label={
+                  language === 'ar'
+                    ? 'تأكيد الطلبات تلقائياً (اختياري)'
+                    : 'Auto-Confirm Orders (optional)'
+                }
+                description={
+                  language === 'ar'
+                    ? 'موقوف افتراضياً. يؤكد تلقائياً فقط إذا كانت جميع التفاصيل متوفرة والمخزون كافٍ.'
+                    : 'Off by default. Auto-confirms only when all details are present and stock is sufficient.'
+                }
+              />
+              {aiSettings.autoConfirmOrders && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="number"
+                    min={1}
+                    value={aiSettings.autoConfirmMaxQuantity ?? 10}
+                    onChange={(e) =>
+                      updateAi({ autoConfirmMaxQuantity: Math.max(1, Number(e.target.value) || 10) })
+                    }
+                    className="rounded-lg border border-[#E5E7EB] px-2 py-1 text-xs"
+                    placeholder={language === 'ar' ? 'الحد الأقصى للكمية' : 'Max quantity'}
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={aiSettings.autoConfirmMaxTotal ?? 50000}
+                    onChange={(e) =>
+                      updateAi({ autoConfirmMaxTotal: Math.max(1, Number(e.target.value) || 50000) })
+                    }
+                    className="rounded-lg border border-[#E5E7EB] px-2 py-1 text-xs"
+                    placeholder={language === 'ar' ? 'الحد الأقصى للمجموع' : 'Max total'}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Store-Controlled Product Recommendation Settings (Stage 7) */}

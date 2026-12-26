@@ -856,14 +856,14 @@ service cloud.firestore {
           isValidAiSettings(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().keys().hasAll(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'tone', 'requireHumanApproval', 'updatedAt']) &&
-          incoming().keys().hasOnly(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'autoConfirmOrders', 'autoConfirmMaxQuantity', 'autoConfirmMaxTotal', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']) &&
           incoming().updatedAt == request.time;
         allow update: if isVerified() && isValidId(businessId) && isValidId(settingId) &&
           isValidAiSettings(incoming(), businessId) &&
           canManageCatalog(businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'autoReply', 'suggestedReplies', 'defaultLanguage', 'autoDetectCustomerLanguage', 'tone', 'maxResponseLength', 'welcomeMessage', 'businessInstructions', 'restrictedSubjects', 'escalationRules', 'dailyMessageLimit', 'maxTurns', 'requireHumanApproval', 'autoConfirmOrders', 'autoConfirmMaxQuantity', 'autoConfirmMaxTotal', 'recommendProducts', 'maxRecommendations', 'showProductPrices', 'showProductImages', 'hideOutOfStockRecommendations', 'prioritizePromos', 'updatedAt']);
       }
 
       match /aiProviders/{providerId} {

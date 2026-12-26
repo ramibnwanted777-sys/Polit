@@ -12,6 +12,8 @@ import type {
 } from '../shared/types';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import { matchProductsBySpellingOrSku } from '../shared/messengerProductSelection';
+import { canAutoConfirmOrder } from '../shared/orderLogic';
+export { canAutoConfirmOrder, shouldAutoConfirmOrder, isAutoConfirmEligible, autoConfirmEligible, isValidAlgerianPhone } from '../shared/orderLogic';
 import { detectCustomerDialect } from '../shared/darijaEngine';
 import {
   MESSENGER_MAX_AUTO_REPLIES,
@@ -35,6 +37,7 @@ import {
 import {
   buildConversationMemoryPrompt,
   describeOrderDraft,
+  hasExplicitOrderConfirmation,
   orderDraftSignature,
   refreshConversationMemory,
   saveConversationMemory,
@@ -1124,7 +1127,8 @@ export function buildOrderRowFromDraft(params: {
     subtotal: draft.subtotal,
     delivery_fee: draft.deliveryFee,
     total: draft.total,
-    status: draft.readyForApproval ? 'ready_for_approval' : 'new',
+    status:
+      params.autoConfirm && draft.readyForApproval ? 'confirmed' : draft.readyForApproval ? 'ready_for_approval' : 'new',
     ai_extracted: true,
     updated_at: params.updatedAt,
   };
@@ -1140,12 +1144,14 @@ async function syncOrderDraftToOrders(params: {
   businessId: string;
   conv: Conversation;
   draft: ConversationOrderDraft | undefined;
+  autoConfirm?: boolean;
 }): Promise<void> {
   const draft = params.draft;
   if (!draft) return;
   const supabase = getSupabaseAdmin();
   if (!supabase || !UUID_RE.test(params.businessId)) return;
   const orderId = orderIdForConversation(params.conv.id);
+  const now = new Date().toISOString();
   try {
     const { data: existing } = await supabase
       .from('orders')
@@ -1154,6 +1160,27 @@ async function syncOrderDraftToOrders(params: {
       .maybeSingle();
     const existingStatus = existing?.status ? String(existing.status) : '';
     if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) return;
+    // Auto-confirm transitions a draft to confirmed: decrement stock once, only
+    // when the row was still a draft (never oversell, never duplicate).
+    if (params.autoConfirm && draft.readyForApproval && existingStatus && DRAFT_ORDER_STATUSES.includes(existingStatus)) {
+      try {
+        const { data: productRow } = await supabase
+          .from('products')
+          .select('stock_quantity')
+          .eq('id', draft.productId)
+          .eq('store_id', params.businessId)
+          .maybeSingle();
+        const currentStock = Number(productRow?.stock_quantity ?? 0);
+        const nextStock = Math.max(0, currentStock - draft.quantity);
+        await supabase
+          .from('products')
+          .update({ stock_quantity: nextStock, available: nextStock > 0, updated_at: now })
+          .eq('id', draft.productId)
+          .eq('store_id', params.businessId);
+      } catch {
+        // Best-effort; never block the reply.
+      }
+    }
     let orderCode = existing?.order_code ? String(existing.order_code) : '';
     if (!orderCode) {
       const { count } = await supabase
@@ -1162,7 +1189,6 @@ async function syncOrderDraftToOrders(params: {
         .eq('store_id', params.businessId);
       orderCode = `OP-${1044 + (count || 0)}`;
     }
-    const now = new Date().toISOString();
     const base = buildOrderRowFromDraft({
       businessId: params.businessId,
       conv: params.conv,
@@ -1608,6 +1634,7 @@ export async function processMetaMessengerWebhookPayload(
           storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
         // Persistent conversation memory + server-priced order draft survive restarts.
         let conversationMemoryContext = '';
+        let autoConfirmThisOrder = false;
         try {
           const memResult = await refreshConversationMemory({
             businessId,
@@ -1615,19 +1642,32 @@ export async function processMetaMessengerWebhookPayload(
             products: storeCtx?.products,
             deliveryAreas: storeCtx?.deliveryAreas,
           });
-          conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+          autoConfirmThisOrder = canAutoConfirmOrder({
+            settings: storeCtx?.aiSettings,
+            draft: memResult.memory.orderDraft,
+            products: storeCtx?.products,
+            deliveryAreas: storeCtx?.deliveryAreas,
+            customerConfirmed: hasExplicitOrderConfirmation(rawText),
+          });
+          conversationMemoryContext = buildConversationMemoryPrompt(
+            memResult.memory,
+            Boolean(storeCtx?.aiSettings?.autoConfirmOrders)
+          );
           await syncOrderDraftToOrders({
             businessId,
             conv,
             draft: memResult.memory.orderDraft,
+            autoConfirm: autoConfirmThisOrder,
           });
-          await maybeNotifyOrderDraft({
-            businessId,
-            conv,
-            memory: memResult.memory,
-            draftBecameReady: memResult.draftBecameReady,
-            language: conversationLanguage,
-          });
+          if (!autoConfirmThisOrder) {
+            await maybeNotifyOrderDraft({
+              businessId,
+              conv,
+              memory: memResult.memory,
+              draftBecameReady: memResult.draftBecameReady,
+              language: conversationLanguage,
+            });
+          }
         } catch {
           // Memory is best-effort and must never block the reply.
         }
@@ -1649,6 +1689,7 @@ export async function processMetaMessengerWebhookPayload(
           conversationHistory: recentHistory,
           visualSearchContext,
           conversationMemoryContext,
+          autoConfirmThisReply: autoConfirmThisOrder,
         });
 
         await markStep('ai_generation');
@@ -1927,6 +1968,7 @@ async function retryMessengerAiReplyUnlocked(params: {
   const conversationLanguage: Language =
     storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
   let conversationMemoryContext = '';
+  let autoConfirmThisOrder = false;
   if (!leanRetry) {
     try {
       const memResult = await refreshConversationMemory({
@@ -1935,19 +1977,32 @@ async function retryMessengerAiReplyUnlocked(params: {
         products: storeCtx?.products,
         deliveryAreas: storeCtx?.deliveryAreas,
       });
-      conversationMemoryContext = buildConversationMemoryPrompt(memResult.memory);
+      autoConfirmThisOrder = canAutoConfirmOrder({
+        settings: storeCtx?.aiSettings,
+        draft: memResult.memory.orderDraft,
+        products: storeCtx?.products,
+        deliveryAreas: storeCtx?.deliveryAreas,
+        customerConfirmed: hasExplicitOrderConfirmation(customerMsg.text),
+      });
+      conversationMemoryContext = buildConversationMemoryPrompt(
+        memResult.memory,
+        Boolean(storeCtx?.aiSettings?.autoConfirmOrders)
+      );
       await syncOrderDraftToOrders({
         businessId: params.businessId,
         conv,
         draft: memResult.memory.orderDraft,
+        autoConfirm: autoConfirmThisOrder,
       });
-      await maybeNotifyOrderDraft({
-        businessId: params.businessId,
-        conv,
-        memory: memResult.memory,
-        draftBecameReady: memResult.draftBecameReady,
-        language: conversationLanguage,
-      });
+      if (!autoConfirmThisOrder) {
+        await maybeNotifyOrderDraft({
+          businessId: params.businessId,
+          conv,
+          memory: memResult.memory,
+          draftBecameReady: memResult.draftBecameReady,
+          language: conversationLanguage,
+        });
+      }
     } catch {
       // Memory is best-effort and must never block the reply.
     }
@@ -1969,6 +2024,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     customerMessage: customerMsg.text,
     conversationHistory: recentHistory,
     conversationMemoryContext,
+    autoConfirmThisReply: autoConfirmThisOrder,
   });
 
   const aiResult = await generateMessengerAiReply({

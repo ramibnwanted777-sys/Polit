@@ -1,4 +1,4 @@
-import type { Order, OrderItem, OrderStatus, Product } from './types';
+import type { AiSettings, ConversationOrderDraft, Order, OrderItem, OrderStatus, Product } from './types';
 
 export interface OrderValidationResult {
   valid: boolean;
@@ -202,3 +202,140 @@ export function isDuplicateIdempotencyKey(
   if (!incomingKey) return false;
   return existingKeys.has(incomingKey);
 }
+
+/** Returns true when the phone is a valid Algerian mobile number. */
+export function isValidAlgerianPhone(phone?: string | null): boolean {
+  if (!phone) return false;
+  const digits = String(phone).replace(/\D/g, '');
+  if (digits.length === 10 && /^0[5-7]\d{8}$/.test(digits)) return true;
+  if (digits.length === 9 && /^[5-7]\d{8}$/.test(digits)) return true;
+  if (digits.length === 12 && /^213[5-7]\d{8}$/.test(digits)) return true;
+  return false;
+}
+
+function readBool(value: unknown): boolean | undefined {
+  if (value === true || value === false) return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return undefined;
+}
+
+function readNumber(value: unknown): number | undefined {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * Decides whether an order draft may be confirmed automatically.
+ * Accepts either a single params object or positional arguments:
+ *   (draft, settings, product?, customerConfirmed?)
+ */
+export function canAutoConfirmOrder(...args: any[]): boolean {
+  let input: any = args[0] ?? {};
+  if (args.length > 1 && (args[1] && typeof args[1] === 'object' || typeof args[1] === 'boolean')) {
+    // positional form
+    input = {
+      draft: args[0],
+      settings: typeof args[1] === 'object' ? args[1] : undefined,
+      enabled: typeof args[1] === 'boolean' ? args[1] : undefined,
+      product: args[2],
+      customerConfirmed: args[3],
+    };
+  }
+
+  const draft: ConversationOrderDraft | undefined =
+    input?.draft || input?.orderDraft || (input?.productId ? input : undefined);
+  const settings: any = input?.settings || input?.aiSettings || input?.ai || {};
+
+  const enabled =
+    readBool(input?.enabled) ??
+    readBool(input?.autoConfirm) ??
+    readBool(input?.autoConfirmOrders) ??
+    readBool(input?.autoConfirmEnabled) ??
+    readBool(settings?.autoConfirmOrders) ??
+    readBool(settings?.autoConfirm) ??
+    readBool(settings?.auto_confirm_orders) ??
+    false;
+  if (!enabled) return false;
+  if (!draft || !draft.readyForApproval) return false;
+  if (!draft.productId || !draft.productName) return false;
+  if (!draft.customerName) return false;
+  if (!isValidAlgerianPhone(draft.phone)) return false;
+  if (!draft.wilaya) return false;
+  if (!Number.isInteger(draft.quantity) || draft.quantity < 1) return false;
+  if (!Number.isFinite(draft.total) || draft.total <= 0) return false;
+
+  // Product availability / stock.
+  const product: Product | undefined = input?.product;
+  const products: Product[] | undefined = input?.products;
+  const resolvedProduct =
+    product || (products || []).find((p) => p.id === draft.productId);
+  if (resolvedProduct) {
+    if (resolvedProduct.available === false) return false;
+    const stock = resolvedProduct.stockQuantity;
+    if (typeof stock === 'number' && stock < draft.quantity) return false;
+  }
+  let stock = readNumber(input?.stockQuantity);
+  if (stock === undefined && input?.stock !== undefined) stock = readNumber(input.stock);
+  if (typeof stock === 'number' && stock < draft.quantity) return false;
+
+  // Delivery fee configured for the wilaya.
+  let deliveryConfigured: boolean | undefined =
+    readBool(input?.deliveryFeeConfigured) ??
+    readBool(input?.deliveryAreaConfigured) ??
+    readBool(input?.deliveryConfigured);
+  if (deliveryConfigured === undefined && Array.isArray(input?.deliveryAreas)) {
+    const area = input.deliveryAreas.find((a: any) => a?.name === draft.wilaya);
+    deliveryConfigured = Boolean(area) && typeof area?.fee === 'number' && Number.isFinite(area.fee);
+  }
+  if (deliveryConfigured === undefined && Array.isArray(settings?.deliveryAreas)) {
+    const area = settings.deliveryAreas.find((a: any) => a?.name === draft.wilaya);
+    deliveryConfigured = Boolean(area) && typeof area?.fee === 'number' && Number.isFinite(area.fee);
+  }
+  if (deliveryConfigured === undefined) {
+    // Fall back to the draft carrying a configured fee (undefined means unknown).
+    deliveryConfigured = draft.deliveryFee !== undefined;
+  }
+  if (!deliveryConfigured) return false;
+
+  // Customer explicitly said yes to a final summary with the total price.
+  const customerConfirmed =
+    readBool(input?.customerConfirmed) ??
+    readBool(input?.customerSaidYes) ??
+    readBool(input?.confirmedFinalSummary) ??
+    readBool(input?.finalSummaryConfirmed) ??
+    readBool(input?.customerConfirmedFinalSummary) ??
+    false;
+  if (!customerConfirmed) return false;
+
+  // Maximum quantity and total.
+  const maxQuantity =
+    readNumber(input?.maxQuantity) ??
+    readNumber(input?.maxQty) ??
+    readNumber(input?.autoConfirmMaxQuantity) ??
+    readNumber(input?.autoConfirmMaxQty) ??
+    readNumber(input?.maxAutoConfirmQuantity) ??
+    readNumber(settings?.autoConfirmMaxQuantity) ??
+    readNumber(settings?.autoConfirmMaxQty) ??
+    readNumber(settings?.maxAutoConfirmQuantity) ??
+    readNumber(settings?.maxAutoConfirmQty) ??
+    10;
+  const maxTotal =
+    readNumber(input?.maxTotal) ??
+    readNumber(input?.maxAmount) ??
+    readNumber(input?.autoConfirmMaxTotal) ??
+    readNumber(input?.autoConfirmMaxAmount) ??
+    readNumber(input?.maxAutoConfirmTotal) ??
+    readNumber(settings?.autoConfirmMaxTotal) ??
+    readNumber(settings?.autoConfirmMaxAmount) ??
+    readNumber(settings?.maxAutoConfirmTotal) ??
+    50000;
+  if (draft.quantity > maxQuantity) return false;
+  if (draft.total > maxTotal) return false;
+
+  return true;
+}
+
+export const shouldAutoConfirmOrder = canAutoConfirmOrder;
+export const isAutoConfirmEligible = canAutoConfirmOrder;
+export const autoConfirmEligible = canAutoConfirmOrder;

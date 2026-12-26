@@ -1354,6 +1354,7 @@ export function buildGroundedSystemInstruction(params: {
   currency?: string;
   visualSearchContext?: string;
   conversationMemoryContext?: string;
+  autoConfirmThisReply?: boolean;
 }): string {
   const {
     language,
@@ -1366,6 +1367,7 @@ export function buildGroundedSystemInstruction(params: {
     visualSearchContext,
     conversationMemoryContext,
   } = params;
+  const autoConfirmThisReply = params.autoConfirmThisReply === true;
 
   const recommendProducts = aiSettings?.recommendProducts !== false;
   const maxRecommendations = Math.max(1, Math.min(aiSettings?.maxRecommendations ?? 3, 5));
@@ -1474,7 +1476,9 @@ export function buildGroundedSystemInstruction(params: {
       ? 'Memory Rule: The customer already gave the details listed in the memory above. NEVER ask again for their name, phone, wilaya, or quantity if already remembered. Only ask for ONE detail that is still missing.'
       : '',
     conversationMemoryContext
-      ? 'Order Confirmation Rule: When the customer confirms the order (words like أكد / اكد / تأكيد / confirm / confirmer / valider), the order draft is created automatically. Tell the customer briefly that the order is registered and the store owner will confirm it. NEVER say the order is confirmed or approved; only the owner confirms it.'
+      ? autoConfirmThisReply
+        ? 'Order Confirmation Rule: This order is auto-confirmed. Tell the customer briefly that the order is confirmed automatically. Do not say the owner will confirm it.'
+        : 'Order Confirmation Rule: When the customer confirms the order (words like أكد / اكد / تأكيد / confirm / confirmer / valider), the order draft is created automatically. Tell the customer briefly that the order is registered and the store owner will confirm it. NEVER say the order is confirmed or approved; only the owner confirms it.'
       : '',
     `Personality & Tone: ${buildToneInstruction(aiSettings?.tone)} Max length: ~${
       aiSettings?.maxResponseLength || 450
