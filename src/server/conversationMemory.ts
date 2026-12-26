@@ -560,10 +560,37 @@ export function deriveConversationMemory(params: {
   return { memory, draftChanged: nextSignature !== prevSignature };
 }
 
+export function hasFinalSummaryWithTotal(text: string | undefined): boolean {
+  if (!text) return false;
+  if (!/\d/.test(text)) return false;
+  const folded = fold(text);
+  return /(مجموع|total|سعر|price|المبلغ|cost|DZD|EUR|USD|MAD|TND|SAR|AED)/i.test(folded + ' ' + text);
+}
+
 export function hasExplicitOrderConfirmation(text: string | undefined): boolean {
   if (!text) return false;
-  const folded = fold(text);
-  return /(نعم|أكد|اكد|تأكيد|تاكيد|confirm|confirme|confirmer|valide|valider|oui|yes|تمام|موافق|ok)/i.test(folded);
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/[?؟]/.test(trimmed)) return false;
+  const folded = fold(trimmed);
+  // Reject negation and refusal words anywhere in the message.
+  if (/(^|[\s,،.!?])(لا|لم|لن|غير|ما|ليس|لست|not|no|never|non|ne|pas)([\s,،.!?]|$)/i.test(folded)) {
+    return false;
+  }
+  // The whole message must be a short, clear confirmation.
+  if (trimmed.length > 80) return false;
+  const keywords = /(نعم|أكد|اكد|تأكيد|تاكيد|confirm|confirme|confirmer|valide|valider|oui|yes|تمام|موافق|^ok$)/i;
+  if (!keywords.test(folded)) return false;
+  // Reject messages that are mostly other words (e.g. "facebook").
+  const stripped = folded.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const tokens = stripped.split(/\s+/).filter(Boolean);
+  const allowedTokens = new Set([
+    'نعم', 'أكد', 'اكد', 'تأكيد', 'تاكيد', 'confirm', 'confirme', 'confirmer',
+    'valide', 'valider', 'oui', 'yes', 'تمام', 'موافق', 'ok', 'و', 'and', 'et',
+    'طلبيتي', 'طلب', 'طلبتي', 'order', 'my', 'the',
+  ]);
+  if (tokens.some((t) => !allowedTokens.has(t))) return false;
+  return true;
 }
 
 export function buildConversationMemoryPrompt(

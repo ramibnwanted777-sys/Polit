@@ -308,6 +308,11 @@ export function canAutoConfirmOrder(...args: any[]): boolean {
     false;
   if (!customerConfirmed) return false;
 
+  // Confirm only when the previous AI message was the final summary with total price.
+  const previousAiMessage =
+    input?.previousAiMessage || input?.aiMessage || input?.lastAiMessage || input?.finalSummaryMessage;
+  if (previousAiMessage !== undefined && !hasFinalSummaryWithTotal(previousAiMessage)) return false;
+
   // Maximum quantity and total.
   const maxQuantity =
     readNumber(input?.maxQuantity) ??
@@ -339,3 +344,35 @@ export function canAutoConfirmOrder(...args: any[]): boolean {
 export const shouldAutoConfirmOrder = canAutoConfirmOrder;
 export const isAutoConfirmEligible = canAutoConfirmOrder;
 export const autoConfirmEligible = canAutoConfirmOrder;
+
+/** True when an AI message looks like a final order summary containing a total price. */
+export function hasFinalSummaryWithTotal(text?: string): boolean {
+  if (!text) return false;
+  if (!/\d/.test(text)) return false;
+  const folded = String(text).toLowerCase();
+  return /(مجموع|total|سعر|price|المبلغ|cost|DZD|EUR|USD|MAD|TND|SAR|AED)/i.test(folded + ' ' + text);
+}
+
+/** True only for a short, clear, non-negated confirmation of a final summary. */
+export function hasExplicitOrderConfirmation(text?: string): boolean {
+  if (!text) return false;
+  const trimmed = String(text).trim();
+  if (!trimmed) return false;
+  if (/[?؟]/.test(trimmed)) return false;
+  const folded = trimmed.toLowerCase();
+  if (/(^|[\s,،.!?])(لا|لم|لن|غير|ما|ليس|لست|not|no|never|non|ne|pas)([\s,،.!?]|$)/i.test(folded)) {
+    return false;
+  }
+  if (trimmed.length > 80) return false;
+  if (!/(نعم|أكد|اكد|تأكيد|تاكيد|confirm|confirme|confirmer|valide|valider|oui|yes|تمام|موافق|^ok$)/i.test(folded)) {
+    return false;
+  }
+  const tokens = folded.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  const allowed = new Set([
+    'نعم', 'أكد', 'اكد', 'تأكيد', 'تاكيد', 'confirm', 'confirme', 'confirmer',
+    'valide', 'valider', 'oui', 'yes', 'تمام', 'موافق', 'ok', 'و', 'and', 'et',
+    'طلبيتي', 'طلب', 'طلبتي', 'order', 'my', 'the',
+  ]);
+  if (tokens.some((t) => !allowed.has(t))) return false;
+  return true;
+}

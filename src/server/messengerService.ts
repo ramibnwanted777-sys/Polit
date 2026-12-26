@@ -1160,9 +1160,12 @@ async function syncOrderDraftToOrders(params: {
       .maybeSingle();
     const existingStatus = existing?.status ? String(existing.status) : '';
     if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) return;
-    // Auto-confirm transitions a draft to confirmed: decrement stock once, only
-    // when the row was still a draft (never oversell, never duplicate).
-    if (params.autoConfirm && draft.readyForApproval && existingStatus && DRAFT_ORDER_STATUSES.includes(existingStatus)) {
+    // Auto-confirm: decrement stock exactly once, even when no draft row existed
+    // before. Use optimistic concurrency so two concurrent replies cannot
+    // oversell the same units.
+    let effectiveAutoConfirm =
+      params.autoConfirm === true && draft.readyForApproval && (!existingStatus || DRAFT_ORDER_STATUSES.includes(existingStatus));
+    if (effectiveAutoConfirm) {
       try {
         const { data: productRow } = await supabase
           .from('products')
@@ -1170,15 +1173,22 @@ async function syncOrderDraftToOrders(params: {
           .eq('id', draft.productId)
           .eq('store_id', params.businessId)
           .maybeSingle();
-        const currentStock = Number(productRow?.stock_quantity ?? 0);
-        const nextStock = Math.max(0, currentStock - draft.quantity);
-        await supabase
-          .from('products')
-          .update({ stock_quantity: nextStock, available: nextStock > 0, updated_at: now })
-          .eq('id', draft.productId)
-          .eq('store_id', params.businessId);
+        const currentStock = Number(productRow?.stock_quantity);
+        if (!Number.isFinite(currentStock) || currentStock < draft.quantity) {
+          effectiveAutoConfirm = false;
+        } else {
+          const nextStock = currentStock - draft.quantity;
+          const { data: updated } = await supabase
+            .from('products')
+            .update({ stock_quantity: nextStock, available: nextStock > 0, updated_at: now })
+            .eq('id', draft.productId)
+            .eq('store_id', params.businessId)
+            .eq('stock_quantity', currentStock)
+            .select('id');
+          if (!updated || updated.length === 0) effectiveAutoConfirm = false;
+        }
       } catch {
-        // Best-effort; never block the reply.
+        effectiveAutoConfirm = false;
       }
     }
     let orderCode = existing?.order_code ? String(existing.order_code) : '';
@@ -1196,6 +1206,7 @@ async function syncOrderDraftToOrders(params: {
       orderCode,
       updatedAt: now,
     });
+    base.status = effectiveAutoConfirm ? 'confirmed' : draft.readyForApproval ? 'ready_for_approval' : 'new';
     const missingNote =
       draft.missingFields.length > 0
         ? `Missing info to confirm: ${draft.missingFields.join(', ')}`
@@ -1642,12 +1653,18 @@ export async function processMetaMessengerWebhookPayload(
             products: storeCtx?.products,
             deliveryAreas: storeCtx?.deliveryAreas,
           });
+          const customerMsgIndex = conv.messages.findIndex((m) => m.id === customerMsg.id);
+          const previousAiMessage = conv.messages
+            .slice(0, customerMsgIndex >= 0 ? customerMsgIndex : conv.messages.length)
+            .reverse()
+            .find((m) => m.senderType === 'ai' && m.deliveryStatus !== 'failed')?.text;
           autoConfirmThisOrder = canAutoConfirmOrder({
             settings: storeCtx?.aiSettings,
             draft: memResult.memory.orderDraft,
             products: storeCtx?.products,
             deliveryAreas: storeCtx?.deliveryAreas,
             customerConfirmed: hasExplicitOrderConfirmation(rawText),
+            previousAiMessage,
           });
           conversationMemoryContext = buildConversationMemoryPrompt(
             memResult.memory,
@@ -1977,12 +1994,17 @@ async function retryMessengerAiReplyUnlocked(params: {
         products: storeCtx?.products,
         deliveryAreas: storeCtx?.deliveryAreas,
       });
+      const previousAiMessage = conv.messages
+        .slice(0, lastCustomerIndex)
+        .reverse()
+        .find((m) => m.senderType === 'ai' && m.deliveryStatus !== 'failed')?.text;
       autoConfirmThisOrder = canAutoConfirmOrder({
         settings: storeCtx?.aiSettings,
         draft: memResult.memory.orderDraft,
         products: storeCtx?.products,
         deliveryAreas: storeCtx?.deliveryAreas,
         customerConfirmed: hasExplicitOrderConfirmation(customerMsg.text),
+        previousAiMessage,
       });
       conversationMemoryContext = buildConversationMemoryPrompt(
         memResult.memory,

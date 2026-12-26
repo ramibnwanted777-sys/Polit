@@ -7,6 +7,7 @@ import {
   isDuplicateIdempotencyKey,
   canAutoConfirmOrder,
   isValidAlgerianPhone,
+  hasExplicitOrderConfirmation,
 } from './orderLogic';
 import type { Order, Product } from './types';
 
@@ -199,4 +200,56 @@ test('canAutoConfirmOrder requires every condition', () => {
     canAutoConfirmOrder({ settings, draft: { ...draft, phone: '123' }, product, deliveryAreas: [{ name: 'Alger', fee: 500 }], customerConfirmed: true }),
     false
   );
+});
+
+test('hasExplicitOrderConfirmation rejects unsafe phrases', () => {
+  const unsafe = [
+    'لا اكد الطلب',
+    'غير موافق',
+    'هل يمكنني التأكيد لاحقا؟',
+    'no, not ok',
+    'facebook',
+  ];
+  for (const phrase of unsafe) {
+    assert.equal(hasExplicitOrderConfirmation(phrase), false, phrase);
+  }
+  // clear confirmations still pass
+  assert.equal(hasExplicitOrderConfirmation('نعم'), true);
+  assert.equal(hasExplicitOrderConfirmation('أكد'), true);
+  assert.equal(hasExplicitOrderConfirmation('confirm'), true);
+  assert.equal(hasExplicitOrderConfirmation('نعم و اكد طلبيتي'), true);
+});
+
+test('canAutoConfirmOrder requires a previous final summary with total', () => {
+  const draft = {
+    readyForApproval: true,
+    productId: 'prod_1',
+    productName: 'Jacket',
+    customerName: 'Amine',
+    phone: '0550112233',
+    wilaya: 'Alger',
+    quantity: 2,
+    total: 15000,
+    deliveryFee: 500,
+  } as any;
+  const settings = { autoConfirmOrders: true, autoConfirmMaxQuantity: 5, autoConfirmMaxTotal: 20000 };
+  const product = { id: 'prod_1', available: true, stockQuantity: 10 };
+  const noSummary = canAutoConfirmOrder({
+    settings,
+    draft,
+    product,
+    deliveryAreas: [{ name: 'Alger', fee: 500 }],
+    customerConfirmed: true,
+    previousAiMessage: 'شكرا لتواصلك',
+  });
+  assert.equal(noSummary, false);
+  const withSummary = canAutoConfirmOrder({
+    settings,
+    draft,
+    product,
+    deliveryAreas: [{ name: 'Alger', fee: 500 }],
+    customerConfirmed: true,
+    previousAiMessage: 'المجموع 15000 DZD. تأكيد؟',
+  });
+  assert.equal(withSummary, true);
 });
