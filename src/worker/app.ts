@@ -265,7 +265,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-reply-lock-1';
+const WORKER_BUILD_TAG = '2026-12-26-auto-confirm-safety-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
