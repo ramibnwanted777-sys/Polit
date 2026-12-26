@@ -54,11 +54,14 @@ import {
   flushFirestoreRequestSession,
   getServerDoc,
   getServerDocFresh,
+  getServerDocWithUpdateTime,
   getServerDocs,
+  listServerCollectionDocs,
   invalidateServerDocCache,
   isLiveServerFirestoreConfigured,
   resetInMemoryServerStoreForTest,
   setServerDoc,
+  setServerDocWithPrecondition,
 } from './firestoreRest';
 import {
   analyzeCustomerImage,
@@ -1145,91 +1148,124 @@ async function syncOrderDraftToOrders(params: {
   conv: Conversation;
   draft: ConversationOrderDraft | undefined;
   autoConfirm?: boolean;
-}): Promise<void> {
+}): Promise<{ ok: boolean; confirmed: boolean }> {
   const draft = params.draft;
-  if (!draft) return;
-  const supabase = getSupabaseAdmin();
-  if (!supabase || !UUID_RE.test(params.businessId)) return;
+  if (!draft) return { ok: true, confirmed: false };
+  const ordersCollection = `businesses/${params.businessId}/orders`;
+  const productsCollection = `businesses/${params.businessId}/products`;
   const orderId = orderIdForConversation(params.conv.id);
   const now = new Date().toISOString();
   try {
-    const { data: existing } = await supabase
-      .from('orders')
-      .select('id, order_code, status')
-      .eq('id', orderId)
-      .maybeSingle();
+    const existing = await getServerDoc<Record<string, unknown>>(ordersCollection, orderId);
     const existingStatus = existing?.status ? String(existing.status) : '';
-    if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) return;
-    // Auto-confirm: decrement stock exactly once, even when no draft row existed
-    // before. Use optimistic concurrency so two concurrent replies cannot
-    // oversell the same units.
+    if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) {
+      return { ok: true, confirmed: existingStatus === 'confirmed' };
+    }
+
     let effectiveAutoConfirm =
-      params.autoConfirm === true && draft.readyForApproval && (!existingStatus || DRAFT_ORDER_STATUSES.includes(existingStatus));
+      params.autoConfirm === true &&
+      draft.readyForApproval &&
+      (!existingStatus || DRAFT_ORDER_STATUSES.includes(existingStatus));
+
+    // Auto-confirm: decrement stock in Firestore atomically (optimistic concurrency).
+    let stockDecremented = false;
+    let previousStock: number | null = null;
+    let previousAvailable: boolean | null = null;
     if (effectiveAutoConfirm) {
-      try {
-        const { data: productRow } = await supabase
-          .from('products')
-          .select('stock_quantity')
-          .eq('id', draft.productId)
-          .eq('store_id', params.businessId)
-          .maybeSingle();
-        const currentStock = Number(productRow?.stock_quantity);
-        if (!Number.isFinite(currentStock) || currentStock < draft.quantity) {
-          effectiveAutoConfirm = false;
-        } else {
-          const nextStock = currentStock - draft.quantity;
-          const { data: updated } = await supabase
-            .from('products')
-            .update({ stock_quantity: nextStock, available: nextStock > 0, updated_at: now })
-            .eq('id', draft.productId)
-            .eq('store_id', params.businessId)
-            .eq('stock_quantity', currentStock)
-            .select('id');
-          if (!updated || updated.length === 0) effectiveAutoConfirm = false;
-        }
-      } catch {
+      const productRef = await getServerDocWithUpdateTime<Record<string, unknown>>(
+        productsCollection,
+        draft.productId
+      );
+      const currentStock = Number(productRef?.data?.stockQuantity);
+      const currentAvailable = productRef?.data?.available !== false;
+      if (!productRef || !Number.isFinite(currentStock) || currentStock < draft.quantity) {
         effectiveAutoConfirm = false;
+      } else {
+        previousStock = currentStock;
+        previousAvailable = currentAvailable;
+        const nextStock = currentStock - draft.quantity;
+        const ok = await setServerDocWithPrecondition(
+          productsCollection,
+          draft.productId,
+          {
+            ...(productRef.data || {}),
+            stockQuantity: nextStock,
+            available: nextStock > 0,
+            updatedAt: now,
+          },
+          productRef.updateTime
+        );
+        if (!ok) effectiveAutoConfirm = false;
+        else stockDecremented = true;
       }
     }
-    let orderCode = existing?.order_code ? String(existing.order_code) : '';
-    if (!orderCode) {
-      const { count } = await supabase
-        .from('orders')
-        .select('id', { count: 'exact', head: true })
-        .eq('store_id', params.businessId);
-      orderCode = `OP-${1044 + (count || 0)}`;
-    }
-    const base = buildOrderRowFromDraft({
+
+    const orderCode =
+      (existing?.orderCode ? String(existing.orderCode) : '') || `OP-${Date.now().toString().slice(-6)}`;
+
+    const status = effectiveAutoConfirm
+      ? 'confirmed'
+      : draft.readyForApproval
+      ? 'ready_for_approval'
+      : 'new';
+
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
       businessId: params.businessId,
-      conv: params.conv,
-      draft,
       orderCode,
+      customerName: draft.customerName || params.conv.customerName || '',
+      phone: draft.phone || params.conv.customerPhone || '',
+      address: draft.address || '',
+      wilaya: draft.wilaya || '',
+      channel: params.conv.channel,
+      items: [
+        {
+          productId: draft.productId,
+          productName: draft.productName,
+          sku: draft.sku,
+          ...(draft.variant ? { variant: draft.variant } : {}),
+          quantity: draft.quantity,
+          unitPrice: draft.unitPrice,
+        },
+      ],
+      subtotal: draft.subtotal,
+      deliveryFee: draft.deliveryFee,
+      total: draft.total,
+      status,
+      conversationId: params.conv.id,
+      aiExtracted: true,
       updatedAt: now,
-    });
-    base.status = effectiveAutoConfirm ? 'confirmed' : draft.readyForApproval ? 'ready_for_approval' : 'new';
-    const missingNote =
-      draft.missingFields.length > 0
-        ? `Missing info to confirm: ${draft.missingFields.join(', ')}`
-        : 'Extracted from conversation — ready for owner review & approval.';
-    const richRow: Record<string, unknown> = {
-      ...base,
-      conversation_id: params.conv.id,
-      customer_id: params.conv.customerId,
-      notes: missingNote,
+      ...(existing?.createdAt ? {} : { createdAt: now }),
     };
-    const schemaRow: Record<string, unknown> = { ...base, customer_phone: base.phone };
-    delete schemaRow.phone;
-    delete schemaRow.ai_extracted;
-    // Deployed order tables differ slightly by column set; try the richest row
-    // first, then fall back to the base columns and finally the base schema.sql set.
-    for (const row of [richRow, base, schemaRow]) {
-      const res = await supabase.from('orders').upsert(row).select('id').single();
-      if (!res.error) return;
+    if (existing?.createdAt) orderDoc.createdAt = existing.createdAt;
+
+    let finalWriteOk = false;
+    try {
+      await setServerDoc(ordersCollection, orderId, orderDoc);
+      finalWriteOk = true;
+    } catch {
+      finalWriteOk = false;
     }
+
+    if (!finalWriteOk) {
+      // Revert stock decrement if order write failed.
+      if (stockDecremented && previousStock !== null) {
+        await setServerDoc(productsCollection, draft.productId, {
+          ...(await getServerDoc<Record<string, unknown>>(productsCollection, draft.productId)) || {},
+          stockQuantity: previousStock,
+          available: previousAvailable !== false,
+          updatedAt: now,
+        }).catch(() => {});
+      }
+      return { ok: false, confirmed: false };
+    }
+
+    return { ok: true, confirmed: effectiveAutoConfirm && finalWriteOk };
   } catch {
-    // Order sync is best-effort and must never block the customer reply.
+    return { ok: false, confirmed: false };
   }
 }
+
 
 async function maybeNotifyOrderDraft(params: {
   businessId: string;
@@ -1658,7 +1694,7 @@ export async function processMetaMessengerWebhookPayload(
             .slice(0, customerMsgIndex >= 0 ? customerMsgIndex : conv.messages.length)
             .reverse()
             .find((m) => m.senderType === 'ai' && m.deliveryStatus !== 'failed')?.text;
-          autoConfirmThisOrder = canAutoConfirmOrder({
+          const autoConfirmCandidate = canAutoConfirmOrder({
             settings: storeCtx?.aiSettings,
             draft: memResult.memory.orderDraft,
             products: storeCtx?.products,
@@ -1666,16 +1702,17 @@ export async function processMetaMessengerWebhookPayload(
             customerConfirmed: hasExplicitOrderConfirmation(rawText),
             previousAiMessage,
           });
+          const syncResult = await syncOrderDraftToOrders({
+            businessId,
+            conv,
+            draft: memResult.memory.orderDraft,
+            autoConfirm: autoConfirmCandidate,
+          });
+          autoConfirmThisOrder = autoConfirmCandidate && syncResult.confirmed;
           conversationMemoryContext = buildConversationMemoryPrompt(
             memResult.memory,
             Boolean(storeCtx?.aiSettings?.autoConfirmOrders)
           );
-          await syncOrderDraftToOrders({
-            businessId,
-            conv,
-            draft: memResult.memory.orderDraft,
-            autoConfirm: autoConfirmThisOrder,
-          });
           if (!autoConfirmThisOrder) {
             await maybeNotifyOrderDraft({
               businessId,
@@ -1980,6 +2017,27 @@ async function retryMessengerAiReplyUnlocked(params: {
   delete conv.lastErrorCode;
 
   const customerMsg = conv.messages[lastCustomerIndex];
+  // Combine every unanswered customer message since the last agent reply into one
+  // AI reply, so a burst of messages is answered together instead of one-by-one.
+  let lastAgentIndex = -1;
+  for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
+    const m = conv.messages[i];
+    if (m.senderType !== 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim())) {
+      lastAgentIndex = i;
+      break;
+    }
+  }
+  const firstUnansweredIndex = conv.messages.findIndex(
+    (m, idx) => idx > lastAgentIndex && m.senderType === 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim())
+  );
+  const unansweredCustomerMessages =
+    firstUnansweredIndex >= 0
+      ? conv.messages
+          .slice(firstUnansweredIndex, lastCustomerIndex + 1)
+          .filter((m) => m.senderType === 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
+      : [customerMsg];
+  const combinedCustomerText =
+    unansweredCustomerMessages.map((m) => m.text.trim()).join('\n') || customerMsg.text;
   const knowledge =
     storeCtx?.knowledge || buildFallbackKnowledge(params.businessId, latestConn?.accountName || '');
   const conversationLanguage: Language =
@@ -1998,7 +2056,7 @@ async function retryMessengerAiReplyUnlocked(params: {
         .slice(0, lastCustomerIndex)
         .reverse()
         .find((m) => m.senderType === 'ai' && m.deliveryStatus !== 'failed')?.text;
-      autoConfirmThisOrder = canAutoConfirmOrder({
+            const autoConfirmCandidate = canAutoConfirmOrder({
         settings: storeCtx?.aiSettings,
         draft: memResult.memory.orderDraft,
         products: storeCtx?.products,
@@ -2006,16 +2064,18 @@ async function retryMessengerAiReplyUnlocked(params: {
         customerConfirmed: hasExplicitOrderConfirmation(customerMsg.text),
         previousAiMessage,
       });
+      const syncResult = await syncOrderDraftToOrders({
+        businessId: params.businessId,
+        conv,
+        draft: memResult.memory.orderDraft,
+        autoConfirm: autoConfirmCandidate,
+      });
+      autoConfirmThisOrder = autoConfirmCandidate && syncResult.confirmed;
+
       conversationMemoryContext = buildConversationMemoryPrompt(
         memResult.memory,
         Boolean(storeCtx?.aiSettings?.autoConfirmOrders)
       );
-      await syncOrderDraftToOrders({
-        businessId: params.businessId,
-        conv,
-        draft: memResult.memory.orderDraft,
-        autoConfirm: autoConfirmThisOrder,
-      });
       if (!autoConfirmThisOrder) {
         await maybeNotifyOrderDraft({
           businessId: params.businessId,
@@ -2030,7 +2090,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     }
   }
   const recentHistory = conv.messages
-    .slice(0, lastCustomerIndex)
+    .slice(0, firstUnansweredIndex >= 0 ? firstUnansweredIndex : lastCustomerIndex)
     .filter((m) => m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
     .slice(-8)
     .map((m) => ({
@@ -2043,7 +2103,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     knowledge,
     aiSettings: storeCtx?.aiSettings,
     deliveryAreas: storeCtx?.deliveryAreas,
-    customerMessage: customerMsg.text,
+    customerMessage: combinedCustomerText,
     conversationHistory: recentHistory,
     conversationMemoryContext,
     autoConfirmThisReply: autoConfirmThisOrder,
@@ -2052,7 +2112,7 @@ async function retryMessengerAiReplyUnlocked(params: {
   const aiResult = await generateMessengerAiReply({
     businessId: params.businessId,
     systemInstruction,
-    userPrompt: customerMsg.text,
+    userPrompt: combinedCustomerText,
     conversationHistory: recentHistory,
     source: 'messenger_retry',
   });
@@ -2073,7 +2133,7 @@ async function retryMessengerAiReplyUnlocked(params: {
   const publicBaseUrl = resolvePublicBaseUrl(params.origin);
   const replyText = ensureHonestPhotoReply({
     replyText: aiResult.text,
-    customerMessage: customerMsg.text,
+    customerMessage: combinedCustomerText,
     products: storeCtx?.products,
     businessId: params.businessId,
     baseUrl: publicBaseUrl,
@@ -2114,7 +2174,7 @@ async function retryMessengerAiReplyUnlocked(params: {
       businessId: params.businessId,
       recipientPsid,
       replyText,
-      customerMessage: customerMsg.text,
+      customerMessage: combinedCustomerText,
       products: storeCtx?.products,
       showProductImages,
       inbox: finalInbox,
@@ -2794,4 +2854,46 @@ export async function processMetaChannelWebhookPayload(
   }
 
   return buildChannelWebhookResult(channel, summary);
+}
+
+export async function processPendingMessengerReplies(params: {
+  origin?: string;
+  maxConversations?: number;
+}): Promise<{ processed: number; pending: number; errors: string[] }> {
+  const max = Math.max(1, Math.min(20, params.maxConversations || 5));
+  const inboxes = await listServerCollectionDocs<BusinessMessengerInbox>(
+    MESSENGER_INBOXES_COLLECTION,
+    100
+  ).catch(() => []);
+  let processed = 0;
+  let pending = 0;
+  const errors: string[] = [];
+  for (const inboxDoc of inboxes) {
+    const businessId = inboxDoc.id;
+    const inbox = inboxDoc.data;
+    if (!inbox?.conversations?.length) continue;
+    for (const conv of inbox.conversations) {
+      const lastCustomerIndex = findLastCustomerMessageIndex(conv);
+      if (lastCustomerIndex < 0) continue;
+      if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) continue;
+      pending += 1;
+      if (processed >= max) continue;
+      try {
+        const result = await processMessengerReplyTask({
+          businessId,
+          conversationId: conv.id,
+          origin: params.origin,
+          attempt: 0,
+          kind: 'reply',
+          lean: true,
+        });
+        if (result.ok) processed += 1;
+        else if (result.error) errors.push(`${businessId}/${conv.id}: ${result.error}`);
+      } catch (err) {
+        errors.push(`${businessId}/${conv.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  await flushFirestoreRequestSession().catch(() => {});
+  return { processed, pending, errors };
 }

@@ -134,6 +134,7 @@ import {
   getStoreContext,
   markMessengerConversationRead,
   processMessengerReplyTask,
+  processPendingMessengerReplies,
   processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
@@ -265,7 +266,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-auto-confirm-safety-1';
+const WORKER_BUILD_TAG = '2026-12-26-orders-firestore-pending-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -616,6 +617,7 @@ export function createWorkerApp() {
     // They must not consume (or be blocked by) the shared per-IP bucket: a retry
     // burst would otherwise turn into 429 responses and drop reply tasks.
     if (c.req.path === '/api/internal/messenger/process-reply') return next();
+    if (c.req.path === '/api/internal/messenger/process-pending') return next();
     const ip =
       c.req.header('cf-connecting-ip') ||
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
@@ -3716,6 +3718,30 @@ export function createWorkerApp() {
       budget?.logStep('internal_task_error');
       return c.json(
         { ok: false, error: err instanceof Error ? err.message : 'Internal reply task failed.' },
+        500
+      );
+    }
+  });
+
+  app.post('/api/internal/messenger/process-pending', async (c) => {
+    const cronSecret = (
+      getEnvVar('MESSENGER_CRON_SECRET') || getEnvVar('API_KEY_ENCRYPTION_SECRET') || ''
+    ).trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    const querySecret = (c.req.query('secret') || '').trim();
+    if (!cronSecret || (provided !== cronSecret && querySecret !== cronSecret)) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const origin = new URL(c.req.url).origin;
+    const maxConversations = Number(c.req.query('max') || 5);
+    try {
+      const result = await processPendingMessengerReplies({ origin, maxConversations });
+      await flushFirestoreRequestSession().catch(() => {});
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Pending reply processing failed.' },
         500
       );
     }

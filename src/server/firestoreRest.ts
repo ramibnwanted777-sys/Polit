@@ -520,10 +520,18 @@ export function fromFirestoreDocumentFields<T>(fields?: Record<string, Firestore
   return out as T;
 }
 
+function encodeCollectionPath(collection: string): string {
+  return collection
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 function getFirestoreDocumentUrl(collection: string, docId?: string): string {
   const projectId = encodeURIComponent(getFirebaseProjectId());
   const databaseId = encodeURIComponent(getFirebaseDatabaseId());
-  const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${encodeURIComponent(
+  const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${encodeCollectionPath(
     collection
   )}`;
   return docId ? `${base}/${encodeURIComponent(docId)}` : base;
@@ -1058,4 +1066,31 @@ export async function fetchBusinessDocWithUserToken(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function listServerCollectionDocs<T>(collection: string, pageSize = 100): Promise<{ id: string; data: T }[]> {
+  if (!getFirestoreGcpFetcher()) {
+    if (isInMemoryServerStoreEnabledForTest()) {
+      const col = getMemoryStore().get(collection);
+      if (!col) return [];
+      return Array.from(col.entries()).map(([id, raw]) => ({ id, data: JSON.parse(raw) as T }));
+    }
+  }
+  const url = new URL(getFirestoreDocumentUrl(collection));
+  url.searchParams.set('pageSize', String(pageSize));
+  const resp = await firestoreWifFetch(url.toString(), { method: 'GET' });
+  if (resp.status === 404) return [];
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Firestore LIST ${collection} failed (${resp.status}): ${txt}`);
+  }
+  const json = (await resp.json()) as { documents?: { name?: string; fields?: Record<string, FirestoreValue> }[] };
+  const out: { id: string; data: T }[] = [];
+  for (const d of json.documents || []) {
+    if (!d?.name) continue;
+    const id = decodeURIComponent(d.name.split('/').pop() || '');
+    if (!id) continue;
+    out.push({ id, data: fromFirestoreDocumentFields<T>(d.fields) });
+  }
+  return out;
 }
