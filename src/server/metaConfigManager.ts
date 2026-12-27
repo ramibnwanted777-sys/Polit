@@ -14,6 +14,7 @@ const GRAPH_VERSION_PATTERN = /^v\d+\.\d+$/;
 
 interface StoredMetaPlatformConfig {
   appId?: string;
+  configurationId?: string;
   encryptedAppSecret?: EncryptedSecret;
   encryptedWebhookVerifyToken?: EncryptedSecret;
   graphApiVersion?: string;
@@ -28,6 +29,8 @@ interface StoredMetaPlatformConfig {
 export interface EffectiveMetaCredentials {
   appId: string;
   appIdSource: MetaConfigFieldSource;
+  configurationId: string;
+  configurationIdSource: MetaConfigFieldSource;
   appSecret: string;
   appSecretSource: MetaConfigFieldSource;
   webhookVerifyToken: string;
@@ -93,6 +96,7 @@ export async function getEffectiveMetaCredentials(
   const cleanBusinessId = (businessId || '').trim() || undefined;
   const envFingerprint = [
     getEnvVar('META_APP_ID') || '',
+    getEnvVar('META_CONFIGURATION_ID') || '',
     getEnvVar('META_APP_SECRET') || '',
     getEnvVar('META_WEBHOOK_VERIFY_TOKEN') || '',
     getEnvVar('META_GRAPH_API_VERSION') || '',
@@ -118,6 +122,16 @@ export async function getEffectiveMetaCredentials(
   const appIdSource: MetaConfigFieldSource = vaultAppId
     ? 'vault'
     : envAppId
+    ? 'env'
+    : 'none';
+
+  const businessConfigId = cleanBusinessId ? stored.configurationId?.trim() || '' : '';
+  const vaultConfigId = businessConfigId || platformStored.configurationId?.trim() || '';
+  const envConfigId = getEnvVar('META_CONFIGURATION_ID')?.trim() || '';
+  const configurationId = vaultConfigId || envConfigId;
+  const configurationIdSource: MetaConfigFieldSource = vaultConfigId
+    ? 'vault'
+    : envConfigId
     ? 'env'
     : 'none';
 
@@ -164,6 +178,8 @@ export async function getEffectiveMetaCredentials(
   const result = {
     appId,
     appIdSource,
+    configurationId,
+    configurationIdSource,
     appSecret,
     appSecretSource,
     webhookVerifyToken,
@@ -213,6 +229,8 @@ export async function getSanitizedMetaConfig(
   return {
     appId: effective.appId,
     appIdSource: effective.appIdSource,
+    configurationId: effective.configurationId,
+    configurationIdSource: effective.configurationIdSource,
     hasAppSecret,
     maskedAppSecret,
     appSecretSource: effective.appSecretSource,
@@ -235,6 +253,7 @@ export async function getSanitizedMetaConfig(
 
 export async function saveMetaPlatformConfig(params: {
   appId?: string;
+  configurationId?: string;
   appSecret?: string;
   webhookVerifyToken?: string;
   graphApiVersion?: string;
@@ -257,6 +276,17 @@ export async function saveMetaPlatformConfig(params: {
       };
     }
     next.appId = cleanId || undefined;
+  }
+
+  if (typeof params.configurationId === 'string') {
+    const cleanConfig = params.configurationId.trim();
+    if (cleanConfig && !/^[0-9]{5,32}$/.test(cleanConfig)) {
+      return {
+        ok: false,
+        error: 'Meta Configuration ID must be the numeric ID from Facebook Login for Business settings.',
+      };
+    }
+    next.configurationId = cleanConfig || undefined;
   }
 
   if (typeof params.graphApiVersion === 'string' && params.graphApiVersion.trim()) {

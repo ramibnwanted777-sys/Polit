@@ -73,6 +73,22 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
+  order_drafts: [
+    {
+      targetSection: 'order_drafts',
+      targetSelector: '[data-tour-id="order-drafts-list"]',
+      title: {
+        ar: 'مسودات الطلبات',
+        fr: 'Brouillons de commandes',
+        en: 'Order Drafts',
+      },
+      body: {
+        ar: 'راجع المسودات القادمة من المحادثات، عدّل النواقص، ثم أكد الطلب لينتقل إلى الطلبات ويُخصم المخزون مرة واحدة.',
+        fr: 'Vérifiez les brouillons issus des conversations, corrigez les champs manquants, puis confirmez : la commande passe dans Commandes et le stock est déduit une seule fois.',
+        en: 'Review drafts from conversations, fix missing fields, then confirm: the order moves to Orders and stock is reduced once.',
+      },
+    },
+  ],
   orders: [
     {
       targetSection: 'orders',

@@ -63,6 +63,7 @@ export type NavSectionId =
   | 'inbox'
   | 'ai_employee'
   | 'orders'
+  | 'order_drafts'
   | 'products'
   | 'customers'
   | 'automations'
@@ -598,6 +599,11 @@ export interface NotificationItem {
   body: string;
   read: boolean;
   createdAt: string;
+  /** Page/item this notification opens. */
+  targetSection?: NavSectionId;
+  targetId?: string;
+  /** Deterministic key used to prevent duplicate notifications. */
+  dedupeKey?: string;
 }
 
 export interface TeamMember {
@@ -854,6 +860,8 @@ export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
 export interface MetaPlatformConfigStatus {
   appId: string;
   appIdSource: MetaConfigFieldSource;
+  configurationId?: string;
+  configurationIdSource?: MetaConfigFieldSource;
   hasAppSecret: boolean;
   maskedAppSecret?: string;
   appSecretSource: MetaConfigFieldSource;

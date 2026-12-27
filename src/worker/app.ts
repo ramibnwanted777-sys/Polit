@@ -126,6 +126,17 @@ import {
   type PendingMetaPage,
 } from '../server/metaOAuth';
 import {
+  confirmOrderDraftOnce,
+  rejectOrderDraft,
+} from '../server/orderDrafts';
+import {
+  notifyStoreAiQuota,
+  notifyStoreDraftReady,
+  notifyStoreHumanNeeded,
+  notifyStoreLowStock,
+  notifyStoreReplyFailed,
+} from '../server/storeNotifications';
+import {
   formatMessengerReplyReasonAr,
   mapSubscriptionFailureCode,
 } from '../shared/messengerReplyReasons';
@@ -271,7 +282,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-27-orders-darija-provider-quickadd-9';
+const WORKER_BUILD_TAG = '2026-12-27-drafts-notifications-facebook-login-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -1558,6 +1569,25 @@ export function createWorkerApp() {
     });
   });
 
+  // Order draft actions: confirm is guarded server-side so stock changes exactly once.
+  app.post('/api/orders/:orderId/confirm', requireAuth, async (c) => {
+    const { businessId } = await readJsonBody<{ businessId?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const orderId = reqParam(c, 'orderId');
+    const result = await confirmOrderDraftOnce({ businessId: verified.businessId, orderId });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
+  app.post('/api/orders/:orderId/reject', requireAuth, async (c) => {
+    const { businessId } = await readJsonBody<{ businessId?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const orderId = reqParam(c, 'orderId');
+    const result = await rejectOrderDraft({ businessId: verified.businessId, orderId });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
   app.get('/api/subscriptions/:businessId', requireAuth, async (c) => {
     const verified = await assertOwnedBusiness(c, reqParam(c, 'businessId'));
     if (!verified.ok) return verified.response;
@@ -2017,6 +2047,7 @@ export function createWorkerApp() {
     const reqWrap = toMinimalRequest(c);
     const body = await readJsonBody<{
       appId?: string;
+      configurationId?: string;
       appSecret?: string;
       webhookVerifyToken?: string;
       graphApiVersion?: string;
@@ -2025,6 +2056,7 @@ export function createWorkerApp() {
     }>(c);
     const result = await saveMetaPlatformConfig({
       appId: body.appId,
+      configurationId: body.configurationId,
       appSecret: body.appSecret,
       webhookVerifyToken: body.webhookVerifyToken,
       graphApiVersion: body.graphApiVersion,
@@ -2082,6 +2114,7 @@ export function createWorkerApp() {
     const body = await readJsonBody<{
       businessId?: string;
       appId?: string;
+      configurationId?: string;
       appSecret?: string;
       webhookVerifyToken?: string;
       graphApiVersion?: string;
@@ -2094,6 +2127,7 @@ export function createWorkerApp() {
     const result = await saveMetaPlatformConfig({
       businessId: verified.businessId,
       appId: body.appId,
+      configurationId: body.configurationId,
       appSecret: body.appSecret,
       webhookVerifyToken: body.webhookVerifyToken,
       graphApiVersion: body.graphApiVersion,
@@ -2737,8 +2771,12 @@ export function createWorkerApp() {
     }
     const channel = requestedChannel;
 
-    const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-      await getEffectiveMetaCredentials(verified.businessId);
+    const {
+      appId: metaAppId,
+      appSecret: metaAppSecret,
+      graphApiVersion,
+      configurationId: metaConfigurationId,
+    } = await getEffectiveMetaCredentials(verified.businessId);
     if (!metaAppId || !metaAppSecret) {
       return c.json(
         {
@@ -2770,6 +2808,11 @@ export function createWorkerApp() {
       scope: spec.scopes.join(','),
       state,
     });
+    if (metaConfigurationId) {
+      // Facebook Login for Business uses a Configuration ID to request the
+      // permissions and assets defined by the Meta app configuration.
+      params.set('config_id', metaConfigurationId);
+    }
 
     return c.json({
       ok: true,
@@ -2777,6 +2820,7 @@ export function createWorkerApp() {
       state,
       scopes: spec.scopes,
       requiredPermissions: spec.requiredPermissions,
+      usesFacebookLoginForBusiness: Boolean(metaConfigurationId),
       url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
     });
   };
@@ -2997,9 +3041,12 @@ export function createWorkerApp() {
       );
     }
 
+    // Run a live token/webhook test right after saving and subscribing so the
+    // merchant sees a clear green/red result for the new connection.
+    const test = await testOfficialChannelConnection(verified.businessId, channel);
     await deletePendingPageSession(sid);
     clearCookieHeader(c, OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(reqWrap, '/'));
-    return c.json({ ok: true, integration: result.integration });
+    return c.json({ ok: true, integration: result.integration, test });
   };
 
   app.post('/api/integrations/messenger/oauth/select-page', requireAuth, async (c) => {
@@ -3853,6 +3900,7 @@ export function createWorkerApp() {
           updatedAt: doc.data?.updatedAt,
         }));
       const orders: Record<string, unknown[]> = {};
+      const products: Record<string, unknown[]> = {};
       for (const doc of inboxDocs) {
         if (onlyBusiness && doc.id !== onlyBusiness) continue;
         const orderDocs = await listServerCollectionDocs<Record<string, any>>(
@@ -3866,13 +3914,25 @@ export function createWorkerApp() {
           customerName: o.data?.customerName,
           phone: o.data?.phone,
           wilaya: o.data?.wilaya,
+          address: o.data?.address,
           total: o.data?.total,
           items: o.data?.items,
           conversationId: o.data?.conversationId,
           updatedAt: o.data?.updatedAt,
           createdAt: o.data?.createdAt,
         }));
+        const productDocs = await listServerCollectionDocs<Record<string, any>>(
+          `businesses/${doc.id}/products`,
+          50
+        ).catch(() => []);
+        products[doc.id] = productDocs.map((p) => ({
+          id: p.id,
+          name: p.data?.name,
+          stockQuantity: p.data?.stockQuantity,
+          available: p.data?.available,
+        }));
       }
+      const notifications = onlyBusiness ? await listStoreNotifications(onlyBusiness).catch(() => []) : [];
       const webhookDiag = await getMessengerWebhookDiag();
       const providers = (await listAdminPlatformProviders().catch(() => ({ providers: [] as any[] }))).providers.map(
         (p: any) => ({
@@ -3903,6 +3963,8 @@ export function createWorkerApp() {
         inboxes,
         memories,
         orders,
+        products,
+        notifications,
         webhookDiag,
         providers,
         assignments,
@@ -3918,6 +3980,107 @@ export function createWorkerApp() {
   // Internal production pipeline test (protected by MESSENGER_CRON_SECRET): feeds
   // real Meta-shaped inbound message events through the same Messenger webhook /
   // deferred-reply / Meta Send pipeline for a real connected Page and PSID.
+  const requireInternalCronSecret = (c: WorkerHonoContext): boolean => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    return Boolean(cronSecret) && provided === cronSecret;
+  };
+
+  // Production verification endpoint: confirms a draft twice through the real
+  // service and reports whether stock changed exactly once.
+  app.post('/api/internal/messenger/confirm-draft-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; orderId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const orderId = (body.orderId || '').trim();
+    if (!businessId || !orderId) {
+      return c.json({ ok: false, error: 'businessId and orderId are required.' }, 400);
+    }
+    const first = await confirmOrderDraftOnce({ businessId, orderId });
+    const second = await confirmOrderDraftOnce({ businessId, orderId });
+    return c.json({ ok: first.ok && second.ok, first, second });
+  });
+
+  // Production verification endpoint: creates each notification twice and
+  // confirms the deterministic dedupe key prevents duplicates.
+  app.post('/api/internal/messenger/notifications-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const run = async () => {
+      const draft = await notifyStoreDraftReady({
+        businessId,
+        conversationId: 'test_conversation',
+        orderId: 'test_order',
+        customerName: 'اختبار',
+        phone: '0000',
+        summary: 'منتج × 1',
+        signature: 'test_dedupe_v1',
+        language: 'ar',
+      });
+      const human = await notifyStoreHumanNeeded({
+        businessId,
+        conversationId: 'test_conversation',
+        customerName: 'اختبار',
+        reason: 'test_dedupe_v1',
+        messageId: 'test_dedupe_v1',
+      });
+      const failed = await notifyStoreReplyFailed({
+        businessId,
+        conversationId: 'test_conversation',
+        customerName: 'اختبار',
+        code: 'test_dedupe_v1',
+        detail: 'test',
+        messageId: 'test_dedupe_v1',
+      });
+      const quota = await notifyStoreAiQuota({
+        businessId,
+        reason: 'test_dedupe_v1',
+        dayKey: 'test_dedupe_v1',
+      });
+      const low = await notifyStoreLowStock({
+        businessId,
+        productId: 'test_product_dedupe_v1',
+        productName: 'اختبار',
+        stockQuantity: 1,
+      });
+      return [draft.id, human.id, failed.id, quota.id, low.id];
+    };
+    const firstIds = await run();
+    const secondIds = await run();
+    return c.json({
+      ok: firstIds.every((id, i) => id === secondIds[i]),
+      firstIds,
+      secondIds,
+      duplicatePrevented: firstIds.every((id, i) => id === secondIds[i]),
+    });
+  });
+
+  // Production verification endpoint: tests the real connected Page credentials
+  // and reports Meta configuration state without exposing secrets.
+  app.post('/api/internal/messenger/meta-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const test = await testOfficialChannelConnection(businessId, 'messenger');
+    const cfg = await getSanitizedMetaConfig(businessId);
+    return c.json({
+      ok: test.ok,
+      test,
+      config: {
+        configStatus: cfg.configStatus,
+        appIdPresent: Boolean(cfg.appId),
+        hasAppSecret: cfg.hasAppSecret,
+        hasWebhookVerifyToken: cfg.hasWebhookVerifyToken,
+        configurationId: cfg.configurationId || '',
+        configurationIdSource: cfg.configurationIdSource || 'none',
+      },
+    });
+  });
+
   app.post('/api/internal/messenger/inject-test', async (c) => {
     const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
     const provided =

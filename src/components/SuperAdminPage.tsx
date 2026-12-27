@@ -200,6 +200,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   // Meta & Facebook API Settings (Super Admin only)
   const [metaConfig, setMetaConfig] = useState<MetaPlatformConfigStatus | null>(null);
   const [metaAppIdInput, setMetaAppIdInput] = useState('');
+  const [metaConfigurationIdInput, setMetaConfigurationIdInput] = useState('');
   const [metaAppSecretInput, setMetaAppSecretInput] = useState('');
   const [metaVerifyTokenInput, setMetaVerifyTokenInput] = useState('');
   const [metaGraphVersionInput, setMetaGraphVersionInput] = useState('v21.0');
@@ -314,6 +315,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       if (res.ok && data.ok && data.config) {
         setMetaConfig(data.config);
         setMetaAppIdInput(data.config.appId || '');
+        setMetaConfigurationIdInput(data.config.configurationId || '');
         setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
         setMetaError(null);
       } else if (data.error) {
@@ -1192,6 +1194,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         method: 'POST',
         body: JSON.stringify({
           appId: metaAppIdInput.trim(),
+          configurationId: metaConfigurationIdInput.trim(),
           appSecret: metaAppSecretInput.trim() || undefined,
           webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
           graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
@@ -1210,6 +1213,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       }
       setMetaConfig(data.config);
       setMetaAppIdInput(data.config.appId || '');
+      setMetaConfigurationIdInput(data.config.configurationId || '');
       setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
       setMetaAppSecretInput('');
       setMetaVerifyTokenInput('');
@@ -1275,12 +1279,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         metaVerifyTokenInput.trim() ||
         (metaConfig &&
           (metaAppIdInput.trim() !== metaConfig.appId ||
+            metaConfigurationIdInput.trim() !== (metaConfig.configurationId || '') ||
             metaGraphVersionInput.trim() !== metaConfig.graphApiVersion))
       ) {
         const saveRes = await authFetch('/api/admin/meta/config', {
           method: 'POST',
           body: JSON.stringify({
             appId: metaAppIdInput.trim(),
+            configurationId: metaConfigurationIdInput.trim(),
             appSecret: metaAppSecretInput.trim() || undefined,
             webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
             graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
@@ -2899,8 +2905,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     {language === 'ar' ? 'App ID و App Secret:' : 'App ID and App Secret:'}
                   </strong>{' '}
                   {language === 'ar'
-                    ? 'من Meta for Developers ← تطبيقك ← App Settings ← Basic، انسخ App ID وApp Secret (اضغط Show) وضعهما في الحقول أدناه ثم احفظ.'
-                    : 'From Meta for Developers → your App → App Settings → Basic, copy App ID and App Secret (click Show), paste them in the form below and save.'}
+                    ? 'من Meta for Developers ← تطبيقك ← App Settings ← Basic، انسخ App ID وApp Secret (اضغط Show). ومن Facebook Login for Business ← Configurations انسخ Configuration ID. ضع الثلاثة في الحقول أدناه ثم احفظ.'
+                    : 'From Meta for Developers → your App → App Settings → Basic, copy App ID and App Secret (click Show). From Facebook Login for Business → Configurations copy Configuration ID. Paste all three below and save.'}
                 </div>
               </li>
               <li className="flex gap-2">
@@ -3042,12 +3048,69 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         : 'Not Set'}
                     </span>
                   </div>
-                  <InputField
-                    placeholder="e.g. 1234567890123456"
-                    value={metaAppIdInput}
-                    onChange={(e) => setMetaAppIdInput(e.target.value)}
-                    dir="ltr"
-                  />
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <InputField
+                        placeholder="e.g. 1234567890123456"
+                        value={metaAppIdInput}
+                        onChange={(e) => setMetaAppIdInput(e.target.value)}
+                        dir="ltr"
+                      />
+                    </div>
+                    {metaAppIdInput.trim() && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        icon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => void handleCopyMetaUrl(metaAppIdInput.trim())}
+                      >
+                        {language === 'ar' ? 'نسخ' : 'Copy'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Facebook Login for Business Configuration ID */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                      Facebook Login for Business Configuration ID
+                    </label>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[#667085] dark:text-[#A8B3C7] font-mono-num">
+                      {metaConfig?.configurationIdSource === 'vault'
+                        ? 'Encrypted Vault'
+                        : metaConfig?.configurationIdSource === 'env'
+                        ? 'Env (META_CONFIGURATION_ID)'
+                        : 'Not Set'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <InputField
+                        placeholder="e.g. 1234567890123456"
+                        value={metaConfigurationIdInput}
+                        onChange={(e) => setMetaConfigurationIdInput(e.target.value)}
+                        dir="ltr"
+                      />
+                    </div>
+                    {metaConfigurationIdInput.trim() && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        icon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => void handleCopyMetaUrl(metaConfigurationIdInput.trim())}
+                      >
+                        {language === 'ar' ? 'نسخ' : 'Copy'}
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                    {language === 'ar'
+                      ? 'أنشئ Configuration في Facebook Login for Business ← Configurations، وفعّل الصلاحيات: pages_show_list، pages_messaging، pages_manage_metadata، pages_read_engagement، business_management. زر «ربط صفحتي» يستخدم هذا المعرّف تلقائياً.'
+                      : 'Create a Configuration in Facebook Login for Business → Configurations and enable: pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement, business_management. The “Connect my Page” button uses this ID automatically.'}
+                  </p>
                 </div>
 
                 {/* Meta App Secret */}

@@ -48,6 +48,7 @@ interface InboxPageProps {
   workspace: WorkspaceState;
   language: Language;
   isCloudAuth?: boolean;
+  initialConversationId?: string;
   getIdToken?: () => Promise<string | null>;
   onRefreshInbox?: () => Promise<void>;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
@@ -59,6 +60,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   workspace,
   language,
   isCloudAuth = false,
+  initialConversationId,
   getIdToken,
   onRefreshInbox,
   onUpdateWorkspace,
@@ -70,6 +72,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(workspace.conversations[0]?.id || '');
+
+  useEffect(() => {
+    if (!initialConversationId) return;
+    if (!workspace.conversations.some((c) => c.id === initialConversationId)) return;
+    setSelectedId(initialConversationId);
+    setMobilePane('chat');
+  }, [initialConversationId, workspace.conversations]);
   const [composerText, setComposerText] = useState('');
   const [composerMode, setComposerMode] = useState<'reply' | 'internal_note'>('reply');
   const [suggestedReply, setSuggestedReply] = useState<{

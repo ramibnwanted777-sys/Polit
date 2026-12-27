@@ -467,20 +467,43 @@ export async function getBusinessSubscriptionHistory(
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
+function notificationDedupeId(businessId: string, dedupeKey: string): string {
+  const raw = `${businessId}:${dedupeKey}`;
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `notif_d_${(hash >>> 0).toString(36)}`;
+}
+
 export async function createStoreNotification(input: {
   businessId: string;
   category: NotificationItem['category'];
   title: string;
   body: string;
+  targetSection?: NotificationItem['targetSection'];
+  targetId?: string;
+  dedupeKey?: string;
 }): Promise<NotificationItem> {
+  const id = input.dedupeKey
+    ? notificationDedupeId(input.businessId, input.dedupeKey)
+    : `notif_${Date.now()}_${randomHex(4)}`;
+  if (input.dedupeKey) {
+    const existing = await getServerDoc<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION, id);
+    if (existing && existing.id) return existing;
+  }
   const item: NotificationItem = {
-    id: `notif_${Date.now()}_${randomHex(4)}`,
+    id,
     businessId: input.businessId,
     category: input.category,
     title: input.title,
     body: input.body,
     read: false,
     createdAt: new Date().toISOString(),
+    ...(input.targetSection ? { targetSection: input.targetSection } : {}),
+    ...(input.targetId ? { targetId: input.targetId } : {}),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   };
   await setServerDoc(STORE_NOTIFICATIONS_COLLECTION, item.id, item);
   return item;

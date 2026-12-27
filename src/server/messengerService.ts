@@ -72,7 +72,14 @@ import {
   fetchSafeRemoteAttachment,
   invokeProviderChat,
 } from './providers';
-import { createStoreNotification, enforceBusinessSubscription } from './superAdminSystem';
+import { enforceBusinessSubscription } from './superAdminSystem';
+import {
+  notifyStoreAiQuota,
+  notifyStoreDraftReady,
+  notifyStoreHumanNeeded,
+  notifyStoreLowStock,
+  notifyStoreReplyFailed,
+} from './storeNotifications';
 import { getSupabaseAdmin } from './supabaseAdmin';
 import { transcribeVoiceAudio } from './voiceService';
 
@@ -653,6 +660,16 @@ export async function setMessengerConversationAiPaused(params: {
   conv.updatedAt = new Date().toISOString();
   inbox.updatedAt = conv.updatedAt;
   await saveBusinessMessengerInboxMerged(inbox);
+  if (params.aiPaused) {
+    const lastCustomer = [...conv.messages].reverse().find((m) => m.senderType === 'customer');
+    await notifyStoreHumanNeeded({
+      businessId: params.businessId,
+      conversationId: conv.id,
+      customerName: conv.customerName,
+      reason: 'ai_paused',
+      messageId: lastCustomer?.id,
+    }).catch(() => {});
+  }
   return conv;
 }
 
@@ -1355,7 +1372,17 @@ async function syncOrderDraftToOrders(params: {
           productRef.updateTime
         );
         if (!ok) effectiveAutoConfirm = false;
-        else stockDecremented = true;
+        else {
+          stockDecremented = true;
+          if (nextStock <= 5) {
+            await notifyStoreLowStock({
+              businessId: params.businessId,
+              productId: draft.productId,
+              productName: draft.productName || productRef.data?.name as string || draft.productId,
+              stockQuantity: nextStock,
+            }).catch(() => {});
+          }
+        }
       }
     }
 
@@ -1459,21 +1486,15 @@ async function maybeNotifyOrderDraft(params: {
   if (params.memory.lastNotifiedDraftSignature === sig) return;
   params.memory.lastNotifiedDraftSignature = sig;
   await saveConversationMemory(params.memory).catch(() => {});
-  const title =
-    params.language === 'ar'
-      ? 'مسودة طلب جديدة جاهزة للمراجعة'
-      : params.language === 'fr'
-      ? 'Nouveau brouillon de commande prêt à vérifier'
-      : 'New order draft ready for review';
-  const body = `${params.conv.customerName}${draft.phone ? ` · ${draft.phone}` : ''} — ${describeOrderDraft(
-    draft,
-    params.language
-  )}`;
-  await createStoreNotification({
+  await notifyStoreDraftReady({
     businessId: params.businessId,
-    category: 'order_draft',
-    title,
-    body,
+    conversationId: params.conv.id,
+    orderId: orderIdForConversation(params.conv.id),
+    customerName: params.conv.customerName,
+    phone: draft.phone,
+    summary: describeOrderDraft(draft, params.language),
+    signature: sig,
+    language: params.language,
   }).catch(() => {});
 }
 
@@ -1781,6 +1802,16 @@ export async function processMetaMessengerWebhookPayload(
           conv.processingStep = code;
           conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInboxMerged(inbox);
+          if (code === 'ai_paused') {
+            const lastCustomer = [...conv.messages].reverse().find((m) => m.senderType === 'customer');
+            await notifyStoreHumanNeeded({
+              businessId,
+              conversationId: conv.id,
+              customerName: conv.customerName,
+              reason: 'ai_paused',
+              messageId: lastCustomer?.id,
+            }).catch(() => {});
+          }
             summary.skipReason = skipReason;
             summary.aiRepliesSkipped += 1;
             await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: code });
@@ -1800,6 +1831,9 @@ export async function processMetaMessengerWebhookPayload(
           conv.processingStep = code;
           conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInboxMerged(inbox);
+          if (/quota|حد|daily|limit/i.test(`${subscriptionCheck.reasonCode || ''} ${detail}`)) {
+            await notifyStoreAiQuota({ businessId, reason: detail }).catch(() => {});
+          }
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
           summary.skipReason = conv.lastError;
@@ -1965,6 +1999,17 @@ export async function processMetaMessengerWebhookPayload(
           conv.processingStep = 'ai_failed';
           conv.processingUpdatedAt = new Date().toISOString();
           await saveBusinessMessengerInboxMerged(inbox);
+          await notifyStoreReplyFailed({
+            businessId,
+            conversationId: conv.id,
+            customerName: conv.customerName,
+            code: 'ai_provider_failed',
+            detail,
+            messageId: conv.messages[conv.messages.length - 1]?.id,
+          }).catch(() => {});
+          if (/quota|حد|daily|limit/i.test(detail)) {
+            await notifyStoreAiQuota({ businessId, reason: detail }).catch(() => {});
+          }
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
           // 'failed' lets a later Meta retry try the reply again (no send happened).
@@ -2201,6 +2246,16 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.processingStep = code;
     conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInboxMerged(inbox);
+    if (code === 'ai_paused') {
+      const lastCustomer = [...conv.messages].reverse().find((m) => m.senderType === 'customer');
+      await notifyStoreHumanNeeded({
+        businessId: params.businessId,
+        conversationId: conv.id,
+        customerName: conv.customerName,
+        reason: 'ai_paused',
+        messageId: lastCustomer?.id,
+      }).catch(() => {});
+    }
     return { ok: false, error: skipReason, conversation: conv };
   }
 
@@ -2214,6 +2269,9 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.processingStep = code;
     conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInboxMerged(inbox);
+    if (/quota|حد|daily|limit/i.test(`${subscriptionCheck.reasonCode || ''} ${detail}`)) {
+      await notifyStoreAiQuota({ businessId: params.businessId, reason: detail }).catch(() => {});
+    }
     return { ok: false, error: message, conversation: conv };
   }
 
@@ -2347,6 +2405,17 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.processingError = err;
     conv.processingUpdatedAt = new Date().toISOString();
     await saveBusinessMessengerInboxMerged(inbox);
+    await notifyStoreReplyFailed({
+      businessId: params.businessId,
+      conversationId: conv.id,
+      customerName: conv.customerName,
+      code: 'ai_provider_failed',
+      detail: err,
+      messageId: conv.messages[lastCustomerIndex]?.id,
+    }).catch(() => {});
+    if (/quota|حد|daily|limit/i.test(err)) {
+      await notifyStoreAiQuota({ businessId: params.businessId, reason: err }).catch(() => {});
+    }
     return { ok: false, error: err, conversation: conv };
   }
 

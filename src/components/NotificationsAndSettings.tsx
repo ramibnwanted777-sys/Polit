@@ -15,10 +15,16 @@ import type {
   Currency,
   Language,
   NavSectionId,
+  NotificationItem,
   TeamRole,
   ThemeMode,
   UiMode,
 } from '../shared/types';
+import {
+  loadNotificationPrefs,
+  saveNotificationPrefs,
+  type NotificationPrefs,
+} from '../shared/notificationPrefs';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
 import { validateStoreBasics } from '../shared/storeProfile';
@@ -37,6 +43,7 @@ interface NotificationsPageProps {
   workspace: WorkspaceState;
   language: Language;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
+  onOpenNotification?: (notification: NotificationItem) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -45,11 +52,13 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   workspace,
   language,
   onUpdateWorkspace,
+  onOpenNotification,
   onStartTour,
   onToast,
 }) => {
   const t = getTranslations(language);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [prefs, setPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
 
   const items = workspace.notifications.filter((n) =>
     filter === 'unread' ? !n.read : true
@@ -73,23 +82,35 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
     }
   };
 
-  const requestBrowserNotifications = async () => {
-    if (typeof Notification === 'undefined') {
-      onToast('Browser notifications unavailable.', 'info');
-      return;
+  const updatePrefs = async (next: NotificationPrefs) => {
+    if (next.browserPush) {
+      if (typeof Notification === 'undefined') {
+        onToast('Browser notifications unavailable.', 'info');
+        setPrefs({ ...next, browserPush: false });
+        saveNotificationPrefs({ ...next, browserPush: false });
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        onToast(
+          language === 'ar'
+            ? 'تم رفض إذن إشعارات المتصفح. فعّله من إعدادات المتصفح.'
+            : 'Browser notification permission was not granted.',
+          'info'
+        );
+        setPrefs({ ...next, browserPush: false });
+        saveNotificationPrefs({ ...next, browserPush: false });
+        return;
+      }
     }
-    const perm = await Notification.requestPermission();
-    onToast(
-      perm === 'granted'
-        ? language === 'ar'
-          ? 'تم تفعيل إشعارات المتصفح.'
-          : 'Browser notifications enabled.'
-        : language === 'ar'
-        ? 'تم رفض إذن إشعارات المتصفح.'
-        : 'Browser notification permission not granted.',
-      perm === 'granted' ? 'success' : 'info'
-    );
+    setPrefs(next);
+    saveNotificationPrefs(next);
+    if (next.browserPush) {
+      onToast(language === 'ar' ? 'تم تفعيل إشعارات المتصفح.' : 'Browser notifications enabled.', 'success');
+    }
   };
+
+  const requestBrowserNotifications = () => void updatePrefs({ ...prefs, browserPush: !prefs.browserPush });
 
   return (
     <div className="space-y-6">
@@ -128,6 +149,21 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
         </div>
       </div>
 
+      <Card padding="md" className="space-y-1">
+        <ToggleSwitch
+          checked={prefs.sound}
+          onChange={(next) => void updatePrefs({ ...prefs, sound: next })}
+          label={language === 'ar' ? 'صوت تنبيه' : 'Notification sound'}
+          description={language === 'ar' ? 'تشغيل صوت قصير عند وصول إشعار جديد.' : 'Play a short sound when a new notification arrives.'}
+        />
+        <ToggleSwitch
+          checked={prefs.browserPush}
+          onChange={(next) => void updatePrefs({ ...prefs, browserPush: next })}
+          label={language === 'ar' ? 'إشعارات المتصفح' : 'Browser push notifications'}
+          description={language === 'ar' ? 'إظهار إشعار من المتصفح عند وصول تنبيه جديد. يمكنك إيقافه في أي وقت.' : 'Show a browser notification for new alerts. You can turn it off at any time.'}
+        />
+      </Card>
+
       <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full sm:w-fit">
         <button
           type="button"
@@ -157,7 +193,12 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
         ) : (
           items.map((n) => (
             <Card key={n.id} padding="md" className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div>
+              <button
+                type="button"
+                onClick={() => onOpenNotification?.(n)}
+                className="text-start flex-1 cursor-pointer"
+                title={language === 'ar' ? 'فتح العنصر المرتبط' : 'Open related item'}
+              >
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
                     {n.title}
@@ -165,8 +206,17 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   {!n.read && <StatusLabel label={language === 'ar' ? 'جديد' : 'New'} tone="accent" />}
                 </div>
                 <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">{n.body}</p>
-              </div>
+              </button>
               <div className="flex items-center gap-2 shrink-0">
+                {onOpenNotification && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onOpenNotification(n)}
+                  >
+                    {language === 'ar' ? 'فتح' : 'Open'}
+                  </Button>
+                )}
                 {!n.read && (
                   <Button
                     size="sm"

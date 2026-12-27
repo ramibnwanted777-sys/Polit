@@ -8,6 +8,7 @@ export interface TranslationBundle {
     inbox: string;
     ai_employee: string;
     orders: string;
+    order_drafts: string;
     products: string;
     customers: string;
     automations: string;
@@ -94,6 +95,7 @@ const AR: TranslationBundle = {
     inbox: 'صندوق الرسائل الموحّد',
     ai_employee: 'الموظف الذكي',
     orders: 'الطلبات',
+    order_drafts: 'مسودات الطلبات',
     products: 'المنتجات والمخزون',
     customers: 'العملاء (CRM)',
     automations: 'الأتمتة',
@@ -209,6 +211,7 @@ const FR: TranslationBundle = {
     inbox: 'Boîte unifiée',
     ai_employee: 'Employé IA',
     orders: 'Commandes',
+    order_drafts: 'Brouillons de commandes',
     products: 'Produits & Stock',
     customers: 'Clients (CRM)',
     automations: 'Automatisations',
@@ -324,6 +327,7 @@ const EN: TranslationBundle = {
     inbox: 'Unified Inbox',
     ai_employee: 'AI Employee',
     orders: 'Orders',
+    order_drafts: 'Order Drafts',
     products: 'Products',
     customers: 'Customers',
     automations: 'Automations',

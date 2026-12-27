@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Cpu,
   Globe,
@@ -41,6 +42,7 @@ import type {
   Customer,
   Language,
   NavSectionId,
+  NotificationItem,
   Order,
   Product,
   ThemeMode,
@@ -82,6 +84,12 @@ import { OverviewPage } from './components/OverviewPage';
 import { InboxPage } from './components/InboxPage';
 import { AiEmployeePage } from './components/AiEmployeePage';
 import { OrdersPage } from './components/OrdersPage';
+import { OrderDraftsPage } from './components/OrderDraftsPage';
+import {
+  loadNotificationPrefs,
+  NOTIF_PREFS_EVENT,
+  type NotificationPrefs,
+} from './shared/notificationPrefs';
 import { ProductsPage } from './components/ProductsPage';
 import { CustomersPage } from './components/CustomersPage';
 import { AutomationsPage } from './components/AutomationsPage';
@@ -477,6 +485,10 @@ export function AppContent() {
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [focusConversationId, setFocusConversationId] = useState<string | undefined>();
+  const [focusOrderId, setFocusOrderId] = useState<string | undefined>();
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
+  const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -1523,6 +1535,9 @@ export function AppContent() {
                     category: (n.category as WorkspaceState['notifications'][number]['category']) || 'subscription',
                     read: Boolean(n.read),
                     createdAt: String(n.createdAt || new Date().toISOString()),
+                    targetSection: n.targetSection as WorkspaceState['notifications'][number]['targetSection'],
+                    targetId: typeof n.targetId === 'string' ? n.targetId : undefined,
+                    dedupeKey: typeof n.dedupeKey === 'string' ? n.dedupeKey : undefined,
                   });
                 }
               }
@@ -1632,6 +1647,176 @@ export function AppContent() {
     []
   );
 
+  const openNotification = useCallback((n: NotificationItem) => {
+    const id = n.targetId || undefined;
+    const fallbackSection: NavSectionId =
+      n.category === 'order_draft'
+        ? 'order_drafts'
+        : n.category === 'customer' || n.category === 'message'
+        ? 'inbox'
+        : n.category === 'low_stock'
+        ? 'products'
+        : n.category === 'ai_quota'
+        ? 'ai_employee'
+        : n.category === 'integration'
+        ? 'integrations'
+        : 'notifications';
+    const target = n.targetSection || fallbackSection;
+    if (target === 'inbox' && id) setFocusConversationId(id);
+    if ((target === 'order_drafts' || target === 'orders') && id) setFocusOrderId(id);
+    setActiveSection(target);
+    setShowOnboarding(false);
+    setWorkspace((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((item) =>
+        item.id === n.id ? { ...item, read: true } : item
+      ),
+    }));
+    if (n.id.startsWith('notif_')) {
+      void (async () => {
+        try {
+          const headers = await getFirebaseAuthHeaders();
+          if (!headers.Authorization) return;
+          await fetch('/api/notifications/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ businessId: workspace.business.id, id: n.id }),
+          });
+        } catch {
+          // Read state will resync on the next poll.
+        }
+      })();
+    }
+  }, [workspace.business.id]);
+
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationPrefs>).detail;
+      setNotifPrefs(detail || loadNotificationPrefs());
+    };
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationItem>).detail;
+      if (detail) openNotification(detail);
+    };
+    window.addEventListener(NOTIF_PREFS_EVENT, onPrefs);
+    window.addEventListener('orderpilot:open-notification', onOpen);
+    return () => {
+      window.removeEventListener(NOTIF_PREFS_EVENT, onPrefs);
+      window.removeEventListener('orderpilot:open-notification', onOpen);
+    };
+  }, [openNotification]);
+
+  // Sound + browser push for newly arrived unread notifications (deduplicated by id).
+  useEffect(() => {
+    const unread = workspace.notifications.filter((n) => !n.read);
+    if (seenNotificationIdsRef.current === null) {
+      seenNotificationIdsRef.current = new Set(unread.map((n) => n.id));
+      return;
+    }
+    const fresh = unread.filter((n) => !seenNotificationIdsRef.current!.has(n.id));
+    if (fresh.length === 0) return;
+    for (const n of fresh) seenNotificationIdsRef.current!.add(n.id);
+    if (notifPrefs.sound && typeof window !== 'undefined') {
+      try {
+        const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtor) {
+          const ctx = new AudioCtor();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.frequency.setValueAtTime(1175, ctx.currentTime + 0.12);
+          gain.gain.setValueAtTime(0.15, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.36);
+          window.setTimeout(() => void ctx.close().catch(() => {}), 600);
+        }
+      } catch {
+        // Audio is optional and can be blocked by browser autoplay rules.
+      }
+    }
+    if (
+      notifPrefs.browserPush &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      for (const n of fresh.slice(0, 3)) {
+        try {
+          const push = new Notification(n.title, { body: n.body, tag: n.id });
+          push.onclick = () => {
+            window.focus();
+            window.dispatchEvent(new CustomEvent('orderpilot:open-notification', { detail: n }));
+            push.close();
+          };
+        } catch {
+          // Browser push may be unavailable (for example iOS Safari).
+        }
+      }
+    }
+  }, [workspace.notifications, notifPrefs]);
+
+  // Poll server notifications while the page is visible so new drafts/failures appear live.
+  useEffect(() => {
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id || workspace.business.id === 'pending_store') return;
+    const poll = async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!Array.isArray(data.notifications)) return;
+        const incoming: NotificationItem[] = data.notifications
+          .filter((n: { id?: string; title?: string }) => n && n.id && n.title)
+          .map((n: Record<string, unknown>) => ({
+            id: String(n.id),
+            businessId: workspace.business.id,
+            title: String(n.title),
+            body: String(n.body || ''),
+            category: (n.category as NotificationItem['category']) || 'subscription',
+            read: Boolean(n.read),
+            createdAt: String(n.createdAt || new Date().toISOString()),
+            targetSection: n.targetSection as NotificationItem['targetSection'],
+            targetId: typeof n.targetId === 'string' ? n.targetId : undefined,
+            dedupeKey: typeof n.dedupeKey === 'string' ? n.dedupeKey : undefined,
+          }));
+        setWorkspace((prev) => {
+          if (prev.business.id !== workspace.business.id) return prev;
+          const byId = new Map(prev.notifications.map((n) => [n.id, n]));
+          let changed = false;
+          for (const n of incoming) {
+            const existing = byId.get(n.id);
+            if (!existing) {
+              byId.set(n.id, n);
+              changed = true;
+            } else if (existing.read !== n.read) {
+              byId.set(n.id, { ...existing, read: n.read });
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          return {
+            ...prev,
+            notifications: Array.from(byId.values()).sort(
+              (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+            ),
+          };
+        });
+      } catch {
+        // Retry on next interval.
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void poll();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [mode, hasCloudUser, workspace?.business?.id, getIdToken]);
+
   const uiMode: UiMode = workspace.business.uiMode || 'simple';
 
   const simpleModeSections: NavSectionId[] = [
@@ -1639,6 +1824,7 @@ export function AppContent() {
     'setup_assistant',
     'inbox',
     'orders',
+    'order_drafts',
     'products',
     'ai_employee',
     'integrations',
@@ -1658,6 +1844,13 @@ export function AppContent() {
     const pendingOrders = workspace.orders.filter(
       (o) => o.status === 'ready_for_approval' || o.status === 'new'
     ).length;
+    const pendingDrafts = workspace.orders.filter(
+      (o) =>
+        o.status === 'ready_for_approval' ||
+        o.status === 'new' ||
+        o.status === 'collecting_info' ||
+        o.status === 'awaiting_confirmation'
+    ).length;
 
     const items: {
       id: NavSectionId;
@@ -1669,6 +1862,7 @@ export function AppContent() {
       { id: 'setup_assistant', label: t.nav.setup_assistant, icon: <Wand2 className="w-[18px] h-[18px]" /> },
       { id: 'inbox', label: t.nav.inbox, icon: <Inbox className="w-[18px] h-[18px]" />, badge: unreadInbox },
       { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
+      { id: 'order_drafts', label: t.nav.order_drafts, icon: <ClipboardList className="w-[18px] h-[18px]" />, badge: pendingDrafts },
       { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
       { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
       { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
@@ -2461,6 +2655,7 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   isCloudAuth={mode === 'cloud'}
+                  initialConversationId={focusConversationId}
                   getIdToken={getIdToken}
                   onRefreshInbox={refreshMessengerLiveState}
                   onUpdateWorkspace={updateWorkspace}
@@ -2484,6 +2679,24 @@ export function AppContent() {
                   language={language}
                   isCloudAuth={mode === 'cloud'}
                   onUpdateWorkspace={updateWorkspace}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
+              {activeSection === 'order_drafts' && (
+                <OrderDraftsPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  getIdToken={getIdToken}
+                  focusOrderId={focusOrderId}
+                  onUpdateWorkspace={updateWorkspace}
+                  onOpenConversation={(conversationId) => {
+                    setFocusConversationId(conversationId);
+                    setActiveSection('inbox');
+                    setShowOnboarding(false);
+                  }}
+                  onNavigateOrders={() => setActiveSection('orders')}
                   onStartTour={setActiveTour}
                   onToast={showToast}
                 />
@@ -2590,6 +2803,7 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   onUpdateWorkspace={updateWorkspace}
+                  onOpenNotification={openNotification}
                   onStartTour={setActiveTour}
                   onToast={showToast}
                 />

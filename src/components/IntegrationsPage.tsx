@@ -125,12 +125,12 @@ const CHANNEL_META: Record<
     title: 'Facebook Messenger',
     subtitle: 'Meta OAuth · Messenger API',
     accountLabel: { ar: 'صفحة فيسبوك المربوطة', fr: 'Page Facebook connectée', en: 'Connected Facebook Page' },
-    connectLabel: { ar: 'ربط صفحة فيسبوك', fr: 'Connecter une Page Facebook', en: 'Connect Facebook Page' },
-    reconnectLabel: { ar: 'إعادة ربط صفحة فيسبوك', fr: 'Reconnecter la Page Facebook', en: 'Reconnect Facebook Page' },
+    connectLabel: { ar: 'ربط صفحتي', fr: 'Connecter ma Page', en: 'Connect my Page' },
+    reconnectLabel: { ar: 'إعادة ربط صفحتي', fr: 'Reconnecter ma Page', en: 'Reconnect my Page' },
     note: {
-      ar: 'يتصل عبر OAuth الرسمي بصفحتك. يتطلب صلاحيات pages_show_list وpages_messaging وpages_manage_metadata وpages_read_engagement.',
-      fr: 'Connexion OAuth officielle à votre Page. Nécessite pages_show_list, pages_messaging, pages_manage_metadata et pages_read_engagement.',
-      en: 'Official OAuth connection to your Page. Requires pages_show_list, pages_messaging, pages_manage_metadata, and pages_read_engagement.',
+      ar: 'اضغط «ربط صفحتي» فقط: تسجل الدخول في نافذة Meta الرسمية وتختار الصفحة. الصلاحيات المطلوبة: pages_show_list وpages_messaging وpages_manage_metadata وpages_read_engagement وbusiness_management.',
+      fr: 'Cliquez seulement sur « Connecter ma Page » : connectez-vous dans la fenêtre Meta officielle et choisissez votre Page. Permissions : pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement et business_management.',
+      en: 'Just click “Connect my Page”: sign in inside the official Meta window and pick your Page. Permissions: pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement, and business_management.',
     },
   },
   instagram: {
@@ -185,6 +185,12 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [selectingAccount, setSelectingAccount] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [connectTestResult, setConnectTestResult] = useState<{
+    ok: boolean;
+    channel?: MetaChannel;
+    accountName?: string;
+    error?: string;
+  } | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPageName, setManualPageName] = useState('');
@@ -716,6 +722,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
 
     setOauthError(null);
+    setConnectTestResult(null);
     setOauthConnecting(channel);
     pendingOAuthChannelRef.current = channel;
     try {
@@ -801,6 +808,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         ok?: boolean;
         error?: string;
         integration?: Partial<ChannelIntegration>;
+        test?: { ok?: boolean; accountName?: string; error?: string };
       };
 
       if (!res.ok || !data.ok || !data.integration) {
@@ -814,6 +822,13 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       }
 
       applyServerIntegration(pickerChannel, data.integration);
+      const test = data.test || { ok: false, error: 'Test result missing.' };
+      setConnectTestResult({
+        ok: Boolean(test.ok),
+        channel: pickerChannel,
+        accountName: test.accountName || data.integration.accountName,
+        error: test.error,
+      });
       pendingOAuthSessionKeyRef.current = null;
       setPickerOpen(false);
       setAvailableAccounts([]);
@@ -1328,6 +1343,36 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </div>
       )}
 
+      {connectTestResult && (
+        <div
+          role="status"
+          className={`rounded-xl border px-4 py-3 text-xs flex items-start gap-2.5 ${
+            connectTestResult.ok
+              ? 'border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-[#15803D] dark:text-[#4ADE80]'
+              : 'border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-[#E5484D]'
+          }`}
+        >
+          {connectTestResult.ok ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <div className="flex-1">
+            {connectTestResult.ok
+              ? tx(
+                  `الربط ناجح والاختبار أخضر: ${connectTestResult.accountName || 'الصفحة'} جاهزة لاستقبال الرسائل.`,
+                  `Connexion et test réussis : ${connectTestResult.accountName || 'Page'} est prête.`,
+                  `Connection and test passed: ${connectTestResult.accountName || 'Page'} is ready.`
+                )
+              : tx(
+                  `الربط يحتاج إصلاحاً (أحمر): ${connectTestResult.error || 'فشل الاختبار'}`,
+                  `Connexion à corriger (rouge) : ${connectTestResult.error || 'test échoué'}`,
+                  `Connection needs a fix (red): ${connectTestResult.error || 'test failed'}`
+                )}
+          </div>
+        </div>
+      )}
+
       <div className="rounded-xl border border-[#7C3AED]/25 bg-[#F5F3FF] dark:bg-[#7C3AED]/10 px-4 py-3 text-xs text-[#172033] dark:text-[#F8FAFC] leading-relaxed">
         {tx(
           'طريقة الربط سهلة ولا تحتاج أي أكواد: اضغط زر «ربط صفحة فيسبوك» (أو إنستغرام / واتساب)، سجّل الدخول بحسابك على فيسبوك داخل نافذة Meta الرسمية، ثم اختر صفحتك واضغط السماح. تتم العملية كلها من Meta مباشرة.',
@@ -1788,17 +1833,19 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                       {tx('خيارات متقدمة (ربط يدوي وتشخيص)', 'Options avancées (connexion manuelle & diagnostic)', 'Advanced (manual connect & diagnostics)')}
                     </summary>
                     <div className="flex flex-wrap gap-2 pt-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
-                        onClick={() => {
-                          setManualError(null);
-                          setManualOpen(true);
-                        }}
-                      >
-                        {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
-                      </Button>
+                      {isPlatformAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
+                          onClick={() => {
+                            setManualError(null);
+                            setManualOpen(true);
+                          }}
+                        >
+                          {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
+                        </Button>
+                      )}
                       {isPlatformAdmin && (
                         <Button
                           size="sm"
