@@ -15,7 +15,7 @@ export type BusinessAiProviderId =
 
 export const BUSINESS_AI_DEFAULT_MODELS: Record<BusinessAiProviderId, string> = {
   openrouter: 'openrouter/free',
-  groq: 'llama-3.3-70b-versatile',
+  groq: 'openai/gpt-oss-120b',
   deepseek: 'deepseek-chat',
   nvidia: 'meta/llama-3.3-70b-instruct',
   custom: '',

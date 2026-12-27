@@ -7,6 +7,7 @@ import {
   isModelUnavailableDetail,
   isRetiredVirtualModelId,
   MODEL_UNAVAILABLE_COOLDOWN_MS,
+  detectProviderFromApiKey,
   selectPlatformProviderRoute,
   type PlatformProviderCandidate,
 } from '../shared/aiRouter';
@@ -171,8 +172,9 @@ function defaultProviders(): StoredPlatformProvider[] {
       enabled: true,
       paused: false,
       priority: 1,
-      selectedModel: 'llama-3.3-70b-versatile',
+      selectedModel: 'openai/gpt-oss-120b',
       availableModels: [
+        { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq)', isFree: true },
         { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', isFree: true },
       ],
       managedViaEnv: true,
@@ -298,19 +300,49 @@ function migrateLegacyProviderOrder(providers: StoredPlatformProvider[]): {
   return { providers, changed: true };
 }
 
+const PREFERRED_GROQ_MODEL = 'openai/gpt-oss-120b';
+const LEGACY_DEFAULT_GROQ_MODELS = new Set([
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'llama-3.3-70b-specdec',
+]);
+
+/** Moves seeded Groq providers from the old Llama default to GPT-OSS 120B. */
+function migratePreferredGroqModel(providers: StoredPlatformProvider[]): {
+  providers: StoredPlatformProvider[];
+  changed: boolean;
+} {
+  let changed = false;
+  const now = new Date().toISOString();
+  for (const p of providers) {
+    if (p.providerId !== 'groq') continue;
+    if (!LEGACY_DEFAULT_GROQ_MODELS.has(p.selectedModel)) continue;
+    p.selectedModel = PREFERRED_GROQ_MODEL;
+    if (!p.availableModels.some((m) => m.id === PREFERRED_GROQ_MODEL)) {
+      p.availableModels.unshift({ id: PREFERRED_GROQ_MODEL, name: 'GPT-OSS 120B (Groq)', isFree: true });
+    }
+    p.updatedAt = now;
+    changed = true;
+  }
+  return { providers, changed };
+}
+
 async function loadPlatformProviders(): Promise<StoredPlatformProvider[]> {
   if (providersCache && Date.now() < providersCache.expiresAt) {
     return providersCache.data.map((p) => ({ ...p }));
   }
   const rows = await listServerCollection<StoredPlatformProvider>(PLATFORM_PROVIDERS_COLLECTION);
   if (rows.length > 0) {
-    const migrated = migrateLegacyProviderOrder(rows.map((r) => r.data));
-    if (migrated.changed) {
+    const migratedOrder = migrateLegacyProviderOrder(rows.map((r) => r.data));
+    const migratedModel = migratePreferredGroqModel(migratedOrder.providers);
+    const changed = migratedOrder.changed || migratedModel.changed;
+    if (changed) {
       await Promise.all(
-        migrated.providers.map((p) => setServerDoc(PLATFORM_PROVIDERS_COLLECTION, p.id, p))
+        migratedOrder.providers.map((p) => setServerDoc(PLATFORM_PROVIDERS_COLLECTION, p.id, p))
       );
     }
-    const sorted = migrated.providers.sort((a, b) => a.priority - b.priority);
+    const sorted = migratedOrder.providers.sort((a, b) => a.priority - b.priority);
     providersCache = { expiresAt: Date.now() + CACHE_TTL_MS, data: sorted };
     return sorted.map((p) => ({ ...p }));
   }
@@ -1050,6 +1082,7 @@ export async function upsertAdminPlatformProvider(input: {
   apiKey?: string;
   endpointUrl?: string;
   capabilities?: AiProviderCapability[];
+  availableModels?: AiProviderModel[];
   enabled?: boolean;
   paused?: boolean;
 }): Promise<{ ok: boolean; provider?: AdminPlatformProvider; error?: string }> {
@@ -1071,11 +1104,13 @@ export async function upsertAdminPlatformProvider(input: {
       : id === 'gemini'
       ? 'gemini-2.5-flash'
       : id === 'groq'
-      ? 'llama-3.3-70b-versatile'
+      ? PREFERRED_GROQ_MODEL
       : id === 'deepseek'
       ? 'deepseek-chat'
       : id === 'nvidia'
       ? 'meta/llama-3.3-70b-instruct'
+      : id === 'anthropic'
+      ? 'claude-sonnet-4-5'
       : 'llama3.2');
 
   const chosenModel = input.selectedModel?.trim() || (existing ? existing.selectedModel : '');
@@ -1111,7 +1146,19 @@ export async function upsertAdminPlatformProvider(input: {
       existing.priority = input.priority;
     }
     existing.selectedModel = resolvedModel;
-    if (!existing.availableModels.some((m) => m.id === resolvedModel)) {
+    if (Array.isArray(input.availableModels) && input.availableModels.length > 0) {
+      const seen = new Set<string>();
+      const nextModels: AiProviderModel[] = [];
+      for (const m of input.availableModels) {
+        if (!m?.id || seen.has(m.id)) continue;
+        seen.add(m.id);
+        nextModels.push(m);
+      }
+      if (!seen.has(resolvedModel)) {
+        nextModels.unshift({ id: resolvedModel, name: resolvedModel, isFree: input.providerId !== 'anthropic' && input.providerId !== 'deepseek' });
+      }
+      existing.availableModels = nextModels;
+    } else if (!existing.availableModels.some((m) => m.id === resolvedModel)) {
       existing.availableModels.unshift({
         id: resolvedModel,
         name: resolvedModel,
@@ -1167,9 +1214,15 @@ export async function upsertAdminPlatformProvider(input: {
     paused: input.paused ?? false,
     priority: nextPriority,
     selectedModel: resolvedModel,
-    availableModels: [
-      { id: resolvedModel, name: resolvedModel, isFree: input.providerId !== 'deepseek' },
-    ],
+    availableModels:
+      Array.isArray(input.availableModels) && input.availableModels.length > 0
+        ? input.availableModels.some((m) => m.id === resolvedModel)
+          ? input.availableModels
+          : [
+              { id: resolvedModel, name: resolvedModel, isFree: input.providerId !== 'anthropic' && input.providerId !== 'deepseek' },
+              ...input.availableModels,
+            ]
+        : [{ id: resolvedModel, name: resolvedModel, isFree: input.providerId !== 'deepseek' }],
     encryptedKey: suppliedKey ? await encryptSecret(suppliedKey) : undefined,
     managedViaEnv: !suppliedKey && isProviderEnvConfigured(input.providerId),
     endpointUrl:
@@ -1188,6 +1241,229 @@ export async function upsertAdminPlatformProvider(input: {
 
   await savePlatformProvider(created);
   return { ok: true, provider: await toAdminView(created) };
+}
+
+export type AutoAddProviderStatus = 'green' | 'red' | 'needs_choice';
+
+export interface AutoAddProviderResult {
+  ok: boolean;
+  status: AutoAddProviderStatus;
+  messageAr: string;
+  providerId?: AiProviderId;
+  model?: string;
+  availableModelsCount?: number;
+  testedModels?: number;
+  candidates?: AiProviderId[];
+  provider?: AdminPlatformProvider;
+  error?: string;
+  detected?: ReturnType<typeof detectProviderFromApiKey>;
+}
+
+function providerLabelAr(providerId: AiProviderId): string {
+  switch (providerId) {
+    case 'groq':
+      return 'Groq';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'gemini':
+      return 'Google Gemini';
+    case 'nvidia':
+      return 'NVIDIA';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'deepseek':
+      return 'DeepSeek';
+    default:
+      return providerId;
+  }
+}
+
+/**
+ * Adds a platform provider from only an API key: detects the provider from the
+ * key prefix (never by probing several companies), lists its models from that
+ * one provider, tests them, and saves the first working model.
+ */
+export async function autoAddAdminProviderFromKey(params: {
+  apiKey: string;
+  providerId?: string;
+  name?: string;
+}): Promise<AutoAddProviderResult> {
+  const apiKey = (params.apiKey || '').trim();
+  if (apiKey.length < 8) {
+    return { ok: false, status: 'red', messageAr: '❌ المفتاح قصير جداً أو غير صالح.' };
+  }
+  const detection = detectProviderFromApiKey(apiKey);
+  const supported: AiProviderId[] = ['groq', 'openrouter', 'gemini', 'nvidia', 'anthropic', 'deepseek'];
+  const requested = (params.providerId || '').trim() as AiProviderId | '';
+
+  if (!requested) {
+    if (detection.ambiguous) {
+      return {
+        ok: false,
+        status: 'needs_choice',
+        detected: detection,
+        candidates: detection.candidates,
+        messageAr:
+          '⚠️ المفتاح يبدأ بـ sk- ولا يكفي لتحديد المزود. اختر المزود أولاً: OpenRouter أو Anthropic أو DeepSeek. لن يتم إرسال المفتاح لأي شركة قبل اختيارك.',
+      };
+    }
+    if (!detection.providerId) {
+      return {
+        ok: false,
+        status: 'needs_choice',
+        detected: detection,
+        candidates: supported,
+        messageAr: '⚠️ لم أتعرف على نوع المزود من شكل المفتاح. اختر المزود ثم أعد المحاولة.',
+      };
+    }
+  }
+
+  const providerId = (requested || detection.providerId) as AiProviderId;
+  if (!supported.includes(providerId)) {
+    return {
+      ok: false,
+      status: 'red',
+      messageAr: `❌ المزود "${providerId}" غير مدعوم للإضافة التلقائية.`,
+      detected: detection,
+      candidates: supported,
+    };
+  }
+  // A clear prefix belongs to one company only. Never send it to another one.
+  if (detection.providerId && detection.providerId !== providerId) {
+    return {
+      ok: false,
+      status: 'red',
+      messageAr: `❌ المفتاح يخص ${providerLabelAr(detection.providerId)}، ولا يمكن إرساله إلى ${providerLabelAr(providerId)}.`,
+      detected: detection,
+      providerId,
+    };
+  }
+  if (detection.ambiguous && !detection.candidates.includes(providerId)) {
+    return {
+      ok: false,
+      status: 'red',
+      messageAr: `❌ اختر واحداً من المزودين المقترحين لهذا المفتاح: ${detection.candidates.map(providerLabelAr).join('، ')}.`,
+      detected: detection,
+      providerId,
+      candidates: detection.candidates,
+    };
+  }
+
+  const label = providerLabelAr(providerId);
+  const discovery = await discoverFreeModels('platform', providerId, undefined, apiKey);
+  const discoveryError = discovery.ok ? '' : discovery.errorMessage || 'فشل جلب قائمة النماذج.';
+  if (
+    !discovery.ok &&
+    /HTTP 401|HTTP 403|rejected the API key|denied access|authentication/i.test(discoveryError)
+  ) {
+    return {
+      ok: false,
+      status: 'red',
+      detected: detection,
+      providerId,
+      messageAr: `❌ ${label}: المفتاح غير صالح أو مرفوض. ${discoveryError}`,
+      error: discoveryError,
+    };
+  }
+
+  const discoveredIds = (discovery.models || []).map((m) => m.id).filter(Boolean);
+  const preferred: string[] =
+    providerId === 'groq'
+      ? [PREFERRED_GROQ_MODEL, ...discoveredIds]
+      : providerId === 'gemini'
+      ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', ...discoveredIds]
+      : providerId === 'openrouter'
+      ? ['openrouter/free', ...discoveredIds]
+      : providerId === 'nvidia'
+      ? [PREFERRED_GROQ_MODEL, 'meta/llama-3.3-70b-instruct', ...discoveredIds]
+      : [...discoveredIds];
+  const candidates: string[] = [];
+  for (const id of preferred) {
+    if (!id || candidates.includes(id)) continue;
+    if (!isModelAllowedFree(providerId, id)) continue;
+    candidates.push(id);
+    if (candidates.length >= 6) break;
+  }
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      status: 'red',
+      detected: detection,
+      providerId,
+      messageAr: `❌ ${label}: لم أجد نماذج قابلة للفحص. ${discoveryError}`,
+      error: discoveryError || 'no_models',
+    };
+  }
+
+  let workingModel: string | undefined;
+  const failures: string[] = [];
+  let tested = 0;
+  for (const model of candidates) {
+    tested += 1;
+    const res = await invokeProviderChat({
+      businessId: 'platform',
+      providerId,
+      model,
+      systemInstruction: 'Reply with a single short word: OK.',
+      userPrompt: 'Connection health check.',
+      overrideApiKey: apiKey,
+      maxRetries: 0,
+    });
+    if (res.ok && res.text) {
+      workingModel = model;
+      break;
+    }
+    failures.push(`${model}: ${res.errorMessage || 'failed'}`);
+    if (res.errorClass === 'AUTH_ERROR' || res.errorClass === 'PERMISSION_ERROR') break;
+  }
+
+  if (!workingModel) {
+    const detail = failures[0] || discoveryError || 'كل النماذج فشلت.';
+    return {
+      ok: false,
+      status: 'red',
+      detected: detection,
+      providerId,
+      testedModels: tested,
+      messageAr: `❌ فشلت إضافة ${label}. لم يعمل أي نموذج (تم فحص ${tested}). ${detail}`,
+      error: detail,
+    };
+  }
+
+  const modelsForStore: AiProviderModel[] =
+    (discovery.models || []).length > 0
+      ? discovery.models
+      : [{ id: workingModel, name: workingModel, isFree: providerId !== 'anthropic' }];
+  const saved = await upsertAdminPlatformProvider({
+    providerId,
+    name: (params.name || '').trim() || `Platform ${label}`,
+    selectedModel: workingModel,
+    apiKey,
+    enabled: true,
+    availableModels: modelsForStore,
+  });
+  if (!saved.ok || !saved.provider) {
+    return {
+      ok: false,
+      status: 'red',
+      detected: detection,
+      providerId,
+      model: workingModel,
+      messageAr: `❌ فشل حفظ ${label}: ${saved.error || 'خطأ غير معروف.'}`,
+      error: saved.error,
+    };
+  }
+  return {
+    ok: true,
+    status: 'green',
+    detected: detection,
+    providerId,
+    model: workingModel,
+    availableModelsCount: modelsForStore.length,
+    testedModels: tested,
+    provider: saved.provider,
+    messageAr: `✅ تمت إضافة ${label} بنجاح. النموذج العامل: ${workingModel} (قائمة النماذج: ${modelsForStore.length}، تم فحص ${tested}).`,
+  };
 }
 
 export async function deleteAdminPlatformProvider(id: string): Promise<boolean> {
@@ -1355,6 +1631,9 @@ export function buildGroundedSystemInstruction(params: {
   visualSearchContext?: string;
   conversationMemoryContext?: string;
   autoConfirmThisReply?: boolean;
+  orderDraftSaved?: boolean;
+  orderDraftReady?: boolean;
+  conversationMemory?: unknown;
 }): string {
   const {
     language,
@@ -1368,6 +1647,8 @@ export function buildGroundedSystemInstruction(params: {
     conversationMemoryContext,
   } = params;
   const autoConfirmThisReply = params.autoConfirmThisReply === true;
+  const orderDraftSaved = params.orderDraftSaved;
+  const orderDraftReady = params.orderDraftReady;
 
   const recommendProducts = aiSettings?.recommendProducts !== false;
   const maxRecommendations = Math.max(1, Math.min(aiSettings?.maxRecommendations ?? 3, 5));
@@ -1467,18 +1748,22 @@ export function buildGroundedSystemInstruction(params: {
   return [
     `You are the AI Sales & Support Employee for "${knowledge.businessName}".`,
     autoDetect
-      ? `Language: Automatically detect the customer's language (Arabic, Algerian Darija / Arabizi, French, or English) and reply naturally in the customer's exact dialect/language or Algerian Darija; if unclear, default to ${fallbackLang}. Match the customer's script: Arabic script gets Arabic/Darija, Latin script gets French/Darija/Arabizi or English as used.`
+      ? `Language: Automatically detect the customer's language (Arabic, Algerian Darija / Arabizi, French, or English) and reply naturally in the customer's exact dialect/language or Algerian Darija; if unclear, default to ${fallbackLang}. If the customer writes Algerian Darija or Arabizi, always reply in Algerian Darija (Arabic script), never in Modern Standard Arabic and not in French unless they wrote French. Match the customer's script: Arabic script gets Arabic/Darija, Latin script gets French/Darija/Arabizi or English as used.`
       : `Language: Respond primarily in ${fallbackLang} (or Algerian Darija when the customer writes Darija) while understanding Arabic, Algerian Darija (Arabic script & Arabizi), French, and English.`,
     dialectInstruction,
     entityHints,
-    `Reply Style: Keep the reply short: 2 to 4 short lines only (never a long list or paragraph). Answer the customer's question FIRST, then ask for at most ONE missing detail at the end. If no detail is missing, do not ask a question.`,
+    `Reply Style: Keep the reply short: 2 to 4 short lines only (never a long list or paragraph). Answer the customer's question FIRST, then ask for at most ONE missing detail at the end. Ask ONE question only per reply, never two questions. If no detail is missing, do not ask a question.`,
     conversationMemoryContext
-      ? 'Memory Rule: The customer already gave the details listed in the memory above. NEVER ask again for their name, phone, wilaya, or quantity if already remembered. Only ask for ONE detail that is still missing.'
+      ? 'Memory Rule: The customer already gave the details listed in the memory above. NEVER ask again for their name, phone, wilaya, or quantity if already remembered, even if they answered earlier in Darija or with a typo. Only ask for ONE detail that is still missing.'
       : '',
     conversationMemoryContext
       ? autoConfirmThisReply
-        ? 'Order Confirmation Rule: This order is auto-confirmed. Tell the customer briefly that the order is confirmed automatically. Do not say the owner will confirm it.'
-        : 'Order Confirmation Rule: When the customer confirms the order (words like أكد / اكد / تأكيد / confirm / confirmer / valider), the order draft is created automatically. Tell the customer briefly that the order is registered and the store owner will confirm it. NEVER say the order is confirmed or approved; only the owner confirms it.'
+        ? 'Order Confirmation Rule: This order is confirmed and saved. Tell the customer briefly in Algerian Darija that the order is confirmed.'
+        : orderDraftReady === false
+        ? 'Order Saved Rule: The order draft is not complete yet. Do NOT say the order is confirmed or saved. Ask for only ONE missing detail.'
+        : orderDraftSaved === true
+        ? 'Order Saved Rule: The order draft is saved for the store owner. Tell the customer briefly in Algerian Darija that the order is registered and the store owner will confirm it. NEVER say the order is confirmed or approved; only the owner confirms it.'
+        : 'Order Saved Rule: The order draft is NOT saved right now. NEVER say the order is registered, saved, or confirmed. Apologize briefly and say you will check with the store owner.'
       : '',
     `Personality & Tone: ${buildToneInstruction(aiSettings?.tone)} Max length: ~${
       aiSettings?.maxResponseLength || 450
@@ -1561,6 +1846,10 @@ export function buildModelAttemptList(stored: {
   if (stored.providerId === 'gemini') {
     push('gemini-2.5-flash');
     push('gemini-2.5-flash-lite');
+    push(stored.selectedModel);
+  } else if (stored.providerId === 'groq') {
+    // Groq: prefer the strongest available free model first, then the stored one.
+    push(PREFERRED_GROQ_MODEL);
     push(stored.selectedModel);
   } else {
     push(stored.selectedModel);

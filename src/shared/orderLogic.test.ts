@@ -220,6 +220,15 @@ test('hasExplicitOrderConfirmation rejects unsafe phrases', () => {
   assert.equal(hasExplicitOrderConfirmation('نعم و اكد طلبيتي'), true);
 });
 
+test('hasExplicitOrderConfirmation understands Algerian Darija confirmations but not refusals', () => {
+  for (const phrase of ['هيه اكدلي الطلبية', 'واه اكدها', 'صح كونفيرمي', 'ih akedli']) {
+    assert.equal(hasExplicitOrderConfirmation(phrase), true, phrase);
+  }
+  for (const phrase of ['لا ماتأكدش', 'ماراهيش', 'ماتأكدش', 'لا', 'non', 'pas maintenant', 'هيه ماراهيش']) {
+    assert.equal(hasExplicitOrderConfirmation(phrase), false, phrase);
+  }
+});
+
 test('canAutoConfirmOrder requires a previous final summary with total', () => {
   const draft = {
     readyForApproval: true,

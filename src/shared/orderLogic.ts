@@ -353,26 +353,69 @@ export function hasFinalSummaryWithTotal(text?: string): boolean {
   return /(مجموع|total|سعر|price|المبلغ|cost|DZD|EUR|USD|MAD|TND|SAR|AED)/i.test(folded + ' ' + text);
 }
 
+function normalizeConfirmationText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[’'`´]/g, '');
+}
+
+const CONFIRM_EXACT_TOKENS = new Set([
+  'نعم', 'ايه', 'اي', 'ايوا', 'ايوه', 'هيه', 'هيا', 'واه', 'وه', 'اوه', 'صح', 'صحيح',
+  'تمام', 'موافق', 'حاضر', 'confirm', 'confirme', 'confirmer', 'confirmation', 'valide',
+  'valider', 'valid', 'oui', 'yes', 'ok', 'okay', 'okey', 'ih', 'eh', 'yah', 'yeah', 'sah',
+  'saha', 'daccord', 'dac', 'اوك', 'اوكي',
+]);
+
+// Arabic-script and Arabizi stems that accept attached pronouns (اكدلي، اكدها، كونفيرمي، akedli).
+const CONFIRM_PREFIX_RE =
+  /^(?:اكد|تاكد|تاكيد|confirm|confirme|confirmer|valide|valider|aked|akid|akad|konfirm|kunfirm|كونفيرم|قونفيرم|كانفيرم|كونفورم|كانفورم)/;
+
+const CONFIRM_NEGATION_TOKENS = new Set([
+  'لا', 'لم', 'لن', 'غير', 'ما', 'مش', 'موش', 'مو', 'ماشي', 'ماراهي', 'ماراهيش', 'ماهيش',
+  'ماكاش', 'ماني', 'مانيش', 'ماعندي', 'ليس', 'لست', 'مت', 'not', 'no', 'nope', 'never',
+  'non', 'ne', 'pas', 'la', 'dont', 'stop', 'cancel', 'annule', 'annuler', 'الغاء', 'الغي',
+]);
+
+const CONFIRM_OPTIONAL_TOKENS = new Set([
+  'و', 'and', 'et', 'يا', 'اخي', 'خويا', 'اختي', 'من', 'فضلك', 'please', 'pls', 'svp', 'stp',
+  'راه', 'راهي', 'الطلب', 'الطلبيه', 'طلبيتي', 'طلبي', 'طلب', 'طلباتي', 'الاكيد', 'اكيد',
+  'بزاف', 'شكرا', 'يعطيك', 'الصحه', 'order', 'my', 'the', 'this', 'it', 'that', 'commande',
+  'ma', 'mon', 'mes', 'bien', 'cest', 'est', 'sur', 'de', 'du', 'des', 'le', 'les', 'je',
+]);
+
+function isConfirmToken(token: string): boolean {
+  return CONFIRM_EXACT_TOKENS.has(token) || CONFIRM_PREFIX_RE.test(token);
+}
+
 /** True only for a short, clear, non-negated confirmation of a final summary. */
 export function hasExplicitOrderConfirmation(text?: string): boolean {
   if (!text) return false;
   const trimmed = String(text).trim();
   if (!trimmed) return false;
   if (/[?؟]/.test(trimmed)) return false;
-  const folded = trimmed.toLowerCase();
-  if (/(^|[\s,،.!?])(لا|لم|لن|غير|ما|ليس|لست|not|no|never|non|ne|pas)([\s,،.!?]|$)/i.test(folded)) {
-    return false;
-  }
   if (trimmed.length > 80) return false;
-  if (!/(نعم|أكد|اكد|تأكيد|تاكيد|confirm|confirme|confirmer|valide|valider|oui|yes|تمام|موافق|^ok$)/i.test(folded)) {
+  const folded = normalizeConfirmationText(trimmed);
+  const tokens = folded.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  // Refusals and negations win: "لا ماتأكدش", "ماراهيش", "non merci".
+  if (tokens.some((t) => CONFIRM_NEGATION_TOKENS.has(t))) return false;
+  if (
+    /(^|\s)(?:ما|مت|مو|مش|لا|ماني|مانيش|ماراهي|ماراهيش|ماهيش|ماشي|موش|ماكاش)[^\s]*(?:تاكد|اكد|تاكيد|نعم|صح|كونفيرم|قونفيرم|كانفيرم|confirm|aked|akid|valide)/.test(
+      folded
+    )
+  ) {
     return false;
   }
-  const tokens = folded.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
-  const allowed = new Set([
-    'نعم', 'أكد', 'اكد', 'تأكيد', 'تاكيد', 'confirm', 'confirme', 'confirmer',
-    'valide', 'valider', 'oui', 'yes', 'تمام', 'موافق', 'ok', 'و', 'and', 'et',
-    'طلبيتي', 'طلب', 'طلبتي', 'order', 'my', 'the',
-  ]);
-  if (tokens.some((t) => !allowed.has(t))) return false;
+  if (/(^|\s)(?:no|not|never|non|pas|dont|stop|cancel)(\s|$)/.test(folded)) return false;
+  // At least one clear confirmation word/stem must be present.
+  if (!tokens.some((t) => isConfirmToken(t))) return false;
+  // Every other word must be a harmless confirmation filler; unknown words mean doubt -> draft.
+  if (tokens.some((t) => !isConfirmToken(t) && !CONFIRM_OPTIONAL_TOKENS.has(t))) return false;
   return true;
 }

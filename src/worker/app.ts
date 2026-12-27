@@ -75,7 +75,11 @@ import {
   removeBusinessProviderKey,
   saveBusinessProviderKey,
 } from '../server/cryptoVault';
-import { getServiceAccountSecretDebug, isFirestoreServerConfigured } from '../server/firestoreRest';
+import {
+  getServiceAccountSecretDebug,
+  isFirestoreServerConfigured,
+  listServerCollectionDocs,
+} from '../server/firestoreRest';
 import {
   generateLayeredSvgDraftWithGemini,
   invokeGeminiChatTurn,
@@ -143,6 +147,7 @@ import {
   upsertStoreContext,
 } from '../server/messengerService';
 import {
+  autoAddAdminProviderFromKey,
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
   deleteAdminPlatformProvider,
@@ -239,12 +244,12 @@ import {
   getActiveSubrequestBudget,
   markSubrequestStep,
   resolveFlowKind,
+  runWithSubrequestBudget,
   type SubrequestBudget,
 } from '../server/subrequestBudget';
 import {
-  beginFirestoreRequestSession,
-  endFirestoreRequestSession,
   flushFirestoreRequestSession,
+  runWithFirestoreRequestSession,
 } from '../server/firestoreRest';
 import {
   createAiFeedback,
@@ -266,7 +271,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-26-orders-refresh-pending-secret-1';
+const WORKER_BUILD_TAG = '2026-12-27-orders-darija-provider-quickadd-9';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -533,70 +538,77 @@ export function createWorkerApp() {
   app.use('*', async (c, next) => {
     setWorkerEnv(c.env);
     const flow = resolveFlowKind(c.req.path);
-    const budget = beginSubrequestBudget(flow);
-    beginFirestoreRequestSession();
     const previousFetch = globalThis.fetch;
-    const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
-      budget.fetch(input, init)) as typeof fetch;
+    const baseFetch = ((globalThis.fetch as any)?.__opBaseFetch || previousFetch) as typeof fetch;
+    const budget = beginSubrequestBudget(flow, baseFetch);
+    // The fetch wrapper looks up the caller's own budget through AsyncLocalStorage,
+    // so concurrent requests in one isolate never count each other's calls.
+    const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const active = getActiveSubrequestBudget();
+      if (!active) return baseFetch(input, init);
+      return active.fetch(input, init);
+    }) as typeof fetch;
+    (trackedFetch as any).__opBaseFetch = baseFetch;
     globalThis.fetch = trackedFetch;
-    const backgroundTasks = new Set<Promise<unknown>>();
-    c.set('workerBackground', {
-      add(task: Promise<unknown>) {
-        backgroundTasks.add(task);
-        void task.finally(() => backgroundTasks.delete(task)).catch(() => {});
-      },
-    });
-    let finalized = false;
-    const finalize = async () => {
-      if (finalized) return;
-      finalized = true;
-      try {
-        budget.logStep(`${flow}_waiting_commit`);
+    return runWithSubrequestBudget(budget, () => runWithFirestoreRequestSession(async () => {
+      const backgroundTasks = new Set<Promise<unknown>>();
+      c.set('workerBackground', {
+        add(task: Promise<unknown>) {
+          backgroundTasks.add(task);
+          void task.finally(() => backgroundTasks.delete(task)).catch(() => {});
+        },
+      });
+      let finalized = false;
+      const finalize = async () => {
+        if (finalized) return;
+        finalized = true;
         try {
-          await flushFirestoreRequestSession();
-        } catch (err) {
-          // Never hide the original response; log the commit failure.
-          // eslint-disable-next-line no-console
-          console.log(
-            JSON.stringify({
-              event: 'worker_firestore_commit_failed',
-              flow,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
+          budget.logStep(`${flow}_waiting_commit`);
+          try {
+            await flushFirestoreRequestSession();
+          } catch (err) {
+            // Never hide the original response; log the commit failure.
+            // eslint-disable-next-line no-console
+            console.log(
+              JSON.stringify({
+                event: 'worker_firestore_commit_failed',
+                flow,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            );
+          }
+          budget.logStep(`${flow}_done`);
+        } finally {
+          if (globalThis.fetch === trackedFetch) globalThis.fetch = baseFetch;
+          budget.restore();
         }
-        budget.logStep(`${flow}_done`);
-      } finally {
-        endFirestoreRequestSession();
-        if (globalThis.fetch === trackedFetch) globalThis.fetch = previousFetch;
-        budget.restore();
-      }
-    };
-    const waitForBackgroundThenFinalize = async (): Promise<void> => {
-      while (backgroundTasks.size > 0) {
-        await Promise.allSettled(Array.from(backgroundTasks));
-      }
-      await finalize();
-    };
-    try {
-      await next();
-    } catch (err) {
-      await finalize();
-      throw err;
-    }
-    if (backgroundTasks.size > 0) {
-      const cleanup = waitForBackgroundThenFinalize();
-      let accepted = false;
+      };
+      const waitForBackgroundThenFinalize = async (): Promise<void> => {
+        while (backgroundTasks.size > 0) {
+          await Promise.allSettled(Array.from(backgroundTasks));
+        }
+        await finalize();
+      };
       try {
-        c.executionCtx.waitUntil(cleanup);
-        accepted = true;
-      } catch {
-        // No execution context: clean up after the background work settles.
+        await next();
+      } catch (err) {
+        await finalize();
+        throw err;
       }
-      if (!accepted) await cleanup;
-    } else {
-      await finalize();
-    }
+      if (backgroundTasks.size > 0) {
+        const cleanup = waitForBackgroundThenFinalize();
+        let accepted = false;
+        try {
+          c.executionCtx.waitUntil(cleanup);
+          accepted = true;
+        } catch {
+          // No execution context: wait so background cleanup still happens.
+        }
+        if (!accepted) await cleanup;
+      } else {
+        await finalize();
+      }
+    }));
   });
 
   // Security headers
@@ -1146,6 +1158,18 @@ export function createWorkerApp() {
       paused: body.paused,
     });
     return c.json(result, asStatus(result.ok ? 200 : 400));
+  });
+
+  // Add a platform provider from only an API key: detect the provider from the
+  // prefix, list models, test them, and save the first working model.
+  app.post('/api/admin/ai/providers/auto-add', requireAdmin, async (c) => {
+    const body = await readJsonBody<{ apiKey?: string; providerId?: string; name?: string }>(c);
+    const result = await autoAddAdminProviderFromKey({
+      apiKey: body.apiKey || '',
+      providerId: body.providerId,
+      name: body.name,
+    });
+    return c.json(result, asStatus(result.ok ? 200 : result.status === 'needs_choice' ? 409 : 400));
   });
 
   app.delete('/api/admin/ai/providers/:id', requireAdmin, async (c) => {
@@ -3701,6 +3725,18 @@ export function createWorkerApp() {
           })
         );
       });
+      await appendMessengerWebhookDiag({
+        stage: result.ok ? 'reply_task_done' : result.skipped ? 'reply_task_skipped' : 'reply_task_error',
+        signatureValid: true,
+        pageIds: [],
+        conversationId,
+        note: result.ok
+          ? result.alreadyReplied
+            ? 'already_replied'
+            : 'reply_ok'
+          : result.error || 'reply_task_failed',
+        error: result.ok ? undefined : result.error,
+      }).catch(() => {});
       budget?.logStep('internal_task_done');
       return c.json({
         ok: result.ok,
@@ -3742,6 +3778,217 @@ export function createWorkerApp() {
         500
       );
     }
+  });
+
+  // Internal production diagnostics (protected by MESSENGER_CRON_SECRET): shows
+  // recent Messenger conversations/transcripts, order drafts, webhook task logs,
+  // and masked AI provider status so a real production run can be inspected.
+  app.get('/api/internal/messenger/status', async (c) => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    if (!cronSecret || provided !== cronSecret) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const onlyBusiness = (c.req.query('businessId') || '').trim();
+    try {
+      const inboxDocs = await listServerCollectionDocs<Record<string, any>>('messengerInboxes', 30).catch(() => []);
+      const inboxes = inboxDocs
+        .filter((doc) => !onlyBusiness || doc.id === onlyBusiness)
+        .map((doc) => {
+          const data = doc.data || {};
+          const conversations = Array.isArray(data.conversations) ? data.conversations : [];
+          return {
+            businessId: doc.id,
+            updatedAt: data.updatedAt,
+            conversations: conversations.map((conv: Record<string, any>) => ({
+              id: conv.id,
+              customerName: conv.customerName,
+              externalParticipantId: conv.externalParticipantId,
+              channel: conv.channel,
+              aiPaused: conv.aiPaused,
+              status: conv.status,
+              unreadCount: conv.unreadCount,
+              processingStep: conv.processingStep,
+              processingError: conv.processingError,
+              processingUpdatedAt: conv.processingUpdatedAt,
+              lastError: conv.lastError,
+              lastErrorCode: conv.lastErrorCode,
+              replyLockExpiresAt: conv.replyLockExpiresAt,
+              autoReplyRetries: conv.autoReplyRetries,
+              autoReplyNextAttemptAt: conv.autoReplyNextAttemptAt,
+              orderDraft: conv.orderDraft,
+              messages: (Array.isArray(conv.messages) ? conv.messages : [])
+                .slice(-40)
+                .map((m: Record<string, any>) => ({
+                  id: m.id,
+                  senderType: m.senderType,
+                  text: m.text,
+                  deliveryStatus: m.deliveryStatus,
+                  deliveryError: m.deliveryError,
+                  replyToMessageId: m.replyToMessageId,
+                  providerUsed: m.providerUsed,
+                  modelUsed: m.modelUsed,
+                  imageUrl: m.imageUrl ? '[image]' : undefined,
+                  createdAt: m.createdAt,
+                })),
+            })),
+          };
+        });
+      const memoriesDocs = await listServerCollectionDocs<Record<string, any>>('conversationMemories', 50).catch(() => []);
+      const memories = memoriesDocs
+        .filter((doc) => !onlyBusiness || doc.data?.businessId === onlyBusiness)
+        .map((doc) => ({
+          id: doc.id,
+          businessId: doc.data?.businessId,
+          conversationId: doc.data?.conversationId,
+          customerName: doc.data?.customerName,
+          phone: doc.data?.phone,
+          wilaya: doc.data?.wilaya,
+          selectedProductName: doc.data?.selectedProductName,
+          quantity: doc.data?.quantity,
+          quantityProvided: doc.data?.quantityProvided,
+          lastDraftReason: doc.data?.lastDraftReason,
+          orderDraft: doc.data?.orderDraft,
+          updatedAt: doc.data?.updatedAt,
+        }));
+      const orders: Record<string, unknown[]> = {};
+      for (const doc of inboxDocs) {
+        if (onlyBusiness && doc.id !== onlyBusiness) continue;
+        const orderDocs = await listServerCollectionDocs<Record<string, any>>(
+          `businesses/${doc.id}/orders`,
+          50
+        ).catch(() => []);
+        orders[doc.id] = orderDocs.map((o) => ({
+          id: o.id,
+          status: o.data?.status,
+          orderCode: o.data?.orderCode,
+          customerName: o.data?.customerName,
+          phone: o.data?.phone,
+          wilaya: o.data?.wilaya,
+          total: o.data?.total,
+          items: o.data?.items,
+          conversationId: o.data?.conversationId,
+          updatedAt: o.data?.updatedAt,
+          createdAt: o.data?.createdAt,
+        }));
+      }
+      const webhookDiag = await getMessengerWebhookDiag();
+      const providers = (await listAdminPlatformProviders().catch(() => ({ providers: [] as any[] }))).providers.map(
+        (p: any) => ({
+          id: p.id,
+          providerId: p.providerId,
+          name: p.name,
+          selectedModel: p.selectedModel,
+          status: p.status,
+          enabled: p.enabled,
+          paused: p.paused,
+          priority: p.priority,
+          hasCredentials: p.hasCredentials,
+          credentialSource: p.credentialSource,
+          maskedKey: p.maskedKey,
+          lastError: p.lastError,
+          lastHealthCheckAt: p.lastHealthCheckAt,
+          lastSuccessAt: p.lastSuccessAt,
+          cooldownUntil: p.cooldownUntil,
+          totalRequests: p.totalRequests,
+          totalErrors: p.totalErrors,
+          availableModels: (p.availableModels || []).slice(0, 12),
+        })
+      );
+      const assignments = await listBusinessAiAssignments().catch(() => []);
+      return c.json({
+        ok: true,
+        generatedAt: new Date().toISOString(),
+        inboxes,
+        memories,
+        orders,
+        webhookDiag,
+        providers,
+        assignments,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Status read failed.' },
+        500
+      );
+    }
+  });
+
+  // Internal production pipeline test (protected by MESSENGER_CRON_SECRET): feeds
+  // real Meta-shaped inbound message events through the same Messenger webhook /
+  // deferred-reply / Meta Send pipeline for a real connected Page and PSID.
+  app.post('/api/internal/messenger/inject-test', async (c) => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    if (!cronSecret || provided !== cronSecret) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const body = await readJsonBody<{
+      businessId?: string;
+      senderPsid?: string;
+      pageId?: string;
+      texts?: string[];
+      gapMs?: number;
+    }>(c);
+    const businessId = (body.businessId || '').trim();
+    const senderPsid = (body.senderPsid || '').trim();
+    const texts = Array.isArray(body.texts) ? body.texts.filter((t) => typeof t === 'string' && t.trim()).slice(0, 10) : [];
+    if (!businessId || !senderPsid || texts.length === 0) {
+      return c.json({ ok: false, error: 'businessId, senderPsid, and texts[] are required.' }, 400);
+    }
+    const conn = await getChannelConnectionRecord(businessId, 'messenger');
+    const pageId = (body.pageId || conn?.pageOrPhoneId || '').trim();
+    if (!pageId) {
+      return c.json({ ok: false, error: 'No connected Messenger Page ID for this business.' }, 400);
+    }
+    const origin = new URL(c.req.url).origin;
+    const gapMs = Math.max(0, Math.min(5000, Number(body.gapMs) || 300));
+    const summaries: unknown[] = [];
+    const budget = getActiveSubrequestBudget();
+    for (let i = 0; i < texts.length; i += 1) {
+      const text = texts[i].trim();
+      const payload = {
+        object: 'page',
+        entry: [
+          {
+            id: pageId,
+            time: Math.floor(Date.now() / 1000),
+            messaging: [
+              {
+                sender: { id: senderPsid },
+                recipient: { id: pageId },
+                timestamp: Math.floor(Date.now() / 1000),
+                message: { mid: `m_test_${Date.now()}_${i}_${Math.random().toString(16).slice(2, 8)}`, text },
+              },
+            ],
+          },
+        ],
+      };
+      const summary = await processMetaMessengerWebhookPayload(payload, {
+        origin,
+        deferReply: async ({ businessId: b, conversationId, origin: o }) => {
+          await flushFirestoreRequestSession();
+          await scheduleInternalMessengerTask(c, {
+            businessId: b,
+            conversationId,
+            origin: o,
+            attempt: 0,
+            kind: 'reply',
+            delayMs: 0,
+            lean: false,
+            budget,
+          });
+        },
+      });
+      summaries.push(summary);
+      if (i < texts.length - 1 && gapMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
+      }
+    }
+    await flushFirestoreRequestSession().catch(() => {});
+    return c.json({ ok: true, businessId, pageId, senderPsid, injected: texts.length, summaries });
   });
 
   app.post('/api/webhooks/:channel', async (c) => {

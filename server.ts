@@ -109,6 +109,7 @@ import {
   runAdminFirestoreLiveProbe,
 } from './src/server/systemHealth';
 import {
+  autoAddAdminProviderFromKey,
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
   deleteAdminPlatformProvider,
@@ -682,6 +683,18 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
     paused: body.paused,
   });
   return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/admin/ai/providers/auto-add', requirePlatformAdmin, async (req, res) => {
+  const body = req.body as { apiKey?: string; providerId?: string; name?: string };
+  const result = await autoAddAdminProviderFromKey({
+    apiKey: body.apiKey || '',
+    providerId: body.providerId,
+    name: body.name,
+  });
+  return res
+    .status(result.ok ? 200 : result.status === 'needs_choice' ? 409 : 400)
+    .json(result);
 });
 
 app.delete('/api/admin/ai/providers/:id', requirePlatformAdmin, async (req, res) => {

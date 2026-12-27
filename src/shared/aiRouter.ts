@@ -105,13 +105,52 @@ export function isModelAllowedFree(providerId: AiProviderId, modelId: string): b
     return true;
   }
 
-  if (providerId === 'nvidia' || providerId === 'custom') {
-    // OpenAI-compatible providers are added explicitly by the platform admin
-    // with their own key, model, and (for custom) base URL.
+  if (providerId === 'nvidia' || providerId === 'custom' || providerId === 'anthropic') {
+    // Providers added explicitly by the platform admin with their own key,
+    // model, and (for custom) base URL. Never auto-selected unless configured.
     return true;
   }
 
   return false;
+}
+
+export interface ProviderKeyDetection {
+  providerId: AiProviderId | null;
+  ambiguous: boolean;
+  candidates: AiProviderId[];
+  reason: 'prefix' | 'ambiguous_sk' | 'unknown';
+}
+
+/**
+ * Detects the provider type from the API key prefix only. No network request is
+ * made here, so an ambiguous key is never sent to several companies to guess.
+ */
+export function detectProviderFromApiKey(apiKey: string): ProviderKeyDetection {
+  const key = (apiKey || '').trim();
+  if (key.startsWith('gsk_')) {
+    return { providerId: 'groq', ambiguous: false, candidates: ['groq'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-or-')) {
+    return { providerId: 'openrouter', ambiguous: false, candidates: ['openrouter'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-ant-')) {
+    return { providerId: 'anthropic', ambiguous: false, candidates: ['anthropic'], reason: 'prefix' };
+  }
+  if (key.startsWith('AIza') || key.startsWith('AQ.')) {
+    return { providerId: 'gemini', ambiguous: false, candidates: ['gemini'], reason: 'prefix' };
+  }
+  if (key.startsWith('nvapi-')) {
+    return { providerId: 'nvidia', ambiguous: false, candidates: ['nvidia'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-')) {
+    return {
+      providerId: null,
+      ambiguous: true,
+      candidates: ['openrouter', 'anthropic', 'deepseek'],
+      reason: 'ambiguous_sk',
+    };
+  }
+  return { providerId: null, ambiguous: false, candidates: [], reason: 'unknown' };
 }
 
 /**

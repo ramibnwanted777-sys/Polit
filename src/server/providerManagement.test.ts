@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyProviderHttpError,
+  detectProviderFromApiKey,
   isAccountUnavailableDetail,
   isModelUnavailableDetail,
   isRetiredVirtualModelId,
@@ -14,6 +15,7 @@ import {
 } from './businessAiAssignment';
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import {
+  autoAddAdminProviderFromKey,
   buildModelAttemptList,
   discoverAdminProviderModels,
   listAdminPlatformProviders,
@@ -23,6 +25,92 @@ import {
   upsertAdminPlatformProvider,
 } from './platformAiManager';
 import { normalizeProviderBaseUrl } from './providers';
+
+test('detectProviderFromApiKey detects prefixes and never guesses an ambiguous sk- key', () => {
+  assert.equal(detectProviderFromApiKey('gsk_abc12345').providerId, 'groq');
+  assert.equal(detectProviderFromApiKey('sk-or-v1-abc12345').providerId, 'openrouter');
+  assert.equal(detectProviderFromApiKey('AIzaSyExample12345').providerId, 'gemini');
+  assert.equal(detectProviderFromApiKey('AQ.Ab8Example12345').providerId, 'gemini');
+  assert.equal(detectProviderFromApiKey('nvapi-abc12345').providerId, 'nvidia');
+  assert.equal(detectProviderFromApiKey('sk-ant-abc12345').providerId, 'anthropic');
+  const ambiguous = detectProviderFromApiKey('sk-abc12345');
+  assert.equal(ambiguous.providerId, null);
+  assert.equal(ambiguous.ambiguous, true);
+  assert.deepEqual(ambiguous.candidates, ['openrouter', 'anthropic', 'deepseek']);
+});
+
+test('auto-add with an ambiguous sk- key asks to choose and sends the key nowhere', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('network must not be called for an ambiguous key');
+  }) as typeof fetch;
+  try {
+    const result = await autoAddAdminProviderFromKey({ apiKey: 'sk-generic-key-1234567890' });
+    assert.equal(result.status, 'needs_choice');
+    assert.equal(result.ok, false);
+    assert.equal(fetchCalls, 0);
+    assert.match(result.messageAr, /sk-/);
+    // A mismatched provider for a clear prefix is rejected before any network call.
+    const mismatch = await autoAddAdminProviderFromKey({
+      apiKey: 'gsk_clear_groq_key_1234567890',
+      providerId: 'openrouter',
+    });
+    assert.equal(mismatch.status, 'red');
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('auto-add Groq key lists models, tests them, and saves the working openai/gpt-oss-120b model', async () => {
+  resetPlatformAiForTest();
+  resetInMemoryServerStoreForTest();
+  const prevSecret = process.env['API_KEY_ENCRYPTION_SECRET'];
+  process.env['API_KEY_ENCRYPTION_SECRET'] = 'test_encryption_secret_min_32_chars_long';
+  const originalFetch = globalThis.fetch;
+  const urls: string[] = [];
+  const chatModels: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    urls.push(url);
+    const json = { 'Content-Type': 'application/json' };
+    if (url === 'https://api.groq.com/openai/v1/models') {
+      return new Response(
+        JSON.stringify({
+          data: [{ id: 'openai/gpt-oss-120b' }, { id: 'llama-3.3-70b-versatile' }],
+        }),
+        { status: 200, headers: json }
+      );
+    }
+    if (url === 'https://api.groq.com/openai/v1/chat/completions') {
+      const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      chatModels.push(String(body.model));
+      if (body.model === 'openai/gpt-oss-120b') {
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {
+          status: 200,
+          headers: json,
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: 'model not valid' } }), { status: 404, headers: json });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  }) as typeof fetch;
+  try {
+    const result = await autoAddAdminProviderFromKey({ apiKey: 'gsk_live_key_1234567890' });
+    assert.equal(result.status, 'green', result.messageAr);
+    assert.equal(result.providerId, 'groq');
+    assert.equal(result.model, 'openai/gpt-oss-120b');
+    assert.match(result.messageAr, /✅/);
+    assert.deepEqual(chatModels, ['openai/gpt-oss-120b']);
+    assert.equal(urls.every((u) => u.includes('api.groq.com')), true, 'Key must only go to Groq');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env['API_KEY_ENCRYPTION_SECRET'];
+    else process.env['API_KEY_ENCRYPTION_SECRET'] = prevSecret;
+  }
+});
 
 test('provider routing accepts NVIDIA and custom OpenAI-compatible models', () => {
   const decision = selectPlatformProviderRoute([

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getEnvVar } from './runtimeEnv';
 
 /**
@@ -257,32 +258,32 @@ class ActiveSubrequestBudget implements SubrequestBudget {
   }
 
   restore(): void {
-    if (budgetHolder.__orderPilotSubrequestBudget === this) {
-      budgetHolder.__orderPilotSubrequestBudget = this.previous;
-    }
+    // AsyncLocalStorage scopes the budget automatically; nothing global to undo.
   }
-
-  previous: ActiveSubrequestBudget | null = null;
 }
 
-const budgetHolder = globalThis as typeof globalThis & {
-  __orderPilotSubrequestBudget?: ActiveSubrequestBudget | null;
-};
+// Per-request async context: concurrent requests in the same isolate must never
+// share or overwrite each other's subrequest counters.
+const budgetStorage = new AsyncLocalStorage<ActiveSubrequestBudget>();
 
-/** Starts a budget for the current Worker invocation and makes it active. */
+/** Runs a function with the given budget available to nested async calls. */
+export function runWithSubrequestBudget<T>(
+  budget: SubrequestBudget,
+  fn: () => T
+): T {
+  return budgetStorage.run(budget as ActiveSubrequestBudget, fn);
+}
+
+/** Starts a budget for the current Worker invocation (bind it with runWithSubrequestBudget). */
 export function beginSubrequestBudget(
   flow: WorkerFlowKind,
   fetchImpl?: typeof fetch
 ): SubrequestBudget {
-  const previous = budgetHolder.__orderPilotSubrequestBudget || null;
-  const budget = new ActiveSubrequestBudget(flow, fetchImpl || fetch.bind(globalThis));
-  budget.previous = previous;
-  budgetHolder.__orderPilotSubrequestBudget = budget;
-  return budget;
+  return new ActiveSubrequestBudget(flow, fetchImpl || fetch.bind(globalThis));
 }
 
 export function getActiveSubrequestBudget(): SubrequestBudget | null {
-  return budgetHolder.__orderPilotSubrequestBudget || null;
+  return budgetStorage.getStore() || null;
 }
 
 export function isSubrequestBudgetExceeded(err: unknown): boolean {

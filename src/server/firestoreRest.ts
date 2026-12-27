@@ -108,15 +108,14 @@ interface FirestoreRequestSession {
   updateTimes: Map<string, string>;
 }
 
-const sessionHolder = globalThis as typeof globalThis & {
-  __opFirestoreRequestSessionStack?: FirestoreRequestSession[];
-};
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// Per-request session stack. Concurrent invocations in one isolate must never
+// share reads/writes or pop each other's session.
+const sessionStorage = new AsyncLocalStorage<FirestoreRequestSession[]>();
 
 function sessionStack(): FirestoreRequestSession[] {
-  if (!sessionHolder.__opFirestoreRequestSessionStack) {
-    sessionHolder.__opFirestoreRequestSessionStack = [];
-  }
-  return sessionHolder.__opFirestoreRequestSessionStack;
+  return sessionStorage.getStore() || [];
 }
 
 function activeLiveSession(): FirestoreRequestSession | null {
@@ -132,16 +131,38 @@ function docKey(collection: string, docId: string): string {
 }
 
 export function beginFirestoreRequestSession(): void {
-  sessionStack().push({
-    reads: new Map(),
-    lists: new Map(),
-    writes: new Map(),
-    updateTimes: new Map(),
-  });
+  const previous = sessionStorage.getStore() || [];
+  sessionStorage.enterWith([
+    ...previous,
+    {
+      reads: new Map(),
+      lists: new Map(),
+      writes: new Map(),
+      updateTimes: new Map(),
+    },
+  ]);
 }
 
 export function endFirestoreRequestSession(): void {
-  sessionStack().pop();
+  const current = sessionStorage.getStore() || [];
+  sessionStorage.enterWith(current.length > 1 ? current.slice(0, -1) : []);
+}
+
+/** Runs the callback inside its own Firestore request session (safe for concurrent invocations). */
+export function runWithFirestoreRequestSession<T>(fn: () => T): T {
+  const previous = sessionStorage.getStore() || [];
+  return sessionStorage.run(
+    [
+      ...previous,
+      {
+        reads: new Map(),
+        lists: new Map(),
+        writes: new Map(),
+        updateTimes: new Map(),
+      },
+    ],
+    fn
+  );
 }
 
 export async function flushFirestoreRequestSession(): Promise<void> {

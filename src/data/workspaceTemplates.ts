@@ -329,9 +329,9 @@ export function createStarterWorkspace(params?: {
         classification: 'free_tier',
         enabled: false,
         priorityRole: 'disabled',
-        selectedModel: 'llama-3.3-70b-versatile',
+        selectedModel: 'openai/gpt-oss-120b',
         availableModels: [
-          { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', isFree: true },
+          { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq)', isFree: true },
         ],
         hasApiKey: false,
         status: 'not_configured',

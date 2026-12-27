@@ -62,7 +62,7 @@ const CHANNEL_CONNECTIONS_COLLECTION = 'channelConnections';
 const WEBHOOK_EVENTS_COLLECTION = 'webhookEvents';
 const WEBHOOK_DIAG_COLLECTION = 'webhookDiagnostics';
 const MESSENGER_WEBHOOK_DIAG_DOC_ID = 'messenger';
-const WEBHOOK_DIAG_MAX_ENTRIES = 12;
+const WEBHOOK_DIAG_MAX_ENTRIES = 40;
 
 export type MessengerWebhookDiagStage =
   | 'verify_ok'
@@ -76,7 +76,10 @@ export type MessengerWebhookDiagStage =
   | 'message_stored_reply_queued'
   | 'message_stored_ai_skipped'
   | 'message_stored_error'
-  | 'processing_exception';
+  | 'processing_exception'
+  | 'reply_task_done'
+  | 'reply_task_skipped'
+  | 'reply_task_error';
 
 export interface MessengerWebhookDiagEntry {
   at: string;
@@ -88,6 +91,9 @@ export interface MessengerWebhookDiagEntry {
   aiRepliesSent?: number;
   aiRepliesSkipped?: number;
   error?: string;
+  conversationId?: string;
+  note?: string;
+  provider?: string;
 }
 
 // Stores the last few webhook deliveries for the Messenger channel so a store
@@ -106,6 +112,9 @@ export async function appendMessengerWebhookDiag(
       at: new Date().toISOString(),
       pageIds: Array.isArray(entry.pageIds) ? entry.pageIds.slice(0, 5) : [],
       error: entry.error ? entry.error.slice(0, 300) : undefined,
+      note: entry.note ? entry.note.slice(0, 300) : undefined,
+      conversationId: entry.conversationId ? entry.conversationId.slice(0, 160) : undefined,
+      provider: entry.provider ? entry.provider.slice(0, 80) : undefined,
     };
     const events = [next, ...(Array.isArray(existing?.events) ? existing!.events : [])].slice(
       0,

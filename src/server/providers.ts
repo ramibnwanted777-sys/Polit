@@ -67,10 +67,13 @@ const PROVIDER_ENV_VAR_BY_ID: Record<AiProviderId, string> = {
   deepseek: 'DEEPSEEK_API_KEY',
   ollama: '',
   nvidia: 'NVIDIA_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
   custom: '',
 };
 
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const ANTHROPIC_BASE_URL = 'https://api.anthropic.com/v1';
+export const ANTHROPIC_VERSION = '2023-06-01';
 
 /**
  * Validates and normalizes the base URL for OpenAI-compatible providers.
@@ -400,6 +403,77 @@ export async function discoverFreeModels(
     }
   }
 
+  if (providerId === 'anthropic') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'anthropic'));
+    if (!key) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: 'Anthropic API key is required to discover models.',
+      };
+    }
+    try {
+      const res = await fetchWithTimeout(`${ANTHROPIC_BASE_URL}/models?limit=100`, {
+        headers: {
+          'x-api-key': key,
+          'anthropic-version': ANTHROPIC_VERSION,
+        },
+      });
+      if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure('Anthropic', res.status, detail);
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: failure.errorMessage,
+        };
+      }
+      const data = (await res.json()) as {
+        data?: { id?: string; display_name?: string; created_at?: string }[];
+      };
+      const rows = Array.isArray(data.data) ? data.data : [];
+      const models: AiProviderModel[] = rows
+        .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+        .map((m) => ({
+          id: String(m.id).trim(),
+          name: m.display_name ? String(m.display_name) : String(m.id).trim(),
+          isFree: false,
+        }));
+      if (models.length === 0) {
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: 'Anthropic returned an empty model list.',
+        };
+      }
+      return {
+        ok: true,
+        models,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: describeFetchError('Anthropic', err),
+      };
+    }
+  }
+
   if (providerId === 'nvidia' || providerId === 'custom') {
     const label = providerId === 'nvidia' ? 'NVIDIA' : 'Custom provider';
     const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, providerId));
@@ -679,6 +753,29 @@ function buildGeminiContents(
   ];
 }
 
+function buildAnthropicMessages(
+  userPrompt: string,
+  history?: { role: 'user' | 'model'; text: string }[]
+): { role: 'user' | 'assistant'; content: string }[] {
+  const messages: { role: 'user' | 'assistant'; content: string }[] = [];
+  const push = (role: 'user' | 'assistant', content: string) => {
+    const clean = content.trim().slice(0, 3000);
+    if (!clean) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) {
+      last.content = `${last.content}\n${clean}`;
+    } else {
+      messages.push({ role, content: clean });
+    }
+  };
+  for (const item of (history ?? []).slice(-10)) {
+    if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
+    push(item.role === 'model' ? 'assistant' : 'user', item.text);
+  }
+  push('user', userPrompt);
+  return messages;
+}
+
 function buildOpenAiMessages(
   systemInstruction: string,
   userPrompt: string,
@@ -803,6 +900,99 @@ async function invokeProviderChatOnce(params: {
         resetTimeInfo: 'Reset time unknown',
         errorClass,
         errorMessage: msg,
+      };
+    }
+  }
+
+  if (providerId === 'anthropic') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'anthropic'));
+    if (!key) {
+      return {
+        ok: false,
+        providerId,
+        model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: 'AUTH_ERROR',
+        errorMessage: 'Anthropic API key is not configured.',
+      };
+    }
+    try {
+      const res = await fetchWithTimeout(`${ANTHROPIC_BASE_URL}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': key,
+          'anthropic-version': ANTHROPIC_VERSION,
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 1024,
+          system: systemInstruction,
+          messages: buildAnthropicMessages(userPrompt, conversationHistory),
+        }),
+      });
+      if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure('Anthropic', res.status, detail);
+        return {
+          ok: false,
+          providerId,
+          model,
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorClass: failure.errorClass,
+          errorMessage: failure.errorMessage,
+        };
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        content?: { type?: string; text?: string }[];
+        usage?: { input_tokens?: number; output_tokens?: number };
+      };
+      const text = Array.isArray(json.content)
+        ? json.content
+            .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => String(c.text))
+            .join('\n')
+            .trim()
+        : '';
+      if (!text) {
+        return {
+          ok: false,
+          providerId,
+          model,
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorClass: 'INVALID_RESPONSE',
+          errorMessage: `Invalid or empty response payload from Anthropic for model "${model}".`,
+        };
+      }
+      const totalTokens =
+        (Number(json.usage?.input_tokens) || 0) + (Number(json.usage?.output_tokens) || 0) || undefined;
+      return {
+        ok: true,
+        text,
+        providerId,
+        model,
+        totalTokens,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      return {
+        ok: false,
+        providerId,
+        model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR',
+        errorMessage: describeFetchError('Anthropic', err),
       };
     }
   }
@@ -1035,6 +1225,7 @@ export async function invokeProviderChat(params: {
     params.providerId === 'groq' ||
     params.providerId === 'deepseek' ||
     params.providerId === 'nvidia' ||
+    params.providerId === 'anthropic' ||
     params.providerId === 'custom';
   if (!overrideApiKey && usesVaultKey) {
     const vaultKey = await getBusinessProviderKey(params.businessId, params.providerId).catch(() => null);

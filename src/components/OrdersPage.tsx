@@ -353,7 +353,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       {/* Status Filter */}
       <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full md:w-fit" data-tour-id="orders-filters">
         {(
-          ['all', 'awaiting_confirmation', 'ready_for_approval', 'confirmed', 'approved', 'preparing', 'ready', 'submitted_to_delivery', 'shipped', 'delivered', 'cancelled'] as const
+          ['all', 'new', 'awaiting_confirmation', 'ready_for_approval', 'confirmed', 'approved', 'preparing', 'ready', 'submitted_to_delivery', 'shipped', 'delivered', 'cancelled'] as const
         ).map((st) => (
           <button
             key={st}

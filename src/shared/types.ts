@@ -37,6 +37,7 @@ export type AiProviderId =
   | 'deepseek'
   | 'ollama'
   | 'nvidia'
+  | 'anthropic'
   | 'custom';
 export type AiProviderCapability = 'chat' | 'vision' | 'transcription';
 export type GeminiChatModelId = string;
@@ -232,7 +233,7 @@ export interface ConversationOrderDraft {
   wilaya?: string;
   municipality?: string;
   address?: string;
-  missingFields: ('product' | 'name' | 'phone' | 'wilaya' | 'address')[];
+  missingFields: ('product' | 'quantity' | 'name' | 'phone' | 'wilaya' | 'address')[];
   readyForApproval: boolean;
   updatedAt: string;
 }

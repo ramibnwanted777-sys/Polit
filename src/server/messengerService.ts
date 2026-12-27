@@ -221,6 +221,35 @@ function hasNonFailedAgentReplyAfter(conv: Conversation, index: number): boolean
     });
 }
 
+/**
+ * Customer messages that still have no non-failed reply. A reply tied by
+ * replyToMessageId answers only that message, so a burst of messages sent while
+ * an earlier reply was generating is never considered answered by it.
+ */
+function findUnansweredCustomerMessageIndexes(conv: Conversation): number[] {
+  const messages = conv.messages || [];
+  const idToIndex = new Map(messages.map((m, idx) => [m.id, idx]));
+  let pending: number[] = [];
+  messages.forEach((m, idx) => {
+    if (m.senderType === 'customer') {
+      if (m.deliveryStatus !== 'failed' && m.text?.trim()) pending.push(idx);
+      return;
+    }
+    if (m.senderType !== 'ai' && m.senderType !== 'human') return;
+    if (m.deliveryStatus === 'failed') return;
+    if (m.replyToMessageId) {
+      const targetIdx = idToIndex.get(m.replyToMessageId);
+      // A combined reply target answers every pending customer message up to it;
+      // newer pending messages stay unanswered for the next reply.
+      if (targetIdx !== undefined) pending = pending.filter((i) => i > targetIdx);
+      return;
+    }
+    // Legacy replies without replyToMessageId answer all earlier customer messages.
+    pending = [];
+  });
+  return pending;
+}
+
 function isReplyLockActive(conv: Conversation, nowMs = Date.now()): boolean {
   if (!conv.replyLockId || !conv.replyLockExpiresAt) return false;
   const expires = Date.parse(conv.replyLockExpiresAt);
@@ -256,9 +285,8 @@ export function selectMessengerAutoReplyCandidate(
   nowMs = Date.now()
 ): { attempt: number } | null {
   if (conv.channel !== 'messenger' || conv.aiPaused) return null;
-  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
-  if (lastCustomerIndex < 0) return null;
-  if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) return null;
+  const unanswered = findUnansweredCustomerMessageIndexes(conv);
+  if (unanswered.length === 0) return null;
   if (isReplyLockActive(conv, nowMs)) return null;
   if (conv.lastErrorCode && NON_RETRYABLE_REPLY_CODES.has(conv.lastErrorCode)) return null;
   const attempt = Math.floor(Number(conv.autoReplyRetries) || 0);
@@ -307,6 +335,7 @@ async function prefetchReplyDocuments(
       { collection: 'aiDailyQuotas', docId: `${businessId}:${dayKey}` },
       { collection: 'aiMonthlyQuotas', docId: `${businessId}:${monthKey}` },
       { collection: 'conversationMemories', docId: conversationId },
+      { collection: `businesses/${businessId}/orders`, docId: orderIdForConversation(conversationId) },
     ]);
   } catch {
     // Prefetch is an optimisation; normal reads still run if it fails.
@@ -414,24 +443,21 @@ function mergeMessengerInbox(
     ]) {
       if (!(key in localConv)) delete (mergedConv as unknown as Record<string, unknown>)[key];
     }
-    // Never resurrect a lock that the other writer already released, and never
-    // drop a newer lock another invocation acquired after our local read.
+    // Never resurrect a lock that the local writer explicitly released (local has
+    // no lock), but keep a lock this invocation just acquired even when the stored
+    // inbox does not have it yet. If another invocation holds a newer active lock,
+    // respect the remote one so two replies never run in parallel.
     const localLockId = localConv.replyLockId;
     const remoteLockId = remoteConv.replyLockId;
-    if (!localLockId) {
-      // Local writer explicitly released (or never held) the lock: never restore it.
+    if (!localLockId || !isReplyLockActive(localConv)) {
       delete mergedConv.replyLockId;
       delete mergedConv.replyLockExpiresAt;
-    } else if (remoteLockId && localLockId === remoteLockId) {
-      mergedConv.replyLockId = localConv.replyLockId;
-      mergedConv.replyLockExpiresAt = localConv.replyLockExpiresAt;
-    } else if (remoteLockId && isReplyLockActive(remoteConv)) {
+    } else if (remoteLockId && isReplyLockActive(remoteConv) && remoteLockId !== localLockId) {
       mergedConv.replyLockId = remoteConv.replyLockId;
       mergedConv.replyLockExpiresAt = remoteConv.replyLockExpiresAt;
     } else {
-      // The stored inbox no longer holds this lock, so it is stale.
-      delete mergedConv.replyLockId;
-      delete mergedConv.replyLockExpiresAt;
+      mergedConv.replyLockId = localConv.replyLockId;
+      mergedConv.replyLockExpiresAt = localConv.replyLockExpiresAt;
     }
     conversations.set(localConv.id, mergedConv);
   }
@@ -447,14 +473,76 @@ function mergeMessengerInbox(
 }
 
 async function saveBusinessMessengerInboxMerged(inbox: BusinessMessengerInbox): Promise<void> {
-  let fresh: BusinessMessengerInbox;
-  try {
-    fresh = await loadFreshMessengerInbox(inbox.businessId);
-  } catch {
-    await saveBusinessMessengerInbox(inbox);
-    return;
+  // Optimistic concurrency: read fresh + updateTime, merge, then write only if the
+  // doc did not change. Retry on conflict so concurrent webhook invocations never
+  // erase each other's customer messages or replies.
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    let fresh: BusinessMessengerInbox = {
+      businessId: inbox.businessId,
+      customers: [],
+      conversations: [],
+      updatedAt: new Date().toISOString(),
+    };
+    let updateTime: string | null = null;
+    try {
+      const stored = await getServerDocWithUpdateTime<BusinessMessengerInbox>(
+        MESSENGER_INBOXES_COLLECTION,
+        inbox.businessId
+      );
+      if (stored?.data && stored.data.businessId === inbox.businessId) {
+        fresh = stored.data;
+        updateTime = stored.updateTime;
+      }
+    } catch {
+      if (attempt < 7) {
+        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        continue;
+      }
+      await saveBusinessMessengerInbox(inbox);
+      return;
+    }
+    const merged = mergeMessengerInbox(inbox, fresh);
+    // Update the held inbox and conversation objects in place so every caller in
+    // this invocation sees the merged state, including customer messages written
+    // concurrently by another webhook invocation.
+    const mergedById = new Map(merged.conversations.map((c) => [c.id, c]));
+    for (const localConv of inbox.conversations) {
+      const mergedConv = mergedById.get(localConv.id);
+      if (!mergedConv) continue;
+      for (const key of Object.keys(localConv)) {
+        if (!(key in mergedConv)) delete (localConv as unknown as Record<string, unknown>)[key];
+      }
+      Object.assign(localConv, mergedConv);
+      mergedById.delete(localConv.id);
+    }
+    for (const extraConv of mergedById.values()) inbox.conversations.push(extraConv);
+    inbox.conversations.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    inbox.customers = merged.customers;
+    inbox.updatedAt = new Date().toISOString();
+    let written = false;
+    try {
+      written = await setServerDocWithPrecondition(
+        MESSENGER_INBOXES_COLLECTION,
+        inbox.businessId,
+        inbox,
+        updateTime
+      );
+    } catch {
+      written = false;
+    }
+    if (written) {
+      const gen = (globalThis as any).__opStoreGeneration || 0;
+      inboxCache.set(`${gen}:${inbox.businessId}`, {
+        expiresAt: Date.now() + INBOX_CACHE_TTL_MS,
+        data: inbox,
+      });
+      invalidateServerDocCache(MESSENGER_INBOXES_COLLECTION, inbox.businessId);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
   }
-  await saveBusinessMessengerInbox(mergeMessengerInbox(inbox, fresh));
+  // Last resort after repeated conflicts: keep a merged best-effort write.
+  await saveBusinessMessengerInbox(inbox);
 }
 
 function channelKey(channel: ChannelType): string {
@@ -564,7 +652,7 @@ export async function setMessengerConversationAiPaused(params: {
   }
   conv.updatedAt = new Date().toISOString();
   inbox.updatedAt = conv.updatedAt;
-  await saveBusinessMessengerInbox(inbox);
+  await saveBusinessMessengerInboxMerged(inbox);
   return conv;
 }
 
@@ -578,7 +666,7 @@ export async function markMessengerConversationRead(params: {
   conv.unreadCount = 0;
   conv.updatedAt = new Date().toISOString();
   inbox.updatedAt = conv.updatedAt;
-  await saveBusinessMessengerInbox(inbox);
+  await saveBusinessMessengerInboxMerged(inbox);
   return conv;
 }
 
@@ -593,6 +681,8 @@ export async function recordAndSendMessengerReply(params: {
   replyToMessageId?: string;
   /** Inbox object already held by this invocation (keeps freshly attached order draft / state). */
   inbox?: BusinessMessengerInbox;
+  /** Internal: the caller will persist the inbox once at the end (saves subrequests). */
+  skipInboxSave?: boolean;
 }): Promise<{
   ok: boolean;
   message?: Message;
@@ -655,7 +745,9 @@ export async function recordAndSendMessengerReply(params: {
   inbox.conversations.sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   );
-  await saveBusinessMessengerInbox(inbox);
+  // Merge with the latest stored inbox so customer messages that arrived while
+  // the AI was generating are never erased by this reply write.
+  if (!params.skipInboxSave) await saveBusinessMessengerInboxMerged(inbox);
 
   return {
     ok: sendRes.ok,
@@ -790,6 +882,51 @@ function ensureHonestPhotoReply(params: {
   return params.replyText;
 }
 
+/**
+ * Deterministic honesty guard: never tell the customer an order is saved or
+ * confirmed unless the server really saved it (and auto-confirmed it).
+ */
+function ensureHonestOrderReply(params: {
+  replyText: string;
+  customerMessage?: string;
+  autoConfirmThisOrder: boolean;
+  orderDraftSaved?: boolean;
+}): string {
+  const text = params.replyText || '';
+  if (!text) return text;
+  const claimsConfirmed =
+    /(?:تم\s*(?:تأكيد|تاكيد|تأكيده|تاكيده)|الطلبية?\s*(?:مؤكد|مؤكده|مؤكدة)|مؤكد\s*الطلبية?|تأكدت\s*الطلبية?|تاكدت\s*الطلبية?|order\s+(?:is\s+|has\s+been\s+)?confirmed|commande\s+(?:est\s+)?confirm[ée]e|كونفيرميت|confirmit)/i.test(
+      text
+    );
+  const claimsSaved =
+    /(?:تم\s*(?:حفظ|تسجيل)|الطلبية?\s*(?:مسجل|مسجله|محفوظ|محفوظة)|تسجل\s*الطلبية?|تسجلت\s*الطلبية?|سجلت\s*طلبك|حفظت\s*طلبك|order\s+(?:is\s+|has\s+been\s+)?(?:saved|registered)|commande\s+(?:est\s+)?(?:enregistr[ée]e|sauvegard[ée]e))/i.test(
+      text
+    );
+  if (!claimsConfirmed && !claimsSaved) return text;
+  const dialect = detectCustomerDialect(params.customerMessage || '');
+  if (claimsConfirmed && !params.autoConfirmThisOrder) {
+    if (dialect === 'french') {
+      return params.orderDraftSaved === true
+        ? "Votre commande est enregistrée comme brouillon. Le propriétaire du magasin va la confirmer."
+        : "Je n'ai pas pu enregistrer la commande pour le moment. Réessayez dans un instant.";
+    }
+    if (dialect === 'english') {
+      return params.orderDraftSaved === true
+        ? 'Your order is saved as a draft. The store owner will confirm it.'
+        : 'I could not save the order right now. Please try again in a moment.';
+    }
+    return params.orderDraftSaved === true
+      ? 'تسجلت الطلبية كمسودة، وصاحب المحل هو لي يأكدها.'
+      : 'ما قدرتش نسجل الطلبية درك، عاود جرب بعد شوية.';
+  }
+  if (claimsSaved && params.orderDraftSaved !== true) {
+    if (dialect === 'french') return "Je n'ai pas pu enregistrer la commande pour le moment. Réessayez dans un instant.";
+    if (dialect === 'english') return 'I could not save the order right now. Please try again in a moment.';
+    return 'ما قدرتش نسجل الطلبية درك، عاود جرب بعد شوية.';
+  }
+  return text;
+}
+
 /** Detects when the customer explicitly asks for a product photo/image. */
 export function customerAskedForImage(text: string | undefined): boolean {
   const raw = (text || '').trim().toLowerCase();
@@ -868,6 +1005,8 @@ async function sendRecommendedMessengerImages(params: {
   replyToMessageId?: string;
   /** Upper bound for product photos in this reply (retry budget protection). */
   maxImages?: number;
+  /** Internal: the caller will persist the inbox once at the end (saves subrequests). */
+  skipInboxSave?: boolean;
 }): Promise<{ sent: number; errors: string[] }> {
   const result = { sent: 0, errors: [] as string[] };
   if (params.showProductImages === false) return result;
@@ -1019,8 +1158,8 @@ async function sendRecommendedMessengerImages(params: {
     inbox.updatedAt = noticeAt;
     changed = true;
   }
-  if (changed) {
-    await saveBusinessMessengerInbox(inbox);
+  if (changed && !params.skipInboxSave) {
+    await saveBusinessMessengerInboxMerged(inbox);
   }
   return result;
 }
@@ -1143,14 +1282,26 @@ export function buildOrderRowFromDraft(params: {
  * later messages update the same draft, and merchant decisions (approved/rejected/
  * delivered...) are never overwritten.
  */
+function logOrderSync(payload: Record<string, unknown>): void {
+  try {
+    // eslint-disable-next-line no-console
+    console.log(JSON.stringify({ event: 'messenger_order_draft_sync', ...payload }));
+  } catch {
+    // Logging must never break replies.
+  }
+}
+
 async function syncOrderDraftToOrders(params: {
   businessId: string;
   conv: Conversation;
   draft: ConversationOrderDraft | undefined;
   autoConfirm?: boolean;
-}): Promise<{ ok: boolean; confirmed: boolean }> {
+}): Promise<{ ok: boolean; confirmed: boolean; status?: string; reason?: string }> {
   const draft = params.draft;
-  if (!draft) return { ok: true, confirmed: false };
+  if (!draft) {
+    logOrderSync({ businessId: params.businessId, conversationId: params.conv.id, ok: true, reason: 'no_draft' });
+    return { ok: true, confirmed: false, reason: 'no_draft' };
+  }
   const ordersCollection = `businesses/${params.businessId}/orders`;
   const productsCollection = `businesses/${params.businessId}/products`;
   const orderId = orderIdForConversation(params.conv.id);
@@ -1159,7 +1310,15 @@ async function syncOrderDraftToOrders(params: {
     const existing = await getServerDoc<Record<string, unknown>>(ordersCollection, orderId);
     const existingStatus = existing?.status ? String(existing.status) : '';
     if (existingStatus && !DRAFT_ORDER_STATUSES.includes(existingStatus)) {
-      return { ok: true, confirmed: existingStatus === 'confirmed' };
+      logOrderSync({
+        businessId: params.businessId,
+        conversationId: params.conv.id,
+        orderId,
+        ok: true,
+        status: existingStatus,
+        reason: 'existing_final_status_not_overwritten',
+      });
+      return { ok: true, confirmed: existingStatus === 'confirmed', status: existingStatus, reason: 'existing_final_status' };
     }
 
     let effectiveAutoConfirm =
@@ -1247,7 +1406,8 @@ async function syncOrderDraftToOrders(params: {
       finalWriteOk = false;
     }
 
-    if (!finalWriteOk) {
+          if (!finalWriteOk) {
+      logOrderSync({ businessId: params.businessId, conversationId: params.conv.id, orderId, ok: false, reason: 'order_write_failed' });
       // Revert stock decrement if order write failed.
       if (stockDecremented && previousStock !== null) {
         await setServerDoc(productsCollection, draft.productId, {
@@ -1260,9 +1420,28 @@ async function syncOrderDraftToOrders(params: {
       return { ok: false, confirmed: false };
     }
 
-    return { ok: true, confirmed: effectiveAutoConfirm && finalWriteOk };
-  } catch {
-    return { ok: false, confirmed: false };
+    logOrderSync({
+      businessId: params.businessId,
+      conversationId: params.conv.id,
+      orderId,
+      ok: true,
+      status,
+      autoConfirmCandidate: params.autoConfirm === true,
+      autoConfirmed: effectiveAutoConfirm && finalWriteOk,
+      stockDecremented,
+      missingFields: draft.missingFields,
+    });
+    return { ok: true, confirmed: effectiveAutoConfirm && finalWriteOk, status };
+  } catch (err) {
+    logOrderSync({
+      businessId: params.businessId,
+      conversationId: params.conv.id,
+      orderId,
+      ok: false,
+      reason: 'exception',
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, confirmed: false, reason: 'exception' };
   }
 }
 
@@ -1585,7 +1764,7 @@ export async function processMetaMessengerWebhookPayload(
           } else {
             conv.processingError = undefined;
           }
-          await saveBusinessMessengerInbox(inbox).catch(() => {});
+          await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
         };
         await markStep('started');
         // The per-channel switch (Integrations → Messenger / Inbox) is the consent for
@@ -1601,7 +1780,7 @@ export async function processMetaMessengerWebhookPayload(
           conv.lastErrorCode = code;
           conv.processingStep = code;
           conv.processingUpdatedAt = new Date().toISOString();
-          await saveBusinessMessengerInbox(inbox);
+          await saveBusinessMessengerInboxMerged(inbox);
             summary.skipReason = skipReason;
             summary.aiRepliesSkipped += 1;
             await markEventHandled({ status: 'done', replyDelivery: 'skipped', note: code });
@@ -1620,7 +1799,7 @@ export async function processMetaMessengerWebhookPayload(
           conv.lastErrorCode = code;
           conv.processingStep = code;
           conv.processingUpdatedAt = new Date().toISOString();
-          await saveBusinessMessengerInbox(inbox);
+          await saveBusinessMessengerInboxMerged(inbox);
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
           summary.skipReason = conv.lastError;
@@ -1682,6 +1861,9 @@ export async function processMetaMessengerWebhookPayload(
         // Persistent conversation memory + server-priced order draft survive restarts.
         let conversationMemoryContext = '';
         let autoConfirmThisOrder = false;
+        let orderDraftSaved: boolean | undefined;
+        let orderDraftReady = false;
+        let conversationMemoryRef: ConversationMemory | undefined;
         try {
           const memResult = await refreshConversationMemory({
             businessId,
@@ -1708,6 +1890,9 @@ export async function processMetaMessengerWebhookPayload(
             draft: memResult.memory.orderDraft,
             autoConfirm: autoConfirmCandidate,
           });
+          orderDraftReady = Boolean(memResult.memory.orderDraft?.readyForApproval);
+          orderDraftSaved = memResult.memory.orderDraft ? syncResult.ok : undefined;
+          conversationMemoryRef = memResult.memory;
           autoConfirmThisOrder = autoConfirmCandidate && syncResult.confirmed;
           conversationMemoryContext = buildConversationMemoryPrompt(
             memResult.memory,
@@ -1722,8 +1907,23 @@ export async function processMetaMessengerWebhookPayload(
               language: conversationLanguage,
             });
           }
-        } catch {
-          // Memory is best-effort and must never block the reply.
+        } catch (err) {
+          // Memory is best-effort and must never block the reply. If we could not
+          // confirm the draft was saved, the AI must not claim it was saved.
+          orderDraftSaved = false;
+          try {
+            // eslint-disable-next-line no-console
+            console.log(
+              JSON.stringify({
+                event: 'messenger_order_draft_failed',
+                businessId,
+                conversationId: conv.id,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            );
+          } catch {
+            // ignore
+          }
         }
         const recentHistory = conv.messages
           .slice(0, -1)
@@ -1744,6 +1944,9 @@ export async function processMetaMessengerWebhookPayload(
           visualSearchContext,
           conversationMemoryContext,
           autoConfirmThisReply: autoConfirmThisOrder,
+          orderDraftSaved,
+          orderDraftReady,
+          conversationMemory: conversationMemoryRef,
         });
 
         await markStep('ai_generation');
@@ -1761,7 +1964,7 @@ export async function processMetaMessengerWebhookPayload(
           conv.lastErrorCode = 'ai_provider_failed';
           conv.processingStep = 'ai_failed';
           conv.processingUpdatedAt = new Date().toISOString();
-          await saveBusinessMessengerInbox(inbox);
+          await saveBusinessMessengerInboxMerged(inbox);
           summary.aiRepliesSkipped += 1;
           summary.errors.push(detail);
           // 'failed' lets a later Meta retry try the reply again (no send happened).
@@ -1770,12 +1973,17 @@ export async function processMetaMessengerWebhookPayload(
         }
 
         const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
-        const replyText = ensureHonestPhotoReply({
-          replyText: aiResult.text,
+        const replyText = ensureHonestOrderReply({
+          replyText: ensureHonestPhotoReply({
+            replyText: aiResult.text,
+            customerMessage: rawText,
+            products: storeCtx?.products,
+            businessId,
+            baseUrl: publicBaseUrl,
+          }),
           customerMessage: rawText,
-          products: storeCtx?.products,
-          businessId,
-          baseUrl: publicBaseUrl,
+          autoConfirmThisOrder,
+          orderDraftSaved,
         });
         await markStep('sending_reply');
         const sendOutcome = await recordAndSendMessengerReply({
@@ -1836,7 +2044,7 @@ export async function processMetaMessengerWebhookPayload(
           conv.processingStep = 'interrupted';
           conv.processingError = detail;
           conv.processingUpdatedAt = new Date().toISOString();
-          await saveBusinessMessengerInbox(inbox);
+          await saveBusinessMessengerInboxMerged(inbox);
         } catch {
           // Best effort; never mask the original error.
         }
@@ -1907,7 +2115,7 @@ export async function retryMessengerAiReply(params: {
     }
     if (lockConv) {
       lockId = setReplyLock(lockConv);
-      await saveBusinessMessengerInbox(lockCandidate);
+      await saveBusinessMessengerInboxMerged(lockCandidate);
     }
     return await retryMessengerAiReplyUnlocked(params);
   } finally {
@@ -1954,12 +2162,13 @@ async function retryMessengerAiReplyUnlocked(params: {
     params.lean === true ||
     isMessengerSubrequestLimitError(conv.processingError || conv.lastError || '');
 
-  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
-  if (lastCustomerIndex < 0) {
-    return { ok: false, error: 'No customer message found in this conversation.' };
-  }
-  const alreadyReplied = hasNonFailedAgentReplyAfter(conv, lastCustomerIndex);
-  if (alreadyReplied) {
+  const unansweredIndexes = findUnansweredCustomerMessageIndexes(conv);
+  if (unansweredIndexes.length === 0) {
+    const hasAnyCustomer = conv.messages.some((m) => m.senderType === 'customer');
+    if (!hasAnyCustomer) {
+      return { ok: false, error: 'No customer message found in this conversation.' };
+    }
+    const alreadyReplied = true;
     const hadState = Boolean(
       conv.lastError ||
         conv.lastErrorCode ||
@@ -1970,8 +2179,10 @@ async function retryMessengerAiReplyUnlocked(params: {
     );
     clearReplyAutoState(conv);
     if (hadState) await saveBusinessMessengerInboxMerged(inbox);
-    return { ok: true, alreadyReplied: true, conversation: conv };
+    return { ok: true, alreadyReplied, conversation: conv };
   }
+  const lastCustomerIndex = unansweredIndexes[unansweredIndexes.length - 1];
+  const firstUnansweredIndex = unansweredIndexes[0];
 
   // One :batchGet warms every document this reply needs (reads hit the session cache).
   await prefetchReplyDocuments(params.businessId, params.conversationId);
@@ -1989,7 +2200,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.lastErrorCode = code;
     conv.processingStep = code;
     conv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return { ok: false, error: skipReason, conversation: conv };
   }
 
@@ -2002,7 +2213,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.lastErrorCode = code;
     conv.processingStep = code;
     conv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return { ok: false, error: message, conversation: conv };
   }
 
@@ -2017,25 +2228,9 @@ async function retryMessengerAiReplyUnlocked(params: {
   delete conv.lastErrorCode;
 
   const customerMsg = conv.messages[lastCustomerIndex];
-  // Combine every unanswered customer message since the last agent reply into one
-  // AI reply, so a burst of messages is answered together instead of one-by-one.
-  let lastAgentIndex = -1;
-  for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
-    const m = conv.messages[i];
-    if (m.senderType !== 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim())) {
-      lastAgentIndex = i;
-      break;
-    }
-  }
-  const firstUnansweredIndex = conv.messages.findIndex(
-    (m, idx) => idx > lastAgentIndex && m.senderType === 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim())
-  );
-  const unansweredCustomerMessages =
-    firstUnansweredIndex >= 0
-      ? conv.messages
-          .slice(firstUnansweredIndex, lastCustomerIndex + 1)
-          .filter((m) => m.senderType === 'customer' && m.deliveryStatus !== 'failed' && Boolean(m.text?.trim()))
-      : [customerMsg];
+  // Combine every still-unanswered customer message into one AI reply, so a
+  // burst of messages is answered together instead of one-by-one.
+  const unansweredCustomerMessages = unansweredIndexes.map((idx) => conv.messages[idx]);
   const combinedCustomerText =
     unansweredCustomerMessages.map((m) => m.text.trim()).join('\n') || customerMsg.text;
   const knowledge =
@@ -2044,6 +2239,9 @@ async function retryMessengerAiReplyUnlocked(params: {
     storeCtx?.language || storeCtx?.aiSettings?.defaultLanguage || 'ar';
   let conversationMemoryContext = '';
   let autoConfirmThisOrder = false;
+  let orderDraftSaved: boolean | undefined;
+  let orderDraftReady = Boolean(conv.orderDraft?.readyForApproval);
+  let conversationMemoryRef: ConversationMemory | undefined;
   if (!leanRetry) {
     try {
       const memResult = await refreshConversationMemory({
@@ -2056,12 +2254,16 @@ async function retryMessengerAiReplyUnlocked(params: {
         .slice(0, lastCustomerIndex)
         .reverse()
         .find((m) => m.senderType === 'ai' && m.deliveryStatus !== 'failed')?.text;
-            const autoConfirmCandidate = canAutoConfirmOrder({
+      const customerConfirmed =
+        hasExplicitOrderConfirmation(customerMsg.text) ||
+        (unansweredCustomerMessages.length > 1 &&
+          hasExplicitOrderConfirmation(combinedCustomerText));
+      const autoConfirmCandidate = canAutoConfirmOrder({
         settings: storeCtx?.aiSettings,
         draft: memResult.memory.orderDraft,
         products: storeCtx?.products,
         deliveryAreas: storeCtx?.deliveryAreas,
-        customerConfirmed: hasExplicitOrderConfirmation(customerMsg.text),
+        customerConfirmed,
         previousAiMessage,
       });
       const syncResult = await syncOrderDraftToOrders({
@@ -2070,6 +2272,9 @@ async function retryMessengerAiReplyUnlocked(params: {
         draft: memResult.memory.orderDraft,
         autoConfirm: autoConfirmCandidate,
       });
+      orderDraftReady = Boolean(memResult.memory.orderDraft?.readyForApproval);
+      orderDraftSaved = memResult.memory.orderDraft ? syncResult.ok : undefined;
+      conversationMemoryRef = memResult.memory;
       autoConfirmThisOrder = autoConfirmCandidate && syncResult.confirmed;
 
       conversationMemoryContext = buildConversationMemoryPrompt(
@@ -2085,8 +2290,22 @@ async function retryMessengerAiReplyUnlocked(params: {
           language: conversationLanguage,
         });
       }
-    } catch {
+    } catch (err) {
       // Memory is best-effort and must never block the reply.
+      orderDraftSaved = false;
+      try {
+        // eslint-disable-next-line no-console
+        console.log(
+          JSON.stringify({
+            event: 'messenger_order_draft_failed',
+            businessId: params.businessId,
+            conversationId: params.conversationId,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      } catch {
+        // ignore
+      }
     }
   }
   const recentHistory = conv.messages
@@ -2107,6 +2326,9 @@ async function retryMessengerAiReplyUnlocked(params: {
     conversationHistory: recentHistory,
     conversationMemoryContext,
     autoConfirmThisReply: autoConfirmThisOrder,
+    orderDraftSaved,
+    orderDraftReady,
+    conversationMemory: conversationMemoryRef,
   });
 
   const aiResult = await generateMessengerAiReply({
@@ -2124,19 +2346,24 @@ async function retryMessengerAiReplyUnlocked(params: {
     conv.processingStep = 'ai_failed';
     conv.processingError = err;
     conv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return { ok: false, error: err, conversation: conv };
   }
 
   const recipientPsid = conv.externalParticipantId || '';
   const showProductImages = storeCtx?.aiSettings?.showProductImages !== false;
   const publicBaseUrl = resolvePublicBaseUrl(params.origin);
-  const replyText = ensureHonestPhotoReply({
-    replyText: aiResult.text,
+  const replyText = ensureHonestOrderReply({
+    replyText: ensureHonestPhotoReply({
+      replyText: aiResult.text,
+      customerMessage: combinedCustomerText,
+      products: storeCtx?.products,
+      businessId: params.businessId,
+      baseUrl: publicBaseUrl,
+    }),
     customerMessage: combinedCustomerText,
-    products: storeCtx?.products,
-    businessId: params.businessId,
-    baseUrl: publicBaseUrl,
+    autoConfirmThisOrder,
+    orderDraftSaved,
   });
 
   // Final duplicate guard: another invocation may have sent the reply while this
@@ -2144,8 +2371,8 @@ async function retryMessengerAiReplyUnlocked(params: {
   const freshInbox = await getBusinessMessengerInbox(params.businessId);
   const freshConv = freshInbox.conversations.find((c) => c.id === params.conversationId);
   if (freshConv) {
-    const freshIdx = findLastCustomerMessageIndex(freshConv);
-    if (freshIdx >= 0 && hasNonFailedAgentReplyAfter(freshConv, freshIdx)) {
+    const freshUnanswered = findUnansweredCustomerMessageIndexes(freshConv);
+    if (freshUnanswered.length === 0) {
       clearReplyAutoState(freshConv);
       await saveBusinessMessengerInboxMerged(freshInbox);
       return { ok: true, alreadyReplied: true, conversation: freshConv };
@@ -2164,6 +2391,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     explanation: 'Automated Messenger reply regenerated for the latest customer message.',
     replyToMessageId: customerMsg.id,
     inbox,
+    skipInboxSave: true,
   });
   markSubrequestStep('reply_sent');
   const finalInbox = sendOutcome.inbox || inbox;
@@ -2182,6 +2410,7 @@ async function retryMessengerAiReplyUnlocked(params: {
       baseUrl: publicBaseUrl,
       replyToMessageId: customerMsg.id,
       maxImages: leanRetry ? 1 : 3,
+      skipInboxSave: true,
     });
     imageErrors = imageOutcome.errors;
   }
@@ -2238,11 +2467,12 @@ export async function processMessengerReplyTask(params: {
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.', attempt };
 
-  const lastCustomerIndex = findLastCustomerMessageIndex(conv);
-  if (lastCustomerIndex < 0) {
-    return { ok: false, error: 'No customer message found in this conversation.', attempt };
-  }
-  if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) {
+  const unanswered = findUnansweredCustomerMessageIndexes(conv);
+  if (unanswered.length === 0) {
+    const hasAnyCustomer = conv.messages.some((m) => m.senderType === 'customer');
+    if (!hasAnyCustomer) {
+      return { ok: false, error: 'No customer message found in this conversation.', attempt };
+    }
     clearReplyAutoState(conv);
     await saveBusinessMessengerInboxMerged(inbox);
     return { ok: true, alreadyReplied: true, attempt, conversation: conv };
@@ -2293,7 +2523,7 @@ export async function processMessengerReplyTask(params: {
     delete conv.autoReplyNextAttemptAt;
     conv.processingStep = 'failed';
     conv.processingUpdatedAt = new Date(nowMs).toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return {
       ok: false,
       retryable: false,
@@ -2319,7 +2549,7 @@ export async function processMessengerReplyTask(params: {
   delete conv.processingError;
   delete conv.lastError;
   delete conv.lastErrorCode;
-  await saveBusinessMessengerInbox(inbox);
+  await saveBusinessMessengerInboxMerged(inbox);
   // Persist the reply lock once before AI generation so a duplicate invocation
   // cannot generate/send a second reply. Final state is committed once at the end.
   await flushFirestoreRequestSession().catch(() => {});
@@ -2339,12 +2569,17 @@ export async function processMessengerReplyTask(params: {
     conv.processingStep = 'interrupted';
     conv.processingError = detail;
     conv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox).catch(() => {});
+    await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
     result = { ok: false, error: detail };
   }
 
   markSubrequestStep('reply_task_result');
-  const currentConv = inbox.conversations.find((c) => c.id === params.conversationId) || conv;
+  // Use the conversation returned by the reply step when available: it carries
+  // the real failure code/conversation state, not the stale pre-generation object.
+  const currentConv =
+    result.conversation ||
+    inbox.conversations.find((c) => c.id === params.conversationId) ||
+    conv;
   if (result.ok) {
     // retryMessengerAiReplyUnlocked already cleared the lock and saved the final
     // state merged with the latest stored inbox. Release is committed now so the
@@ -2353,14 +2588,11 @@ export async function processMessengerReplyTask(params: {
     const round = params.round || 0;
     if (round < 2) {
       try {
-        const latestInbox = await loadFreshMessengerInbox(params.businessId);
+        // The final merged save refreshed the held inbox in place with any
+        // concurrently-arrived customer messages; the cached inbox is enough.
+        const latestInbox = await getBusinessMessengerInbox(params.businessId);
         const latestConv = latestInbox.conversations.find((c) => c.id === params.conversationId);
-        const latestCustomerIndex = latestConv ? findLastCustomerMessageIndex(latestConv) : -1;
-        if (
-          latestConv &&
-          latestCustomerIndex >= 0 &&
-          !hasNonFailedAgentReplyAfter(latestConv, latestCustomerIndex)
-        ) {
+        if (latestConv && findUnansweredCustomerMessageIndexes(latestConv).length > 0) {
           // A newer customer message arrived while we were generating/sending.
           // Answer it immediately in this same invocation, without any long delay.
           return await processMessengerReplyTask({
@@ -2390,7 +2622,7 @@ export async function processMessengerReplyTask(params: {
     delete currentConv.autoReplyNextAttemptAt;
     currentConv.processingStep = currentConv.lastErrorCode;
     currentConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return {
       ok: false,
       retryable: false,
@@ -2413,7 +2645,7 @@ export async function processMessengerReplyTask(params: {
     currentConv.processingStep = 'failed';
     currentConv.processingError = currentConv.processingError || errorDetail;
     currentConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox);
+    await saveBusinessMessengerInboxMerged(inbox);
     return {
       ok: false,
       retryable: true,
@@ -2430,7 +2662,7 @@ export async function processMessengerReplyTask(params: {
   currentConv.autoReplyNextAttemptAt = new Date(Date.now() + delayMs).toISOString();
   currentConv.processingStep = 'auto_retry_scheduled';
   currentConv.processingUpdatedAt = new Date().toISOString();
-  await saveBusinessMessengerInbox(inbox).catch(() => {});
+  await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
   const nextTask: MessengerReplyTaskScheduleInput = { kind: 'reply', attempt: nextAttempt, delayMs };
   const scheduled = await schedule(nextTask);
   if (!scheduled) {
@@ -2438,7 +2670,7 @@ export async function processMessengerReplyTask(params: {
     // Worker subrequest limit was reached). Keep autoReplyNextAttemptAt so the
     // inbox sweep resumes this attempt in a fresh invocation.
     currentConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInbox(inbox).catch(() => {});
+    await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
   }
   return {
     ok: false,
@@ -2591,7 +2823,7 @@ async function appendIncomingChannelMessage(params: {
   inbox.conversations.sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   );
-  await saveBusinessMessengerInbox(inbox);
+  await saveBusinessMessengerInboxMerged(inbox);
 }
 
 function buildChannelWebhookResult(
@@ -2873,9 +3105,7 @@ export async function processPendingMessengerReplies(params: {
     const inbox = inboxDoc.data;
     if (!inbox?.conversations?.length) continue;
     for (const conv of inbox.conversations) {
-      const lastCustomerIndex = findLastCustomerMessageIndex(conv);
-      if (lastCustomerIndex < 0) continue;
-      if (hasNonFailedAgentReplyAfter(conv, lastCustomerIndex)) continue;
+      if (findUnansweredCustomerMessageIndexes(conv).length === 0) continue;
       pending += 1;
       if (processed >= max) continue;
       try {
@@ -2885,7 +3115,7 @@ export async function processPendingMessengerReplies(params: {
           origin: params.origin,
           attempt: 0,
           kind: 'reply',
-          lean: true,
+          lean: false,
         });
         if (result.ok) processed += 1;
         else if (result.error) errors.push(`${businessId}/${conv.id}: ${result.error}`);
