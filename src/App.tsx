@@ -130,6 +130,7 @@ import {
   getUnsyncedOrderDrafts,
   markDraftOrderSynced,
 } from './services/localDb';
+import { createStockAlertEventKey, reportLowStockAfterChange } from './services/stockAlerts';
 
 
 const STORAGE_LANG_KEY = 'orderpilot_lang';
@@ -487,6 +488,8 @@ export function AppContent() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [focusConversationId, setFocusConversationId] = useState<string | undefined>();
   const [focusOrderId, setFocusOrderId] = useState<string | undefined>();
+  const [productFocus, setProductFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [quotaFocusNonce, setQuotaFocusNonce] = useState<number | null>(null);
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
   const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -1664,6 +1667,12 @@ export function AppContent() {
     const target = n.targetSection || fallbackSection;
     if (target === 'inbox' && id) setFocusConversationId(id);
     if ((target === 'order_drafts' || target === 'orders') && id) setFocusOrderId(id);
+    if (target === 'products' && id) {
+      setProductFocus({ id, nonce: Date.now() });
+    }
+    if (target === 'ai_employee' && (n.category === 'ai_quota' || id === 'ai_quota')) {
+      setQuotaFocusNonce(Date.now());
+    }
     setActiveSection(target);
     setShowOnboarding(false);
     setWorkspace((prev) => ({
@@ -1688,6 +1697,18 @@ export function AppContent() {
       })();
     }
   }, [workspace.business.id]);
+
+  useEffect(() => {
+    if (!productFocus) return;
+    const timer = window.setTimeout(() => setProductFocus(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [productFocus]);
+
+  useEffect(() => {
+    if (quotaFocusNonce === null) return;
+    const timer = window.setTimeout(() => setQuotaFocusNonce(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [quotaFocusNonce]);
 
   useEffect(() => {
     const onPrefs = (event: Event) => {
@@ -2533,7 +2554,18 @@ export function AppContent() {
                       const previousIds = new Set(workspace.products.map((p) => p.id));
                       for (const product of finalWorkspace.products) {
                         if (!previousIds.has(product.id)) {
-                          await upsertProductInSupabase(supabaseStore.id, product);
+                          const res = await upsertProductInSupabase(supabaseStore.id, product);
+                          if (res.ok) {
+                            await reportLowStockAfterChange({
+                              businessId: finalBusiness.id,
+                              productId: product.id,
+                              stockQuantity: product.stockQuantity,
+                              eventKey: createStockAlertEventKey({
+                                productId: product.id,
+                                stockQuantity: product.stockQuantity,
+                              }),
+                            });
+                          }
                         }
                       }
                     } else if (firebaseUser) {
@@ -2556,6 +2588,19 @@ export function AppContent() {
                           )
                         ),
                       ]);
+                      for (const product of finalWorkspace.products) {
+                        if (!previousIds.has(product.id)) {
+                          await reportLowStockAfterChange({
+                            businessId: finalBusiness.id,
+                            productId: product.id,
+                            stockQuantity: product.stockQuantity,
+                            eventKey: createStockAlertEventKey({
+                              productId: product.id,
+                              stockQuantity: product.stockQuantity,
+                            }),
+                          });
+                        }
+                      }
                     }
                   }
                   const token = await getIdToken();
@@ -2671,6 +2716,7 @@ export function AppContent() {
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
+                  focusQuotaNonce={quotaFocusNonce || undefined}
                 />
               )}
               {activeSection === 'orders' && (
@@ -2708,6 +2754,8 @@ export function AppContent() {
                   isCloudAuth={mode === 'cloud'}
                   isSuspended={businessSuspended}
                   isExpired={subExpired}
+                  focusProductId={productFocus?.id}
+                  focusNonce={productFocus?.nonce}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}

@@ -56,6 +56,7 @@ interface AiEmployeePageProps {
   onNavigate?: (section: NavSectionId) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  focusQuotaNonce?: number;
 }
 
 interface ScenarioTestResult {
@@ -112,9 +113,12 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
   onNavigate,
   onStartTour,
   onToast,
+  focusQuotaNonce,
 }) => {
   const t = getTranslations(language);
   const [tab, setTab] = useState<'behavior' | 'knowledge' | 'test'>('behavior');
+  const [quotaHighlighted, setQuotaHighlighted] = useState(false);
+  const quotaItemRef = useRef<HTMLDivElement | null>(null);
   const [serviceStatus, setServiceStatus] = useState<PlatformAiStatusSummary | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [activating, setActivating] = useState(false);
@@ -152,6 +156,19 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       ttsRef.current?.stop();
     };
   }, []);
+
+  useEffect(() => {
+    if (!focusQuotaNonce) return;
+    setQuotaHighlighted(true);
+    const frame = window.requestAnimationFrame(() => {
+      quotaItemRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const timer = window.setTimeout(() => setQuotaHighlighted(false), 10000);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [focusQuotaNonce]);
 
   const { aiSettings, knowledge } = workspace;
 
@@ -1085,7 +1102,15 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                   }
                 />
               </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
+              <div
+                ref={quotaItemRef}
+                data-ai-quota-item="true"
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 transition-shadow ${
+                  quotaHighlighted
+                    ? 'bg-[#FEF2F2] dark:bg-[#2A1215] border-[#E5484D]/60 ring-2 ring-[#E5484D] ring-offset-2 ring-offset-white dark:ring-offset-[#111C2E]'
+                    : 'bg-[#F8FAFC] dark:bg-[#0B1220] border-[#E5E7EB] dark:border-[#263247]'
+                }`}
+              >
                 <span className="text-[#667085] dark:text-[#A8B3C7]">{labels.usageLabel}</span>
                 <span dir="ltr" className="font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
                   {serviceStatus

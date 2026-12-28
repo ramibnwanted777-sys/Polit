@@ -189,6 +189,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     ok: boolean;
     channel?: MetaChannel;
     accountName?: string;
+    delivered?: boolean;
     error?: string;
   } | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
@@ -808,7 +809,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         ok?: boolean;
         error?: string;
         integration?: Partial<ChannelIntegration>;
-        test?: { ok?: boolean; accountName?: string; error?: string };
+        test?: { ok?: boolean; delivered?: boolean; accountName?: string; error?: string };
       };
 
       if (!res.ok || !data.ok || !data.integration) {
@@ -822,12 +823,29 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       }
 
       applyServerIntegration(pickerChannel, data.integration);
-      const test = data.test || { ok: false, error: 'Test result missing.' };
+      const test = data.test || {
+        ok: false,
+        delivered: false,
+        error: 'Test result missing. The real Messenger test message was not sent.',
+      };
+      // Green is allowed only when the real Messenger message was delivered.
+      // Other channels keep their existing token/webhook check.
+      const testPassed =
+        pickerChannel === 'messenger'
+          ? Boolean(test.ok === true && test.delivered === true)
+          : Boolean(test.ok);
+      const testError = testPassed
+        ? undefined
+        : test.error ||
+          (pickerChannel === 'messenger'
+            ? 'Meta did not confirm delivery of the real test message.'
+            : 'Connection test failed.');
       setConnectTestResult({
-        ok: Boolean(test.ok),
+        ok: testPassed,
         channel: pickerChannel,
         accountName: test.accountName || data.integration.accountName,
-        error: test.error,
+        delivered: test.delivered === true,
+        error: testError,
       });
       pendingOAuthSessionKeyRef.current = null;
       setPickerOpen(false);
@@ -837,14 +855,25 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       if (onRefreshMessengerStatus) {
         await onRefreshMessengerStatus();
       }
-      onToast(
-        tx(
-          `تم ربط "${data.integration.accountName || selectedAccountId}" بنجاح.`,
-          `"${data.integration.accountName || selectedAccountId}" est connecté avec succès.`,
-          `Connected "${data.integration.accountName || selectedAccountId}" successfully.`
-        ),
-        'success'
-      );
+      if (testPassed) {
+        onToast(
+          tx(
+            `تم ربط "${data.integration.accountName || selectedAccountId}" بنجاح.`,
+            `"${data.integration.accountName || selectedAccountId}" est connecté avec succès.`,
+            `Connected "${data.integration.accountName || selectedAccountId}" successfully.`
+          ),
+          'success'
+        );
+      } else {
+        onToast(
+          tx(
+            `تم حفظ الربط لكن اختبار الرسالة فشل (أحمر): ${testError}`,
+            `Connexion enregistrée mais le test du message a échoué (rouge) : ${testError}`,
+            `Connection saved but the message test failed (red): ${testError}`
+          ),
+          'error'
+        );
+      }
     } finally {
       setSelectingAccount(false);
     }
@@ -942,6 +971,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        delivered?: boolean;
         accountName?: string;
         tokenStatus?: ChannelIntegration['tokenStatus'];
         error?: string;
@@ -958,9 +988,36 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           lastError: data.ok ? undefined : data.error,
         });
       }
+      const testPassed =
+        channel === 'messenger' ? Boolean(data.ok === true && data.delivered === true) : Boolean(data.ok);
+      const testError = testPassed
+        ? undefined
+        : data.error ||
+          (channel === 'messenger'
+            ? 'Meta did not confirm delivery of the real test message.'
+            : 'Test failed.');
+      setConnectTestResult({
+        ok: testPassed,
+        channel,
+        accountName: data.accountName,
+        delivered: data.delivered === true,
+        error: testError,
+      });
       onToast(
-        data.ok ? tx('الاتصال سليم.', 'Connexion saine.', 'Channel connection healthy.') : data.error || 'Test failed.',
-        data.ok ? 'success' : 'error'
+        testPassed
+          ? channel === 'messenger'
+            ? tx(
+                'تم إرسال رسالة اختبار حقيقية وتسليمها عبر Messenger.',
+                'Vrai message de test envoyé et livré sur Messenger.',
+                'Real test message sent and delivered on Messenger.'
+              )
+            : tx('الاتصال سليم.', 'Connexion saine.', 'Channel connection healthy.')
+          : tx(
+              `فشل الاختبار (أحمر): ${testError}`,
+              `Test échoué (rouge) : ${testError}`,
+              `Test failed (red): ${testError}`
+            ),
+        testPassed ? 'success' : 'error'
       );
     } finally {
       setBusy(null);
@@ -1359,15 +1416,21 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           )}
           <div className="flex-1">
             {connectTestResult.ok
-              ? tx(
-                  `الربط ناجح والاختبار أخضر: ${connectTestResult.accountName || 'الصفحة'} جاهزة لاستقبال الرسائل.`,
-                  `Connexion et test réussis : ${connectTestResult.accountName || 'Page'} est prête.`,
-                  `Connection and test passed: ${connectTestResult.accountName || 'Page'} is ready.`
-                )
+              ? connectTestResult.channel === 'messenger'
+                ? tx(
+                    `الربط ناجح والاختبار أخضر: أُرسلت رسالة اختبار حقيقية وتم تسليمها عبر Messenger إلى ${connectTestResult.accountName || 'الصفحة'}.`,
+                    `Connexion et test réussis : un vrai message de test a été envoyé et livré sur Messenger pour ${connectTestResult.accountName || 'Page'}.`,
+                    `Connection and test passed: a real test message was sent and delivered on Messenger for ${connectTestResult.accountName || 'Page'}.`
+                  )
+                : tx(
+                    `الربط ناجح والاختبار أخضر: ${connectTestResult.accountName || 'الصفحة'} جاهزة لاستقبال الرسائل.`,
+                    `Connexion et test réussis : ${connectTestResult.accountName || 'Page'} est prête.`,
+                    `Connection and test passed: ${connectTestResult.accountName || 'Page'} is ready.`
+                  )
               : tx(
-                  `الربط يحتاج إصلاحاً (أحمر): ${connectTestResult.error || 'فشل الاختبار'}`,
-                  `Connexion à corriger (rouge) : ${connectTestResult.error || 'test échoué'}`,
-                  `Connection needs a fix (red): ${connectTestResult.error || 'test failed'}`
+                  `${connectTestResult.channel === 'messenger' ? 'اختبار الرسالة الحقيقية فشل (أحمر): ' : 'الربط يحتاج إصلاحاً (أحمر): '}${connectTestResult.error || 'فشل الاختبار'}`,
+                  `${connectTestResult.channel === 'messenger' ? 'Le vrai test de message a échoué (rouge) : ' : 'Connexion à corriger (rouge) : '}${connectTestResult.error || 'test échoué'}`,
+                  `${connectTestResult.channel === 'messenger' ? 'Real message test failed (red): ' : 'Connection needs a fix (red): '}${connectTestResult.error || 'test failed'}`
                 )}
           </div>
         </div>

@@ -119,6 +119,7 @@ export async function notifyStoreAiQuota(input: {
       (input.reason ? ` ${input.reason}` : ''),
     dedupeKey: `ai_quota:${input.businessId}:${input.dayKey || new Date().toISOString().slice(0, 10)}`,
     targetSection: 'ai_employee',
+    targetId: 'ai_quota',
   });
 }
 
@@ -127,8 +128,15 @@ export async function notifyStoreLowStock(input: {
   productId: string;
   productName: string;
   stockQuantity: number;
+  /**
+   * Identifies one concrete stock change. Retries of the same change reuse it
+   * and get the same notification; a later stock change uses a new key so it
+   * creates a new alert. Without it, callers get per-stock-level dedupe.
+   */
+  eventKey?: string;
 }) {
   const out = input.stockQuantity <= 0;
+  const level = `${out ? 'out' : 'low'}:${input.eventKey || input.stockQuantity}`;
   return notifyStore({
     businessId: input.businessId,
     category: 'low_stock',
@@ -136,7 +144,7 @@ export async function notifyStoreLowStock(input: {
     body: out
       ? `${input.productName} نفد من المخزون.`
       : `${input.productName} بقي منه ${input.stockQuantity} فقط.`,
-    dedupeKey: `low_stock:${input.productId}:${out ? 'out' : 'low'}`,
+    dedupeKey: `low_stock:${input.productId}:${level}`,
     targetSection: 'products',
     targetId: input.productId,
   });

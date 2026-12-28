@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { workerApp } from '../worker/app';
 import { setTokenVerifierForTest } from './adminAuth';
-import { resetInMemoryServerStoreForTest } from './firestoreRest';
+import { resetInMemoryServerStoreForTest, setServerDoc } from './firestoreRest';
 import { resetPlatformAiForTest } from './platformAiManager';
 import { getStoreContext, resetMessengerServiceForTest } from './messengerService';
 import { activateSubscriptionManual } from './superAdminSystem';
@@ -503,6 +503,36 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
 
   await t.test('3. Merchant A connects own Facebook Page, Instagram, and WhatsApp through Meta OAuth', async () => {
     const dataA = accounts.A;
+    const seededAt = new Date().toISOString();
+    for (const [merchant, psid] of [
+      [merchantA, 'psid_merchant_a'],
+      [merchantB, 'psid_merchant_b'],
+    ] as const) {
+      await setServerDoc('messengerInboxes', merchant.businessId, {
+        businessId: merchant.businessId,
+        customers: [],
+        conversations: [
+          {
+            id: `conv_messenger_${merchant.businessId}_${psid}`,
+            businessId: merchant.businessId,
+            customerId: `cust_${psid}`,
+            customerName: 'Seed Customer',
+            externalParticipantId: psid,
+            channel: 'messenger',
+            status: 'open',
+            priority: 'normal',
+            aiPaused: false,
+            unreadCount: 0,
+            lastMessage: 'Hello',
+            tags: ['messenger'],
+            messages: [],
+            createdAt: seededAt,
+            updatedAt: seededAt,
+          },
+        ],
+        updatedAt: seededAt,
+      });
+    }
 
     // Messenger
     const msgOAuth = await runOAuth(merchantA, headersA, 'messenger');
@@ -512,12 +542,16 @@ test('Fresh merchant self-service Meta OAuth journey for Facebook Page, Instagra
     const msgJson = (await msgSelect.json()) as {
       ok: boolean;
       integration: { status: string; accountName: string; webhookVerified: boolean; pageOrPhoneId: string };
+      test?: { ok: boolean; delivered: boolean; externalMessageId?: string };
     };
     assert.equal(msgJson.ok, true);
     assert.equal(msgJson.integration.status, 'connected');
     assert.equal(msgJson.integration.accountName, dataA.pageName);
     assert.equal(msgJson.integration.webhookVerified, true);
     assert.equal(msgJson.integration.pageOrPhoneId, dataA.pageId);
+    assert.equal(msgJson.test?.ok, true, 'selecting the Page sends a real Messenger test message');
+    assert.equal(msgJson.test?.delivered, true);
+    assert.match(msgJson.test?.externalMessageId || '', /^msg_/);
 
     // Instagram
     const igUrl = await workerApp.request(

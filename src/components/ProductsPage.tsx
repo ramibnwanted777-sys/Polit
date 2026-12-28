@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Download,
@@ -37,6 +37,7 @@ import {
   upsertProductInSupabase,
 } from '../services/supabaseClient';
 import { cacheProductsLocally } from '../services/localDb';
+import { createStockAlertEventKey, reportLowStockAfterChange } from '../services/stockAlerts';
 import { Button, Card, InputField, Modal, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface ProductsPageProps {
@@ -45,6 +46,8 @@ interface ProductsPageProps {
   isCloudAuth: boolean;
   isSuspended?: boolean;
   isExpired?: boolean;
+  focusProductId?: string;
+  focusNonce?: number;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -113,6 +116,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   isCloudAuth,
   isSuspended,
   isExpired,
+  focusProductId,
+  focusNonce,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -158,6 +163,23 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     () => Array.from(new Set(workspace.products.map((p) => p.category).filter(Boolean))),
     [workspace.products]
   );
+
+  useEffect(() => {
+    if (!focusProductId) return;
+    // Make sure the notified product is visible even if a search/filter was open.
+    setSearch('');
+    setCategoryFilter('all');
+    setModalOpen(false);
+    const frame = window.requestAnimationFrame(() => {
+      const target = Array.from(document.querySelectorAll('[data-product-id]')).find(
+        (el) =>
+          el.getAttribute('data-product-id') === focusProductId &&
+          el.getClientRects().length > 0
+      );
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusProductId, focusNonce]);
 
   const filtered = useMemo(() => {
     return workspace.products.filter((p) => {
@@ -403,6 +425,16 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    const previousStock = editingProduct?.stockQuantity;
+    const stockChanged = isNew || previousStock !== product.stockQuantity;
+    const stockAlertEventKey = stockChanged
+      ? createStockAlertEventKey({
+          productId: product.id,
+          previousStock,
+          stockQuantity: product.stockQuantity,
+        })
+      : '';
+
     onUpdateWorkspace((prev) => ({
       ...prev,
       products: isNew
@@ -416,11 +448,22 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           const res = await upsertProductInSupabase(workspace.business.id, product);
           if (!res.ok) {
             onToast(res.error || 'Supabase sync error', 'error');
-          } else if (res.product) {
-            onUpdateWorkspace((prev) => ({
-              ...prev,
-              products: prev.products.map((item) => (item.id === product.id ? res.product! : item)),
-            }));
+          } else {
+            if (res.product) {
+              onUpdateWorkspace((prev) => ({
+                ...prev,
+                products: prev.products.map((item) => (item.id === product.id ? res.product! : item)),
+              }));
+            }
+            if (stockChanged) {
+              await reportLowStockAfterChange({
+                businessId: workspace.business.id,
+                productId: product.id,
+                previousStock,
+                stockQuantity: product.stockQuantity,
+                eventKey: stockAlertEventKey,
+              });
+            }
           }
         } catch (err) {
           onToast(err instanceof Error ? err.message : 'Supabase sync error', 'error');
@@ -429,6 +472,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       } else {
         try {
           await saveProductToFirestore(workspace.business.id, product, isNew);
+          if (stockChanged) {
+            await reportLowStockAfterChange({
+              businessId: workspace.business.id,
+              productId: product.id,
+              previousStock,
+              stockQuantity: product.stockQuantity,
+              eventKey: stockAlertEventKey,
+            });
+          }
         } catch (err) {
           onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
         }
@@ -594,6 +646,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       for (const prod of newProducts) {
         try {
           await saveProductToFirestore(workspace.business.id, prod, true);
+          await reportLowStockAfterChange({
+            businessId: workspace.business.id,
+            productId: prod.id,
+            stockQuantity: prod.stockQuantity,
+            eventKey: createStockAlertEventKey({
+              productId: prod.id,
+              stockQuantity: prod.stockQuantity,
+            }),
+          });
         } catch {
           // Non-blocking per item
         }
@@ -686,8 +747,19 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
 
       {/* Mobile Product Cards */}
       <div className="md:hidden space-y-3">
-        {filtered.map((p) => (
-          <Card key={p.id} padding="md" className="space-y-3">
+        {filtered.map((p) => {
+          const isFocused = focusProductId === p.id;
+          return (
+          <Card
+            key={p.id}
+            padding="md"
+            data-product-id={p.id}
+            className={`space-y-3 ${
+              isFocused
+                ? 'ring-2 ring-[#E5484D] ring-offset-2 ring-offset-white dark:ring-offset-[#0B1220]'
+                : ''
+            }`}
+          >
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-3 min-w-0">
                 <div className="relative w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
@@ -784,7 +856,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               </div>
             </div>
           </Card>
-        ))}
+          );
+        })}
       </div>
 
       {/* Desktop Products Table */}
@@ -803,8 +876,18 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
-              {filtered.map((p) => (
-                <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]">
+              {filtered.map((p) => {
+                const isFocused = focusProductId === p.id;
+                return (
+                <tr
+                  key={p.id}
+                  data-product-id={p.id}
+                  className={`hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] ${
+                    isFocused
+                      ? 'bg-[#FEF2F2] dark:bg-[#2A1215] ring-2 ring-inset ring-[#E5484D]'
+                      : ''
+                  }`}
+                >
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
                       <div className="relative w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
@@ -893,7 +976,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -24,6 +24,7 @@ import {
 } from '../services/supabaseClient';
 import { saveOrderToFirestore, saveProductToFirestore } from '../services/firebaseClient';
 import { saveOfflineOrderDraft } from '../services/localDb';
+import { createStockAlertEventKey, reportLowStockAfterChange } from '../services/stockAlerts';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
 
 interface OrdersPageProps {
@@ -222,14 +223,47 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       });
       for (const p of updatedProducts) {
         if (qtyDeltas.has(p.id)) {
-          void upsertProductInSupabase(workspace.business.id, p).catch(() => {});
+          const previousStock = workspace.products.find((item) => item.id === p.id)?.stockQuantity;
+          const eventKey = createStockAlertEventKey({
+            productId: p.id,
+            previousStock,
+            stockQuantity: p.stockQuantity,
+          });
+          void upsertProductInSupabase(workspace.business.id, p)
+            .then((res) => {
+              if (!res.ok) return;
+              return reportLowStockAfterChange({
+                businessId: workspace.business.id,
+                productId: p.id,
+                previousStock,
+                stockQuantity: p.stockQuantity,
+                eventKey,
+              });
+            })
+            .catch(() => {});
         }
       }
     } else if (isCloudAuth) {
       void saveOrderToFirestore(workspace.business.id, nextUpdatedOrder).catch(() => {});
       for (const p of updatedProducts) {
         if (qtyDeltas.has(p.id)) {
-          void saveProductToFirestore(workspace.business.id, p, false).catch(() => {});
+          const previousStock = workspace.products.find((item) => item.id === p.id)?.stockQuantity;
+          const eventKey = createStockAlertEventKey({
+            productId: p.id,
+            previousStock,
+            stockQuantity: p.stockQuantity,
+          });
+          void saveProductToFirestore(workspace.business.id, p, false)
+            .then(() =>
+              reportLowStockAfterChange({
+                businessId: workspace.business.id,
+                productId: p.id,
+                previousStock,
+                stockQuantity: p.stockQuantity,
+                eventKey,
+              })
+            )
+            .catch(() => {});
         }
       }
     }

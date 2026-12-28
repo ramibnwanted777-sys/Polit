@@ -57,7 +57,8 @@ export const Card: React.FC<{
   children: React.ReactNode;
   className?: string;
   padding?: 'none' | 'sm' | 'md' | 'lg';
-}> = ({ children, className = '', padding = 'md' }) => {
+  'data-product-id'?: string;
+}> = ({ children, className = '', padding = 'md', ...rest }) => {
   const paddings = {
     none: '',
     sm: 'p-4',
@@ -66,6 +67,7 @@ export const Card: React.FC<{
   };
   return (
     <div
+      {...rest}
       className={`bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-[14px] ${paddings[padding]} ${className}`}
     >
       {children}

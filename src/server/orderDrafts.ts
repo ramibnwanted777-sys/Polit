@@ -115,6 +115,7 @@ export async function confirmOrderDraftOnce(params: {
             productId: item.productId,
             productName: item.productName || current.data.name || item.productId,
             stockQuantity: nextStock,
+            eventKey: `confirm:${now}:${nextStock}:${item.quantity}`,
           }).catch(() => {});
         }
         break;

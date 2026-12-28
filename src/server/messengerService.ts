@@ -1347,6 +1347,7 @@ async function syncOrderDraftToOrders(params: {
     let stockDecremented = false;
     let previousStock: number | null = null;
     let previousAvailable: boolean | null = null;
+    let lowStockAlert: { productId: string; productName: string; stockQuantity: number } | null = null;
     if (effectiveAutoConfirm) {
       const productRef = await getServerDocWithUpdateTime<Record<string, unknown>>(
         productsCollection,
@@ -1375,12 +1376,12 @@ async function syncOrderDraftToOrders(params: {
         else {
           stockDecremented = true;
           if (nextStock <= 5) {
-            await notifyStoreLowStock({
-              businessId: params.businessId,
+            lowStockAlert = {
               productId: draft.productId,
-              productName: draft.productName || productRef.data?.name as string || draft.productId,
+              productName:
+                draft.productName || (productRef.data?.name as string) || draft.productId,
               stockQuantity: nextStock,
-            }).catch(() => {});
+            };
           }
         }
       }
@@ -1445,6 +1446,18 @@ async function syncOrderDraftToOrders(params: {
         }).catch(() => {});
       }
       return { ok: false, confirmed: false };
+    }
+
+    // Alert only after the order write succeeded. A rolled-back stock decrement
+    // must never create a low-stock notification.
+    if (effectiveAutoConfirm && stockDecremented && lowStockAlert) {
+      await notifyStoreLowStock({
+        businessId: params.businessId,
+        productId: lowStockAlert.productId,
+        productName: lowStockAlert.productName,
+        stockQuantity: lowStockAlert.stockQuantity,
+        eventKey: `auto_confirm:${now}:${lowStockAlert.stockQuantity}:${draft.quantity}`,
+      }).catch(() => {});
     }
 
     logOrderSync({

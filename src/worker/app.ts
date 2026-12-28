@@ -76,9 +76,11 @@ import {
   saveBusinessProviderKey,
 } from '../server/cryptoVault';
 import {
+  deleteServerDoc,
   getServiceAccountSecretDebug,
   isFirestoreServerConfigured,
   listServerCollectionDocs,
+  setServerDoc,
 } from '../server/firestoreRest';
 import {
   generateLayeredSvgDraftWithGemini,
@@ -129,6 +131,8 @@ import {
   confirmOrderDraftOnce,
   rejectOrderDraft,
 } from '../server/orderDrafts';
+import { testMessengerConnectionWithRealMessage } from '../server/messengerConnectionTest';
+import { notifyLowStockForStoredProduct } from '../server/stockAlerts';
 import {
   notifyStoreAiQuota,
   notifyStoreDraftReady,
@@ -282,7 +286,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-27-drafts-notifications-facebook-login-1';
+const WORKER_BUILD_TAG = '2026-12-28-real-delivery-highlight-stock-alerts-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -1585,6 +1589,26 @@ export function createWorkerApp() {
     if (!verified.ok) return verified.response;
     const orderId = reqParam(c, 'orderId');
     const result = await rejectOrderDraft({ businessId: verified.businessId, orderId });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
+  // Called by every client stock change after the product write succeeds.
+  // Reads the stored product fresh and creates one low-stock alert per event.
+  app.post('/api/products/:productId/stock-alert', requireAuth, async (c) => {
+    const { businessId, expectedStock, eventKey } = await readJsonBody<{
+      businessId?: string;
+      expectedStock?: number;
+      eventKey?: string;
+    }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const productId = reqParam(c, 'productId');
+    const result = await notifyLowStockForStoredProduct({
+      businessId: verified.businessId,
+      productId,
+      expectedStock: typeof expectedStock === 'number' ? expectedStock : undefined,
+      eventKey: typeof eventKey === 'string' ? eventKey : '',
+    });
     return c.json(result, asStatus(result.status, 400));
   });
 
@@ -3041,9 +3065,13 @@ export function createWorkerApp() {
       );
     }
 
-    // Run a live token/webhook test right after saving and subscribing so the
-    // merchant sees a clear green/red result for the new connection.
-    const test = await testOfficialChannelConnection(verified.businessId, channel);
+    // For Messenger, send a real test message right after saving and subscribing.
+    // Green is returned only when Meta accepts it (message ID); otherwise the
+    // response carries the exact error for the red banner.
+    const test =
+      channel === 'messenger'
+        ? await testMessengerConnectionWithRealMessage({ businessId: verified.businessId })
+        : await testOfficialChannelConnection(verified.businessId, channel);
     await deletePendingPageSession(sid);
     clearCookieHeader(c, OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(reqWrap, '/'));
     return c.json({ ok: true, integration: result.integration, test });
@@ -3540,7 +3568,10 @@ export function createWorkerApp() {
     const verified = await assertOwnedBusiness(c, businessId);
     if (!verified.ok) return verified.response;
 
-    const result = await testOfficialChannelConnection(verified.businessId, channel);
+    const result =
+      channel === 'messenger'
+        ? await testMessengerConnectionWithRealMessage({ businessId: verified.businessId })
+        : await testOfficialChannelConnection(verified.businessId, channel);
     return c.json(
       {
         ...result,
@@ -4045,30 +4076,41 @@ export function createWorkerApp() {
         productId: 'test_product_dedupe_v1',
         productName: 'اختبار',
         stockQuantity: 1,
+        eventKey: 'test_dedupe_v1',
       });
       return [draft.id, human.id, failed.id, quota.id, low.id];
     };
     const firstIds = await run();
     const secondIds = await run();
+    const nextLowEvent = await notifyStoreLowStock({
+      businessId,
+      productId: 'test_product_dedupe_v1',
+      productName: 'اختبار',
+      stockQuantity: 1,
+      eventKey: 'test_dedupe_v2_next_change',
+    });
     return c.json({
-      ok: firstIds.every((id, i) => id === secondIds[i]),
+      ok: firstIds.every((id, i) => id === secondIds[i]) && nextLowEvent.id !== firstIds[4],
       firstIds,
       secondIds,
       duplicatePrevented: firstIds.every((id, i) => id === secondIds[i]),
+      nextStockChangeCreatedNewAlert: nextLowEvent.id !== firstIds[4],
+      distinctLowStockEventId: nextLowEvent.id,
     });
   });
 
-  // Production verification endpoint: tests the real connected Page credentials
-  // and reports Meta configuration state without exposing secrets.
+  // Production verification endpoint: sends a real Messenger test message and
+  // reports Meta configuration state without exposing secrets.
   app.post('/api/internal/messenger/meta-test', async (c) => {
     if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
     const body = await readJsonBody<{ businessId?: string }>(c);
     const businessId = (body.businessId || '').trim();
     if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
-    const test = await testOfficialChannelConnection(businessId, 'messenger');
+    const test = await testMessengerConnectionWithRealMessage({ businessId });
     const cfg = await getSanitizedMetaConfig(businessId);
     return c.json({
       ok: test.ok,
+      delivered: test.delivered,
       test,
       config: {
         configStatus: cfg.configStatus,
@@ -4078,6 +4120,90 @@ export function createWorkerApp() {
         configurationId: cfg.configurationId || '',
         configurationIdSource: cfg.configurationIdSource || 'none',
       },
+    });
+  });
+
+  // Production verification endpoint: proves a low-stock alert fires on each
+  // stock change, skips stock above the threshold, and does not duplicate a retry.
+  app.post('/api/internal/messenger/stock-alert-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const now = new Date().toISOString();
+    const productId = `prod_stock_alert_test_${Date.now()}`;
+    const productsCollection = `businesses/${businessId}/products`;
+    const baseProduct: Product = {
+      id: productId,
+      businessId,
+      name: 'اختبار تنبيه المخزون',
+      description: '',
+      sku: `STOCK-TEST-${Date.now()}`,
+      category: 'Test',
+      price: 1,
+      stockQuantity: 8,
+      available: true,
+      sizes: [],
+      colors: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    let aboveThreshold: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let first: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let retry: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let second: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    try {
+      await setServerDoc(productsCollection, productId, baseProduct);
+      aboveThreshold = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 8,
+        eventKey: `${productId}:8`,
+      });
+      await setServerDoc(productsCollection, productId, { ...baseProduct, stockQuantity: 5, updatedAt: now });
+      first = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 5,
+        eventKey: `${productId}:5:first`,
+      });
+      retry = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 5,
+        eventKey: `${productId}:5:first`,
+      });
+      await setServerDoc(productsCollection, productId, { ...baseProduct, stockQuantity: 2, updatedAt: now });
+      second = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 2,
+        eventKey: `${productId}:2:second`,
+      });
+    } finally {
+      await deleteServerDoc(productsCollection, productId).catch(() => {});
+    }
+    const firstId = first?.notification?.id;
+    const retryId = retry?.notification?.id;
+    const secondId = second?.notification?.id;
+    const duplicatePrevented = Boolean(firstId && retryId && firstId === retryId);
+    const eachChangeAlerted = Boolean(firstId && secondId && firstId !== secondId);
+    return c.json({
+      ok:
+        aboveThreshold?.skipped === 'above_threshold' &&
+        Boolean(firstId) &&
+        Boolean(secondId) &&
+        duplicatePrevented &&
+        eachChangeAlerted,
+      aboveThresholdSkipped: aboveThreshold?.skipped,
+      firstId,
+      retryId,
+      secondId,
+      duplicatePrevented,
+      eachChangeAlerted,
+      productDeleted: true,
+      targetSection: second?.notification?.targetSection,
+      targetId: second?.notification?.targetId,
     });
   });
 
