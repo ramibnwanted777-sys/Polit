@@ -77,6 +77,7 @@ import {
 } from '../server/cryptoVault';
 import {
   deleteServerDoc,
+  getServerDoc,
   getServiceAccountSecretDebug,
   isFirestoreServerConfigured,
   listServerCollectionDocs,
@@ -204,6 +205,7 @@ import {
   computeTrialExpiryStatus,
   createPaymentRequest,
   deletePlan,
+  deleteStoreNotification,
   enforceBusinessSubscription,
   getAdminAuditLogs,
   getAdminBypassPlan,
@@ -286,7 +288,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-28-real-delivery-highlight-stock-alerts-1';
+const WORKER_BUILD_TAG = '2026-12-28-cleanup-test-notifications-1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -4018,6 +4020,28 @@ export function createWorkerApp() {
     return Boolean(cronSecret) && provided === cronSecret;
   };
 
+  // Deletes only the notifications selected by an internal test endpoint.
+  // Flushes first so notifications created earlier in this request are listed.
+  const cleanupStoreTestNotifications = async (
+    businessId: string,
+    shouldDelete: (notification: { id: string; targetId?: string; dedupeKey?: string; body?: string }) => boolean
+  ): Promise<string[]> => {
+    try {
+      await flushFirestoreRequestSession().catch(() => {});
+      const rows = await listStoreNotifications(businessId);
+      const deleted: string[] = [];
+      for (const row of rows) {
+        if (!shouldDelete(row)) continue;
+        const ok = await deleteStoreNotification(businessId, row.id).catch(() => false);
+        if (ok) deleted.push(row.id);
+      }
+      await flushFirestoreRequestSession().catch(() => {});
+      return deleted;
+    } catch {
+      return [];
+    }
+  };
+
   // Production verification endpoint: confirms a draft twice through the real
   // service and reports whether stock changed exactly once.
   app.post('/api/internal/messenger/confirm-draft-test', async (c) => {
@@ -4034,7 +4058,8 @@ export function createWorkerApp() {
   });
 
   // Production verification endpoint: creates each notification twice and
-  // confirms the deterministic dedupe key prevents duplicates.
+  // confirms the deterministic dedupe key prevents duplicates. All test
+  // notifications (including older ones from previous runs) are deleted.
   app.post('/api/internal/messenger/notifications-test', async (c) => {
     if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
     const body = await readJsonBody<{ businessId?: string }>(c);
@@ -4080,22 +4105,45 @@ export function createWorkerApp() {
       });
       return [draft.id, human.id, failed.id, quota.id, low.id];
     };
-    const firstIds = await run();
-    const secondIds = await run();
-    const nextLowEvent = await notifyStoreLowStock({
-      businessId,
-      productId: 'test_product_dedupe_v1',
-      productName: 'اختبار',
-      stockQuantity: 1,
-      eventKey: 'test_dedupe_v2_next_change',
-    });
+    let firstIds: string[] = [];
+    let secondIds: string[] = [];
+    let nextLowEventId = '';
+    let cleanedIds: string[] = [];
+    try {
+      firstIds = await run();
+      secondIds = await run();
+      const nextLowEvent = await notifyStoreLowStock({
+        businessId,
+        productId: 'test_product_dedupe_v1',
+        productName: 'اختبار',
+        stockQuantity: 1,
+        eventKey: 'test_dedupe_v2_next_change',
+      });
+      nextLowEventId = nextLowEvent.id;
+    } finally {
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) =>
+          n.targetId === 'test_order' ||
+          n.targetId === 'test_conversation' ||
+          n.targetId === 'test_product_dedupe_v1' ||
+          Boolean(n.dedupeKey && n.dedupeKey.includes('test_dedupe'))
+      );
+    }
+    const duplicatePrevented =
+      firstIds.length > 0 && firstIds.every((id, i) => id === secondIds[i]);
+    const nextStockChangeCreatedNewAlert = Boolean(
+      nextLowEventId && nextLowEventId !== firstIds[4]
+    );
     return c.json({
-      ok: firstIds.every((id, i) => id === secondIds[i]) && nextLowEvent.id !== firstIds[4],
+      ok: duplicatePrevented && nextStockChangeCreatedNewAlert,
       firstIds,
       secondIds,
-      duplicatePrevented: firstIds.every((id, i) => id === secondIds[i]),
-      nextStockChangeCreatedNewAlert: nextLowEvent.id !== firstIds[4],
-      distinctLowStockEventId: nextLowEvent.id,
+      duplicatePrevented,
+      nextStockChangeCreatedNewAlert,
+      distinctLowStockEventId: nextLowEventId,
+      notificationsDeleted: cleanedIds.length,
+      cleanedIds,
     });
   });
 
@@ -4125,6 +4173,7 @@ export function createWorkerApp() {
 
   // Production verification endpoint: proves a low-stock alert fires on each
   // stock change, skips stock above the threshold, and does not duplicate a retry.
+  // The temporary test product and every test notification are cleaned up.
   app.post('/api/internal/messenger/stock-alert-test', async (c) => {
     if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
     const body = await readJsonBody<{ businessId?: string }>(c);
@@ -4152,6 +4201,7 @@ export function createWorkerApp() {
     let first: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
     let retry: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
     let second: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let cleanedIds: string[] = [];
     try {
       await setServerDoc(productsCollection, productId, baseProduct);
       aboveThreshold = await notifyLowStockForStoredProduct({
@@ -4182,6 +4232,13 @@ export function createWorkerApp() {
       });
     } finally {
       await deleteServerDoc(productsCollection, productId).catch(() => {});
+      await flushFirestoreRequestSession().catch(() => {});
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) =>
+          n.targetId === productId ||
+          Boolean(n.targetId && n.targetId.startsWith('prod_stock_alert_test_'))
+      );
     }
     const firstId = first?.notification?.id;
     const retryId = retry?.notification?.id;
@@ -4202,8 +4259,87 @@ export function createWorkerApp() {
       duplicatePrevented,
       eachChangeAlerted,
       productDeleted: true,
+      notificationsDeleted: cleanedIds.length,
+      cleanedIds,
       targetSection: second?.notification?.targetSection,
       targetId: second?.notification?.targetId,
+    });
+  });
+
+  // Production verification endpoint: fires a real low-stock notification for
+  // an existing product, checks the target points back to it, then restores
+  // the stock and deletes the verification notification.
+  app.post('/api/internal/messenger/real-low-stock-check', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; productId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const productId = (body.productId || '').trim();
+    if (!businessId || !productId) {
+      return c.json({ ok: false, error: 'businessId and productId are required.' }, 400);
+    }
+    const productsCollection = `businesses/${businessId}/products`;
+    const original = await getServerDoc<Product>(productsCollection, productId);
+    if (!original) {
+      return c.json({ ok: false, error: 'Product was not found.' }, 404);
+    }
+    const originalStock = Math.max(0, Number(original.stockQuantity) || 0);
+    const verifiedStock = Math.min(originalStock, 5);
+    const now = new Date().toISOString();
+    let notificationId = '';
+    let targetSection: string | undefined;
+    let targetId: string | undefined;
+    let notificationBody: string | undefined;
+    let cleanedIds: string[] = [];
+    try {
+      if (originalStock > 5) {
+        // This write stays inside the request session and is overwritten below,
+        // so the live product stock is never committed at a lower value.
+        await setServerDoc(productsCollection, productId, {
+          ...original,
+          stockQuantity: verifiedStock,
+          available: verifiedStock > 0,
+          updatedAt: now,
+        });
+      }
+      const check = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: verifiedStock,
+        eventKey: `real_low_stock_check:${Date.now()}`,
+      });
+      notificationId = check.notification?.id || '';
+      targetSection = check.notification?.targetSection;
+      targetId = check.notification?.targetId;
+      notificationBody = check.notification?.body;
+    } finally {
+      if (originalStock > 5) {
+        // Restore the original product document in the same request session.
+        await setServerDoc(productsCollection, productId, original).catch(() => {});
+      }
+      await flushFirestoreRequestSession().catch(() => {});
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) => n.id === notificationId || Boolean(n.dedupeKey && n.dedupeKey.startsWith('low_stock:' + productId + ':low:real_low_stock_check:'))
+      );
+    }
+    const productStillExists = Boolean(await getServerDoc<Product>(productsCollection, productId));
+    return c.json({
+      ok:
+        Boolean(notificationId) &&
+        targetSection === 'products' &&
+        targetId === productId &&
+        productStillExists,
+      productId,
+      productName: original.name,
+      originalStock,
+      verifiedStock,
+      stockRestored: originalStock,
+      targetSection,
+      targetId,
+      notificationBody,
+      productStillExists,
+      notificationDeleted: cleanedIds.length > 0,
+      notificationsDeleted: cleanedIds.length,
     });
   });
 

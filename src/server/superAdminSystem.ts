@@ -538,6 +538,16 @@ export async function listStoreNotifications(businessId: string): Promise<Notifi
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
+/** Deletes one notification only when it belongs to the given store. */
+export async function deleteStoreNotification(businessId: string, id: string): Promise<boolean> {
+  const cleanId = id.trim();
+  if (!businessId || !cleanId) return false;
+  const existing = await getServerDoc<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION, cleanId);
+  if (!existing || existing.businessId !== businessId) return false;
+  await deleteServerDoc(STORE_NOTIFICATIONS_COLLECTION, cleanId);
+  return true;
+}
+
 export function computeTrialExpiryStatus(sub: BusinessSubscriptionRecord): {
   trialExpiringSoon: boolean;
   hoursRemaining: number;

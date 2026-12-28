@@ -7,7 +7,7 @@ import {
   setServerDoc,
 } from './firestoreRest';
 import { confirmOrderDraftOnce, rejectOrderDraft } from './orderDrafts';
-import { listStoreNotifications } from './superAdminSystem';
+import { deleteStoreNotification, listStoreNotifications } from './superAdminSystem';
 import {
   notifyStoreHumanNeeded,
   notifyStoreLowStock,
@@ -200,4 +200,29 @@ test('confirming a draft that brings stock low alerts once and never duplicates 
   assert.equal(low.length, 1);
   assert.equal(low[0]?.targetSection, 'products');
   assert.equal(low[0]?.targetId, 'prod_low_1');
+});
+
+test('test notification cleanup deletes only the requested store notification', async () => {
+  enableInMemoryServerStoreForTest(true);
+  resetInMemoryServerStoreForTest();
+  const businessId = 'biz_cleanup_test';
+  const otherBusinessId = 'biz_cleanup_other';
+  const first = await notifyStoreLowStock({
+    businessId,
+    productId: 'prod_test_cleanup',
+    productName: 'Test product',
+    stockQuantity: 2,
+    eventKey: 'cleanup_event_1',
+  });
+  const second = await notifyStoreLowStock({
+    businessId,
+    productId: 'prod_test_cleanup',
+    productName: 'Test product',
+    stockQuantity: 1,
+    eventKey: 'cleanup_event_2',
+  });
+  assert.equal(await deleteStoreNotification(otherBusinessId, first.id), false);
+  assert.equal(await deleteStoreNotification(businessId, first.id), true);
+  const remaining = await listStoreNotifications(businessId);
+  assert.deepEqual(remaining.map((n) => n.id), [second.id]);
 });
