@@ -129,9 +129,15 @@ import {
   upsertAdminPlatformProvider,
 } from './src/server/platformAiManager';
 import {
+  DATA_DELETION_PAGE_HTML,
+  PRIVACY_PAGE_HTML,
+  TERMS_PAGE_HTML,
+} from './src/shared/legalPagesHtml';
+import {
   appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
+  filterMessengerWebhookDiagForStore,
   findConnectionByPageId,
   getChannelConnectionRecord,
   getMessengerWebhookDiag,
@@ -258,19 +264,39 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Simple per-IP sliding window rate limiter for /api routes
+// Simple per-IP sliding window rate limiter for /api routes.
+// Auth / OAuth endpoints use a tighter bucket (60/min) than normal API calls (120/min).
 const rateHits = new Map<string, { count: number; resetAt: number }>();
-function apiRateLimit(req: Request, res: Response, next: NextFunction) {
-  const ip = req.ip || 'local';
+const authRateHits = new Map<string, { count: number; resetAt: number }>();
+function hitRateBucket(
+  bucket: Map<string, { count: number; resetAt: number }>,
+  key: string,
+  limit: number
+): boolean {
   const now = Date.now();
-  const entry = rateHits.get(ip);
+  const entry = bucket.get(key);
   if (!entry || now > entry.resetAt) {
-    rateHits.set(ip, { count: 1, resetAt: now + 60_000 });
-    return next();
+    bucket.set(key, { count: 1, resetAt: now + 60_000 });
+    return true;
   }
   entry.count += 1;
-  if (entry.count > 120) {
-    return res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+  return entry.count <= limit;
+}
+function apiRateLimit(req: Request, res: Response, next: NextFunction) {
+  const ip = req.ip || 'local';
+  const isSensitive =
+    req.path.startsWith('/api/auth/') ||
+    req.path.startsWith('/api/integrations/meta/oauth') ||
+    req.path.includes('/oauth/');
+  const allowed = isSensitive
+    ? hitRateBucket(authRateHits, ip, 60)
+    : hitRateBucket(rateHits, ip, 120);
+  if (!allowed) {
+    return res.status(429).json({
+      error: isSensitive
+        ? 'Too many authentication attempts. Try again shortly.'
+        : 'Rate limit exceeded. Try again shortly.',
+    });
   }
   return next();
 }
@@ -2752,9 +2778,10 @@ app.get(
     const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
     const pageId = conn?.pageOrPhoneId || '';
     const all = await getMessengerWebhookDiag();
-    // Return every recent delivery, including events for a different Page ID, so a
-    // mismatch between Meta's Page ID and the linked Page is visible instead of hidden.
-    const events = all.map((e) => ({
+    // Only show this store's own deliveries plus app-level verify/signature and
+    // unmapped-Page events. An event for a Page linked to another store must not
+    // appear here as a mismatch for this store.
+    const events = filterMessengerWebhookDiagForStore(all, verified.businessId, pageId).map((e) => ({
       ...e,
       matchesStorePage:
         e.stage === 'verify_ok' || e.stage === 'verify_failed'
@@ -3302,6 +3329,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
         stage,
         signatureValid: true,
         pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+        businessIds: summary.businessIds,
         events: eventCount,
         processedMessages: summary.processedMessages,
         aiRepliesSent: summary.aiRepliesSent,
@@ -3328,6 +3356,16 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
 
   const result = await processMetaChannelWebhookPayload(channel, body);
   return res.status(200).json(result);
+});
+
+app.get(['/privacy', '/privacy-policy', '/privacy-policy.html'], (_req, res) => {
+  res.type('html').send(PRIVACY_PAGE_HTML);
+});
+app.get(['/terms', '/terms-of-use', '/terms-of-use.html'], (_req, res) => {
+  res.type('html').send(TERMS_PAGE_HTML);
+});
+app.get(['/data-deletion', '/data-deletion.html'], (_req, res) => {
+  res.type('html').send(DATA_DELETION_PAGE_HTML);
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

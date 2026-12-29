@@ -246,7 +246,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
       : 'warning';
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
+    <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#121A2D] dark:text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
       <Card padding="lg" className="max-w-lg w-full space-y-5">
         <div className="flex items-center justify-between gap-3">
           <OrderPilotLogo variant="full" />
@@ -260,7 +260,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
             ) : status === 'REJECTED' || status === 'SUSPENDED' ? (
               <AlertTriangle className="w-5 h-5 text-[#E5484D] shrink-0" />
             ) : (
-              <Clock className="w-5 h-5 text-[#7C3AED] shrink-0" />
+              <Clock className="w-5 h-5 text-[#214FD8] shrink-0" />
             )}
             <h1 className="text-lg font-bold">
               {status === 'APPROVED'
@@ -287,7 +287,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
         {activationRequest?.adminNotes && (
           <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-xs space-y-1">
             <div className="font-semibold flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-[#3485E4]" />
+              <ShieldCheck className="w-4 h-4 text-[#214FD8]" />
               <span>{isAr ? 'ملاحظات الإدارة:' : 'Admin Notes:'}</span>
             </div>
             <p className="text-[#667085] dark:text-[#A8B3C7]">{activationRequest.adminNotes}</p>
@@ -323,7 +323,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
         )}
 
         {feedback && (
-          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-xs text-[#172033] dark:text-[#F8FAFC]">
+          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] text-xs text-[#121A2D] dark:text-[#F8FAFC]">
             {feedback}
           </div>
         )}
@@ -333,13 +333,13 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
           <div className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-xs font-bold flex items-center gap-1.5">
-                <MessageSquare className="w-4 h-4 text-[#7C3AED]" />
+                <MessageSquare className="w-4 h-4 text-[#214FD8]" />
                 <span>{isAr ? 'مراسلة الدعم الفني' : 'Direct Support Desk'}</span>
               </div>
               <button
                 type="button"
                 onClick={() => void loadTickets()}
-                className="text-[11px] font-semibold text-[#3485E4] hover:underline"
+                className="text-[11px] font-semibold text-[#214FD8] hover:underline"
               >
                 {loadingSupport
                   ? isAr ? 'جاري التحميل...' : 'Loading...'
@@ -363,7 +363,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
                       onClick={() => setSelectedTicketId(tItem.id)}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
                         selectedTicketId === tItem.id
-                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
+                          ? 'bg-[#214FD8] text-white border-[#214FD8]'
                           : 'bg-white dark:bg-[#162032] border-[#E5E7EB] dark:border-[#263247]'
                       }`}
                     >
@@ -379,7 +379,7 @@ export const ActivationStatusScreen: React.FC<ActivationStatusScreenProps> = ({
                           key={m.id}
                           className={`p-2 rounded-lg text-xs ${
                             m.senderRole === 'admin'
-                              ? 'bg-[#EEF6FF] dark:bg-[#1B2B44] text-[#172033] dark:text-[#F8FAFC]'
+                              ? 'bg-[#EEF6FF] dark:bg-[#1B2B44] text-[#121A2D] dark:text-[#F8FAFC]'
                               : 'bg-[#F8FAFC] dark:bg-[#162032]'
                           }`}
                         >

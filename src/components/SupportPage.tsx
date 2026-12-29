@@ -256,8 +256,8 @@ export const SupportPage: React.FC<SupportPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2.5">
-            <LifeBuoy className="w-7 h-7 text-[#7C3AED]" />
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-2.5">
+            <LifeBuoy className="w-7 h-7 text-[#214FD8]" />
             <span>{t.nav.support}</span>
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
@@ -290,8 +290,8 @@ export const SupportPage: React.FC<SupportPageProps> = ({
 
       {!isCloudAuth ? (
         <Card padding="lg" className="text-center space-y-2 py-10">
-          <ShieldCheck className="w-8 h-8 text-[#7C3AED] mx-auto" />
-          <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <ShieldCheck className="w-8 h-8 text-[#214FD8] mx-auto" />
+          <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar'
               ? 'يتطلب نظام التذاكر تسجيل الدخول السحابي'
               : 'Sign in with your cloud account to open support tickets'}
@@ -314,7 +314,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                   onClick={() => setStatusFilter(f)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                     statusFilter === f
-                      ? 'bg-[#101828] dark:bg-[#7C3AED] text-white'
+                      ? 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
                       : 'bg-[#F8FAFC] dark:bg-[#0B1220] text-[#667085] dark:text-[#A8B3C7]'
                   }`}
                 >
@@ -348,16 +348,16 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                       onClick={() => setSelectedId(c.id)}
                       className={`w-full text-start p-3 rounded-xl border transition-colors cursor-pointer ${
                         selected
-                          ? 'border-[#7C3AED] bg-[#F5F3FF]/60 dark:bg-[#7C3AED]/10'
+                          ? 'border-[#214FD8] bg-[#EEF3FF]/60 dark:bg-[#214FD8]/10'
                           : 'border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                        <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                           {c.subject}
                         </div>
                         {c.unreadByUser > 0 && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#214FD8] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
                             {c.unreadByUser}
                           </span>
                         )}
@@ -396,7 +396,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
               <>
                 <div className="pb-3 border-b border-[#E5E7EB] dark:border-[#263247] flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {selectedConversation.subject}
                     </h2>
                     <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -428,8 +428,8 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                         <div
                           className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
                             m.senderRole === 'user'
-                              ? 'bg-[#101828] dark:bg-[#7C3AED] text-white'
-                              : 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                              ? 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
+                              : 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
                           }`}
                         >
                           <div className="text-[10px] opacity-75 font-semibold mb-0.5">
@@ -512,7 +512,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
             <option value="technical">{categoryLabel('technical')}</option>
           </SelectField>
           <div>
-            <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1.5">
+            <label className="block text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] mb-1.5">
               {language === 'ar' ? 'تفاصيل الرسالة' : 'Message'}
             </label>
             <textarea

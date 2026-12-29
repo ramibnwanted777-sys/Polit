@@ -1,7 +1,11 @@
 import { Hono, type Context, type Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { ADMIN_BYPASS_PLAN_ID, selectFreeProviderRoute } from '../shared/aiRouter';
-import { PRIVACY_POLICY_HTML } from '../shared/privacyPolicyHtml';
+import {
+  DATA_DELETION_PAGE_HTML,
+  PRIVACY_PAGE_HTML,
+  TERMS_PAGE_HTML,
+} from '../shared/legalPagesHtml';
 import { sanitizeCustomerMessage } from '../shared/security';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import type { ChatTurnPayload } from '../shared/geminiChat';
@@ -36,12 +40,14 @@ import {
   appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
+  filterMessengerWebhookDiagForStore,
   findConnectionByPageId,
   getChannelConnectionRecord,
   getMessengerWebhookDiag,
   getPageWebhookSubscription,
   getSanitizedChannelStatus,
   listSanitizedChannelStatuses,
+  pruneMessengerWebhookDiag,
   saveChannelCredentials,
   sendOfficialChannelMessage,
   setChannelAiAutoReply,
@@ -288,7 +294,7 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-28-cleanup-test-notifications-1';
+const WORKER_BUILD_TAG = '2026-12-30-public-launch-phase1';
 
 /** True when a Worker fetch to its own public origin cannot reach an origin server. */
 function isSelfFetchUnreachableStatus(status: number): boolean {
@@ -637,9 +643,28 @@ export function createWorkerApp() {
     c.header('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   });
 
-  // Sliding window rate limiter per isolate IP
+  // Sliding window rate limiter per isolate IP. Auth/OAuth endpoints get a
+  // tighter bucket (60/min) than normal API traffic (120/min).
   const ipRateHits = new Map<string, { count: number; resetAt: number }>();
+  const authRateHits = new Map<string, { count: number; resetAt: number }>();
   const userAiRateHits = new Map<string, { count: number; resetAt: number }>();
+  const hitRateBucket = (
+    bucket: Map<string, { count: number; resetAt: number }>,
+    key: string,
+    limit: number
+  ): boolean => {
+    const now = Date.now();
+    const entry = bucket.get(key);
+    if (!entry || now > entry.resetAt) {
+      bucket.set(key, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    entry.count += 1;
+    if (bucket.size > 5000) {
+      for (const [k, v] of bucket) if (now > v.resetAt) bucket.delete(k);
+    }
+    return entry.count <= limit;
+  };
 
   app.use('/api/*', async (c, next) => {
     // Signed internal reply tasks are authenticated by a short-lived HMAC token.
@@ -651,15 +676,23 @@ export function createWorkerApp() {
       c.req.header('cf-connecting-ip') ||
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
       'worker-local';
-    const now = Date.now();
-    const entry = ipRateHits.get(ip);
-    if (!entry || now > entry.resetAt) {
-      ipRateHits.set(ip, { count: 1, resetAt: now + 60_000 });
-      return next();
-    }
-    entry.count += 1;
-    if (entry.count > 120) {
-      return c.json({ ok: false, error: 'Rate limit exceeded. Try again shortly.' }, 429);
+    const isSensitive =
+      c.req.path.startsWith('/api/auth/') ||
+      c.req.path.startsWith('/api/integrations/meta/oauth') ||
+      c.req.path.includes('/oauth/');
+    const allowed = isSensitive
+      ? hitRateBucket(authRateHits, ip, 60)
+      : hitRateBucket(ipRateHits, ip, 120);
+    if (!allowed) {
+      return c.json(
+        {
+          ok: false,
+          error: isSensitive
+            ? 'Too many authentication attempts. Try again shortly.'
+            : 'Rate limit exceeded. Try again shortly.',
+        },
+        429
+      );
     }
     return next();
   });
@@ -1573,6 +1606,18 @@ export function createWorkerApp() {
       updated,
       notifications: await listStoreNotifications(verified.businessId),
     });
+  });
+
+  // Deletes one server-generated notification for the merchant's own store.
+  app.post('/api/notifications/delete', requireAuth, async (c) => {
+    const { businessId, id } = await readJsonBody<{ businessId?: string; id?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const notificationId = typeof id === 'string' ? id.trim() : '';
+    if (!notificationId) return c.json({ ok: false, error: 'Notification id is required.' }, 400);
+    const deleted = await deleteStoreNotification(verified.businessId, notificationId).catch(() => false);
+    if (!deleted) return c.json({ ok: false, error: 'Notification not found.' }, 404);
+    return c.json({ ok: true, deleted });
   });
 
   // Order draft actions: confirm is guarded server-side so stock changes exactly once.
@@ -3280,9 +3325,10 @@ export function createWorkerApp() {
     const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
     const pageId = conn?.pageOrPhoneId || '';
     const all = await getMessengerWebhookDiag();
-    // Return every recent delivery, including events for a different Page ID, so a
-    // mismatch between Meta's Page ID and the linked Page is visible instead of hidden.
-    const events = all.map((e) => ({
+    // Only show this store's own deliveries plus app-level verify/signature and
+    // unmapped-Page events. An event for a Page linked to another store must not
+    // appear here as a mismatch for this store.
+    const events = filterMessengerWebhookDiagForStore(all, verified.businessId, pageId).map((e) => ({
       ...e,
       matchesStorePage:
         e.stage === 'verify_ok' || e.stage === 'verify_failed'
@@ -3809,6 +3855,7 @@ export function createWorkerApp() {
         stage: result.ok ? 'reply_task_done' : result.skipped ? 'reply_task_skipped' : 'reply_task_error',
         signatureValid: true,
         pageIds: [],
+        businessIds: [businessId],
         conversationId,
         note: result.ok
           ? result.alreadyReplied
@@ -4041,6 +4088,44 @@ export function createWorkerApp() {
       return [];
     }
   };
+
+  // Internal cleanup helper (protected by MESSENGER_CRON_SECRET): removes one
+  // conversation from a store inbox.
+  app.post('/api/internal/messenger/conversation-delete', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; conversationId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const conversationId = (body.conversationId || '').trim();
+    if (!businessId || !conversationId) {
+      return c.json({ ok: false, error: 'businessId and conversationId are required.' }, 400);
+    }
+    const inboxDocs = await listServerCollectionDocs<Record<string, any>>('messengerInboxes', 30);
+    const inbox = inboxDocs.find((doc) => doc.id === businessId)?.data as any;
+    if (!inbox || !Array.isArray(inbox.conversations)) {
+      return c.json({ ok: false, removed: 0, conversationId, error: 'Inbox not found.' }, 404);
+    }
+    const before = inbox.conversations.length;
+    inbox.conversations = inbox.conversations.filter((conv: any) => conv.id !== conversationId);
+    const removed = before - inbox.conversations.length;
+    if (removed > 0) {
+      // Replace the stored inbox directly: the merge helper keeps remote
+      // conversations, which would resurrect the one we intend to remove.
+      await setServerDoc('messengerInboxes', businessId, inbox);
+      await flushFirestoreRequestSession().catch(() => {});
+    }
+    return c.json({ ok: removed > 0, removed, conversationId });
+  });
+
+// Internal cleanup helper (protected by MESSENGER_CRON_SECRET): removes
+// temporary waitUntil/subrequest probe entries from Messenger diagnostics.
+app.post('/api/internal/messenger/webhook-diag-clean', async (c) => {
+  if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+  const removed = await pruneMessengerWebhookDiag(
+    (entry) => typeof entry.note === 'string' && /waituntil|subprobe|probe/i.test(entry.note)
+  );
+  await flushFirestoreRequestSession().catch(() => {});
+  return c.json({ ok: true, removed });
+});
 
   // Production verification endpoint: confirms a draft twice through the real
   // service and reports whether stock changed exactly once.
@@ -4343,6 +4428,24 @@ export function createWorkerApp() {
     });
   });
 
+  // Internal cleanup helper (protected by MESSENGER_CRON_SECRET): deletes one
+  // notification by id only when it belongs to the given store.
+  app.post('/api/internal/messenger/notification-delete', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; notificationId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const notificationId = (body.notificationId || '').trim();
+    if (!businessId || !notificationId) {
+      return c.json({ ok: false, error: 'businessId and notificationId are required.' }, 400);
+    }
+    const deleted = await deleteStoreNotification(businessId, notificationId);
+    await flushFirestoreRequestSession().catch(() => {});
+    const stillExists = await listStoreNotifications(businessId)
+      .then((rows) => rows.some((n) => n.id === notificationId))
+      .catch(() => true);
+    return c.json({ ok: deleted && !stillExists, deleted, stillExists, notificationId });
+  });
+
   app.post('/api/internal/messenger/inject-test', async (c) => {
     const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
     const provided =
@@ -4371,7 +4474,6 @@ export function createWorkerApp() {
     const origin = new URL(c.req.url).origin;
     const gapMs = Math.max(0, Math.min(5000, Number(body.gapMs) || 300));
     const summaries: unknown[] = [];
-    const budget = getActiveSubrequestBudget();
     for (let i = 0; i < texts.length; i += 1) {
       const text = texts[i].trim();
       const payload = {
@@ -4395,16 +4497,15 @@ export function createWorkerApp() {
         origin,
         deferReply: async ({ businessId: b, conversationId, origin: o }) => {
           await flushFirestoreRequestSession();
-          await scheduleInternalMessengerTask(c, {
+          await processMessengerReplyTask({
             businessId: b,
             conversationId,
             origin: o,
             attempt: 0,
             kind: 'reply',
-            delayMs: 0,
             lean: false,
-            budget,
-          });
+          }).catch(() => {});
+          await flushFirestoreRequestSession().catch(() => {});
         },
       });
       summaries.push(summary);
@@ -4413,7 +4514,14 @@ export function createWorkerApp() {
       }
     }
     await flushFirestoreRequestSession().catch(() => {});
-    return c.json({ ok: true, businessId, pageId, senderPsid, injected: texts.length, summaries });
+    return c.json({
+      ok: true,
+      businessId,
+      pageId,
+      senderPsid,
+      injected: texts.length,
+      summaries,
+    });
   });
 
   app.post('/api/webhooks/:channel', async (c) => {
@@ -4503,6 +4611,7 @@ export function createWorkerApp() {
             stage,
             signatureValid: true,
             pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+            businessIds: summary.businessIds,
             events: eventCount,
             processedMessages: summary.processedMessages,
             aiRepliesSent: summary.aiRepliesSent,
@@ -4510,138 +4619,27 @@ export function createWorkerApp() {
             error: summary.skipReason || summary.errors[0],
           });
         };
-        // Store the customer message and queue the AI reply in its own invocation
-        // (the same path the manual retry button uses), then answer Meta quickly.
-        // Inline processing exceeded Meta's webhook timeout in production.
+        // Store the customer message, finish the AI reply inline, then answer Meta.
+        // This host returns 522 on Worker self-fetch, and waitUntil shares the same
+        // request's subrequest limit, so a split reply stalls when the dashboard is closed.
         const origin = new URL(c.req.url).origin;
         const budget = getActiveSubrequestBudget();
-        const trackedWebhookFetch: typeof fetch = budget
-          ? (input, init) => budget.fetch(input, init)
-          : (input, init) => fetch(input, init);
-        const replyTasks: Promise<unknown>[] = [];
-        let keepAliveRegistered = false;
         const summary = await processMetaMessengerWebhookPayload(body, {
           origin,
-          deferReply: async ({ businessId, conversationId, origin: taskOrigin, watchdogDelayMs }) => {
-            // Commit the stored customer message before a separate invocation reads the inbox.
+          deferReply: async ({ businessId, conversationId, origin: taskOrigin }) => {
             await flushFirestoreRequestSession();
-            const replyExpiresAt = Date.now() + 120_000;
-            const replyToken = await createMessengerReplyTaskToken({
+            await processMessengerReplyTask({
               businessId,
               conversationId,
-              expiresAt: replyExpiresAt,
+              origin: taskOrigin,
               attempt: 0,
               kind: 'reply',
               lean: false,
-            });
-            if (!replyToken) throw new Error('Internal task signing secret is missing.');
-            // Watchdog: if the reply task is dropped or never starts, this task
-            // checks the conversation shortly after and starts the reply itself.
-            const watchdogDelay = Math.max(0, watchdogDelayMs);
-            const watchdogExpiresAt = Date.now() + watchdogDelay + 120_000;
-            const watchdogToken = await createMessengerReplyTaskToken({
-              businessId,
-              conversationId,
-              expiresAt: watchdogExpiresAt,
-              attempt: 1,
-              kind: 'watchdog',
-              lean: false,
-            });
-            if (!watchdogToken) throw new Error('Internal task signing secret is missing.');
-            let usedLocalFallback = false;
-            const postTask = async (
-              payload: Record<string, unknown>,
-              delayMs: number
-            ): Promise<void> => {
-              if (delayMs > 0) {
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
-              }
-              let res: Response | null = null;
-              try {
-                res = await trackedWebhookFetch(
-                  new URL('/api/internal/messenger/process-reply', taskOrigin).toString(),
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                  }
-                );
-                await res.text().catch(() => '');
-              } catch {
-                res = null;
-              }
-              // The host returns a fast 522 for a Worker self-fetch. Run the same
-              // reply locally in this waitUntil invocation so the customer is answered.
-              if (
-                (!res || isSelfFetchUnreachableStatus(res.status)) &&
-                payload.kind !== 'watchdog'
-              ) {
-                usedLocalFallback = true;
-                budget?.logStep('webhook_reply_local_fallback');
-                await new Promise((resolve) => setTimeout(resolve, 0));
-                await processMessengerReplyTask({
-                  businessId,
-                  conversationId,
-                  origin: taskOrigin,
-                  attempt: 0,
-                  kind: 'reply',
-                  lean: false,
-                  scheduleTask: (nextTask) =>
-                    scheduleInternalMessengerTask(c, {
-                      businessId,
-                      conversationId,
-                      origin: taskOrigin,
-                      attempt: nextTask.attempt,
-                      kind: nextTask.kind,
-                      delayMs: nextTask.delayMs,
-                      budget,
-                    }),
-                }).catch(() => {});
-                await flushFirestoreRequestSession().catch(() => {});
-              }
-            };
-            const replyTask = postTask(
-              {
-                businessId,
-                conversationId,
-                expiresAt: replyExpiresAt,
-                token: replyToken,
-                attempt: 0,
-                kind: 'reply',
-              },
-              0
-            ).catch(() => '');
-            const watchdogTask = (async () => {
-              // If this invocation answered the message locally (self-fetch 522),
-              // no delayed watchdog is needed and nothing long stays in waitUntil.
-              await replyTask.catch(() => {});
-              if (usedLocalFallback) return;
-              await postTask(
-                {
-                  businessId,
-                  conversationId,
-                  expiresAt: watchdogExpiresAt,
-                  token: watchdogToken,
-                  attempt: 1,
-                  kind: 'watchdog',
-                },
-                watchdogDelay
-              );
-            })().catch(() => '');
-            replyTasks.push(replyTask, watchdogTask);
-            try {
-              registerWorkerWaitUntil(c, replyTask);
-              registerWorkerWaitUntil(c, watchdogTask);
-              keepAliveRegistered = true;
-            } catch {
-              // No execution context (tests): awaited below before returning.
-            }
+            }).catch(() => {});
+            await flushFirestoreRequestSession().catch(() => {});
           },
         });
-        if (!keepAliveRegistered && replyTasks.length > 0) {
-          await Promise.allSettled(replyTasks);
-        }
-        budget?.logStep('webhook_reply_queued');
+        budget?.logStep('webhook_reply_inline');
         await appendDiagFromSummary(summary);
         budget?.logStep('webhook_done');
         return c.json({ ok: true, ...summary }, 200);
@@ -4664,8 +4662,14 @@ export function createWorkerApp() {
   });
 
   // Served inline so hosts that redirect .html URLs to clean paths cannot loop.
-  app.get('/privacy', (c) => c.html(PRIVACY_POLICY_HTML));
-  app.get('/privacy-policy', (c) => c.html(PRIVACY_POLICY_HTML));
+  app.get('/privacy', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/privacy-policy', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/privacy-policy.html', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/terms', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/terms-of-use', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/terms-of-use.html', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/data-deletion', (c) => c.html(DATA_DELETION_PAGE_HTML));
+  app.get('/data-deletion.html', (c) => c.html(DATA_DELETION_PAGE_HTML));
 
   app.all('/api/*', (c) => {
     return c.json({ ok: false, error: `Unknown API route: ${c.req.path}` }, 404);

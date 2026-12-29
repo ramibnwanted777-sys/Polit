@@ -60,7 +60,7 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.automations}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -85,28 +85,28 @@ export const AutomationsPage: React.FC<AutomationsPageProps> = ({
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-[#7C3AED]" />
-                  <span className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <Zap className="w-4 h-4 text-[#214FD8]" />
+                  <span className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {rule.name}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
                   <span>
-                    <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                       {language === 'ar' ? 'المشغّل:' : 'Trigger:'}
                     </strong>{' '}
                     {rule.trigger}
                   </span>
                   <span aria-hidden="true">→</span>
                   <span>
-                    <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                       {language === 'ar' ? 'الشرط:' : 'Condition:'}
                     </strong>{' '}
                     {rule.conditionDetail}
                   </span>
                   <span aria-hidden="true">→</span>
                   <span>
-                    <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                    <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                       {language === 'ar' ? 'الإجراء:' : 'Action:'}
                     </strong>{' '}
                     {rule.action}

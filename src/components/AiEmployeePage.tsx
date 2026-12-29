@@ -903,7 +903,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.ai_employee}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -916,7 +916,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           <Button
             size="sm"
             variant="secondary"
-            icon={<Wand2 className="w-4 h-4 text-[#7C3AED]" />}
+            icon={<Wand2 className="w-4 h-4 text-[#214FD8]" />}
             onClick={handleAutoConfigureAi}
           >
             {labels.autoConfigure}
@@ -936,11 +936,11 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card
           padding="lg"
-          className="lg:col-span-7 border-[#7C3AED]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#F5F3FF] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539] flex flex-col justify-between space-y-4"
+          className="lg:col-span-7 border-[#214FD8]/40 bg-gradient-to-br from-white via-[#FFF8F4] to-[#EEF3FF] dark:from-[#111C2E] dark:via-[#142034] dark:to-[#1C2539] flex flex-col justify-between space-y-4"
         >
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold tracking-wide text-[#7C3AED]">
+              <span className="text-[11px] font-bold tracking-wide text-[#214FD8]">
                 {labels.setupBadge}
               </span>
               {isActivated && (
@@ -950,7 +950,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                 />
               )}
             </div>
-            <h2 className="text-xl sm:text-2xl font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-xl sm:text-2xl font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {labels.heroTitle}
             </h2>
             <p className="text-xs sm:text-sm text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
@@ -973,7 +973,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               ).map((item) => (
                 <div
                   key={item}
-                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/80 dark:bg-[#0B1220]/60 border border-[#E5E7EB]/80 dark:border-[#263247] text-xs text-[#172033] dark:text-[#F8FAFC]"
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/80 dark:bg-[#0B1220]/60 border border-[#E5E7EB]/80 dark:border-[#263247] text-xs text-[#121A2D] dark:text-[#F8FAFC]"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 text-[#16A36A] shrink-0" />
                   <span>{item}</span>
@@ -1013,7 +1013,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                     <XCircle className="w-4 h-4 text-[#E5484D] shrink-0 mt-0.5" />
                   )}
                   <div className="min-w-0">
-                    <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       {STEP_LABELS[st.id][language]}
                     </div>
                     <div className="text-[#667085] dark:text-[#A8B3C7]">{st.detail}</div>
@@ -1028,7 +1028,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               )}
               {activationTranscripts.length > 0 && (
                 <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2">
-                  <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {language === 'ar' ? 'نتائج محادثات الاختبار الحية:' : 'Live Test Conversation Results:'}
                   </div>
                   {activationTranscripts.map((tr) => (
@@ -1044,7 +1044,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                         />
                       </div>
                       <div className="text-[#667085] dark:text-[#A8B3C7]">{tr.prompt}</div>
-                      <div className="text-[#172033] dark:text-[#F8FAFC]">{tr.reply}</div>
+                      <div className="text-[#121A2D] dark:text-[#F8FAFC]">{tr.reply}</div>
                     </div>
                   ))}
                 </div>
@@ -1057,7 +1057,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
         <Card padding="lg" className="lg:col-span-5 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {labels.serviceCardTitle}
               </h2>
               <button
@@ -1112,7 +1112,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                 }`}
               >
                 <span className="text-[#667085] dark:text-[#A8B3C7]">{labels.usageLabel}</span>
-                <span dir="ltr" className="font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <span dir="ltr" className="font-mono-num font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {serviceStatus
                     ? `${serviceStatus.businessDailyUsed} / ${serviceStatus.businessDailyLimit}`
                     : '—'}
@@ -1150,7 +1150,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                   <span
                     className={
                       step.done
-                        ? 'text-[#172033] dark:text-[#F8FAFC] font-medium'
+                        ? 'text-[#121A2D] dark:text-[#F8FAFC] font-medium'
                         : 'text-[#667085] dark:text-[#A8B3C7]'
                     }
                   >
@@ -1190,7 +1190,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             onClick={() => setTab(item.id)}
             className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
               tab === item.id
-                ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                 : 'text-[#667085] dark:text-[#A8B3C7]'
             }`}
           >
@@ -1205,7 +1205,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           <Card className="lg:col-span-7 space-y-5" padding="lg">
             {/* Simple 4-card AI Employee Personality selector */}
             <div className="space-y-2.5">
-              <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {labels.personalityTitle}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1221,11 +1221,11 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                       onClick={() => updateAi({ tone: p.id })}
                       className={`p-3 rounded-xl border text-start cursor-pointer transition-colors ${
                         selected
-                          ? 'border-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
+                          ? 'border-[#214FD8] bg-[#EEF3FF]/70 dark:bg-[#214FD8]/10'
                           : 'border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220]'
                       }`}
                     >
-                      <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.title[language]}
                       </div>
                       <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -1350,7 +1350,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
             <div className="space-y-3 pt-3 border-t border-[#E5E7EB] dark:border-[#263247]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {language === 'ar'
                       ? 'التحكم بتوصيات المنتجات من الكتالوج'
                       : language === 'fr'
@@ -1423,7 +1423,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
 
           <Card className="lg:col-span-5 space-y-4" padding="lg">
             <div>
-              <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'رسالة الترحيب' : 'Welcome Message'}
               </label>
               <textarea
@@ -1434,7 +1434,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'تعليمات المتجر الصارمة' : 'Business Instructions'}
               </label>
               <textarea
@@ -1445,7 +1445,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'الموضوعات المقيدة' : 'Restricted Subjects'}
               </label>
               <textarea
@@ -1456,7 +1456,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'قواعد التصعيد للبشري' : 'Human Escalation Rules'}
               </label>
               <textarea
@@ -1488,7 +1488,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
         <div className="space-y-5">
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'سياسات ومعلومات المتجر' : 'Store Policies & Facts'}
               </h2>
               <Button
@@ -1554,7 +1554,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           </Card>
 
           <Card padding="lg" className="space-y-4">
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'الأسئلة الشائعة (FAQ)' : 'Frequently Asked Questions'}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
@@ -1628,7 +1628,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {labels.suiteHeading}
                 </h2>
                 <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1656,7 +1656,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                     className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                         {res.title}
                       </span>
                       <StatusLabel
@@ -1667,7 +1667,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                     <div className="text-[#667085] dark:text-[#A8B3C7]">
                       <strong>{language === 'ar' ? 'سؤال العميل:' : 'Customer:'}</strong> {res.prompt}
                     </div>
-                    <div className="text-[#172033] dark:text-[#F8FAFC] bg-white dark:bg-[#111C2E] p-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#263247]">
+                    <div className="text-[#121A2D] dark:text-[#F8FAFC] bg-white dark:bg-[#111C2E] p-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#263247]">
                       {res.reply}
                     </div>
                     <div className="text-[11px] text-[#16A36A] flex items-center gap-1">
@@ -1704,7 +1704,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                         className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
                           item.role === 'customer'
                             ? 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247]'
-                            : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
+                            : 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
                         }`}
                       >
                         {item.text}
@@ -1727,10 +1727,10 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                           <button
                             type="button"
                             onClick={() => void handlePlayTestTts(idx, item.text)}
-                            className="inline-flex items-center gap-1 text-[10px] text-[#667085] hover:text-[#7C3AED] cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[10px] text-[#667085] hover:text-[#214FD8] cursor-pointer"
                           >
                             {playingIdx === idx ? (
-                              <Square className="w-3 h-3 text-[#7C3AED]" />
+                              <Square className="w-3 h-3 text-[#214FD8]" />
                             ) : (
                               <Volume2 className="w-3 h-3" />
                             )}
@@ -1749,7 +1749,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
                 )}
                 {testing && streamingTestReply && (
                   <div className="flex flex-col items-end">
-                    <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-[#101828]/90 dark:bg-[#7C3AED]/90 text-white">
+                    <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-[#121A2D]/90 dark:bg-[#214FD8]/90 text-white">
                       {streamingTestReply}
                     </div>
                   </div>
@@ -1758,7 +1758,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
               {testInput.trim() && (
                 <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mb-1.5">
                   {language === 'ar' ? 'اللهجة المكتشفة:' : 'Detected dialect:'}{' '}
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                     {detectCustomerDialect(testInput).dialect}
                   </strong>
                 </div>
@@ -1845,7 +1845,7 @@ export const AiEmployeePage: React.FC<AiEmployeePageProps> = ({
         title={labels.confirmAutoReplyTitle}
       >
         <div className="space-y-4 text-xs">
-          <div className="flex items-start gap-2.5 text-[#172033] dark:text-[#F8FAFC]">
+          <div className="flex items-start gap-2.5 text-[#121A2D] dark:text-[#F8FAFC]">
             <AlertTriangle className="w-5 h-5 text-[#F5A623] shrink-0" />
             <p className="leading-relaxed">{labels.confirmAutoReplyBody}</p>
           </div>

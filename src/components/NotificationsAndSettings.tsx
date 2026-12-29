@@ -39,6 +39,9 @@ import { Button, Card, InputField, SelectField, StatusLabel, ToggleSwitch } from
 import { FirebaseDiagnosticsCard } from './FirebaseDiagnosticsCard';
 import { PrivacyPolicyPage } from './PrivacyPolicyPage';
 
+const tr = (language: Language, ar: string, fr: string, en: string): string =>
+  language === 'ar' ? ar : language === 'fr' ? fr : en;
+
 interface NotificationsPageProps {
   workspace: WorkspaceState;
   language: Language;
@@ -59,7 +62,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   const t = getTranslations(language);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [prefs, setPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  const unreadCount = workspace.notifications.filter((n) => !n.read).length;
   const items = workspace.notifications.filter((n) =>
     filter === 'unread' ? !n.read : true
   );
@@ -68,46 +73,75 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
     businessId: string;
     id?: string;
     all?: boolean;
-  }): Promise<void> => {
+  }): Promise<boolean> => {
     try {
       const headers = await getFirebaseAuthHeaders();
-      if (!headers.Authorization) return;
-      await fetch('/api/notifications/read', {
+      if (!headers.Authorization) return false;
+      const res = await fetch('/api/notifications/read', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(payload),
       });
+      return res.ok;
     } catch {
-      // Read state will resync on the next poll.
+      return false;
+    }
+  };
+
+  const syncServerNotificationDelete = async (id: string): Promise<boolean> => {
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      if (!headers.Authorization) return false;
+      const res = await fetch('/api/notifications/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ businessId: workspace.business.id, id }),
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   };
 
   const updatePrefs = async (next: NotificationPrefs) => {
     if (next.browserPush) {
       if (typeof Notification === 'undefined') {
-        onToast('Browser notifications unavailable.', 'info');
-        setPrefs({ ...next, browserPush: false });
-        saveNotificationPrefs({ ...next, browserPush: false });
+        onToast(
+          tr(language, 'إشعارات المتصفح غير مدعومة في هذا المتصفح.', 'Notifications navigateur indisponibles.', 'Browser notifications unavailable.'),
+          'info'
+        );
+        const fallback = { ...next, browserPush: false };
+        setPrefs(fallback);
+        saveNotificationPrefs(fallback);
         return;
       }
       const perm = await Notification.requestPermission();
       if (perm !== 'granted') {
         onToast(
-          language === 'ar'
-            ? 'تم رفض إذن إشعارات المتصفح. فعّله من إعدادات المتصفح.'
-            : 'Browser notification permission was not granted.',
+          tr(
+            language,
+            'تم رفض إذن إشعارات المتصفح. فعّله من إعدادات المتصفح.',
+            'Autorisation refusée. Activez les notifications dans votre navigateur.',
+            'Browser notification permission was not granted. Enable it in your browser settings.'
+          ),
           'info'
         );
-        setPrefs({ ...next, browserPush: false });
-        saveNotificationPrefs({ ...next, browserPush: false });
+        const fallback = { ...next, browserPush: false };
+        setPrefs(fallback);
+        saveNotificationPrefs(fallback);
         return;
       }
     }
     setPrefs(next);
     saveNotificationPrefs(next);
-    if (next.browserPush) {
-      onToast(language === 'ar' ? 'تم تفعيل إشعارات المتصفح.' : 'Browser notifications enabled.', 'success');
-    }
+    onToast(
+      next.browserPush
+        ? tr(language, 'تم تفعيل إشعارات المتصفح.', 'Notifications navigateur activées.', 'Browser notifications enabled.')
+        : next.sound
+        ? tr(language, 'تم حفظ إعدادات الإشعارات: الصوت مفعّل.', 'Préférences enregistrées : son activé.', 'Notification settings saved: sound on.')
+        : tr(language, 'تم إيقاف صوت التنبيه.', 'Son désactivé.', 'Notification sound turned off.'),
+      'success'
+    );
   };
 
   const requestBrowserNotifications = () => void updatePrefs({ ...prefs, browserPush: !prefs.browserPush });
@@ -116,7 +150,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.notifications}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -133,15 +167,26 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             size="sm"
             variant="secondary"
             icon={<CheckCheck className="w-4 h-4" />}
-            onClick={() => {
+            loading={busyAction === 'mark_all'}
+            disabled={unreadCount === 0}
+            onClick={async () => {
+              if (busyAction) return;
+              setBusyAction('mark_all');
               onUpdateWorkspace((prev) => ({
                 ...prev,
                 notifications: prev.notifications.map((n) => ({ ...n, read: true })),
               }));
-              void syncServerNotificationsRead({ businessId: workspace.business.id, all: true });
+              const ok = await syncServerNotificationsRead({ businessId: workspace.business.id, all: true });
+              setBusyAction(null);
+              onToast(
+                ok
+                  ? tr(language, 'تم تحديد كل الإشعارات كمقروءة.', 'Toutes les notifications sont marquées comme lues.', 'All notifications marked as read.')
+                  : tr(language, 'تم التحديد محلياً، لكن تعذر حفظ الحالة على الخادم. أعد المحاولة.', 'Marqué localement, mais la synchronisation serveur a échoué.', 'Marked locally, but saving to the server failed. Try again.'),
+                ok ? 'success' : 'error'
+              );
             }}
           >
-            {language === 'ar' ? 'تحديد الكل كمقروء' : 'Mark All Read'}
+            {tr(language, 'تحديد الكل كمقروء', 'Tout marquer comme lu', 'Mark All Read')}
           </Button>
           <Button size="sm" variant="outline" icon={<HelpCircle className="w-4 h-4" />} onClick={() => onStartTour('notifications')}>
             {t.common.showMeHow}
@@ -169,7 +214,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           type="button"
           onClick={() => setFilter('all')}
           className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-            filter === 'all' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+            filter === 'all' ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
           }`}
         >
           {t.common.all}
@@ -178,17 +223,19 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           type="button"
           onClick={() => setFilter('unread')}
           className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-            filter === 'unread' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+            filter === 'unread' ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
           }`}
         >
-          {language === 'ar' ? 'غير مقروءة' : 'Unread'}
+          {tr(language, 'غير مقروءة', 'Non lues', 'Unread')} ({unreadCount})
         </button>
       </div>
 
       <div className="space-y-3">
         {items.length === 0 ? (
-          <Card padding="lg" className="text-center text-xs text-[#667085]">
-            {t.common.empty}
+          <Card padding="lg" className="text-center text-xs text-[#667085] dark:text-[#A8B3C7]">
+            {filter === 'unread' && unreadCount === 0
+              ? tr(language, 'لا توجد إشعارات غير مقروءة.', 'Aucune notification non lue.', 'No unread notifications.')
+              : tr(language, 'لا توجد إشعارات بعد. ستظهر هنا إشعارات الطلبات والمخزون والقنوات.', 'Aucune notification pour le moment.', 'No notifications yet. Order, stock and channel alerts will appear here.')}
           </Card>
         ) : (
           items.map((n) => (
@@ -200,7 +247,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                 title={language === 'ar' ? 'فتح العنصر المرتبط' : 'Open related item'}
               >
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <span className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {n.title}
                   </span>
                   {!n.read && <StatusLabel label={language === 'ar' ? 'جديد' : 'New'} tone="accent" />}
@@ -214,14 +261,14 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                     variant="secondary"
                     onClick={() => onOpenNotification(n)}
                   >
-                    {language === 'ar' ? 'فتح' : 'Open'}
+                    {tr(language, 'فتح', 'Ouvrir', 'Open')}
                   </Button>
                 )}
                 {!n.read && (
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => {
+                    onClick={async () => {
                       onUpdateWorkspace((prev) => ({
                         ...prev,
                         notifications: prev.notifications.map((item) =>
@@ -229,26 +276,49 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                         ),
                       }));
                       if (n.id.startsWith('notif_')) {
-                        void syncServerNotificationsRead({
+                        const ok = await syncServerNotificationsRead({
                           businessId: workspace.business.id,
                           id: n.id,
                         });
+                        if (!ok) {
+                          onToast(
+                            tr(language, 'تم التحديد محلياً، لكن تعذر حفظه على الخادم.', 'Marqué localement, synchronisation serveur échouée.', 'Marked locally, but saving to the server failed.'),
+                            'error'
+                          );
+                        }
                       }
                     }}
                   >
-                    {language === 'ar' ? 'مقروء' : 'Read'}
+                    {tr(language, 'مقروء', 'Lu', 'Read')}
                   </Button>
                 )}
                 <button
                   type="button"
-                  aria-label={`Delete ${n.title}`}
-                  onClick={() =>
-                    onUpdateWorkspace((prev) => ({
-                      ...prev,
-                      notifications: prev.notifications.filter((item) => item.id !== n.id),
-                    }))
-                  }
-                  className="p-2 text-[#667085] hover:text-[#E5484D] cursor-pointer"
+                  aria-label={tr(language, 'حذف', 'Supprimer', 'Delete') + ' ' + n.title}
+                  disabled={busyAction === n.id}
+                  onClick={async () => {
+                    if (busyAction) return;
+                    setBusyAction(n.id);
+                    const isServer = n.id.startsWith('notif_');
+                    let ok = true;
+                    if (isServer && workspace.business.id !== 'pending_store') {
+                      ok = await syncServerNotificationDelete(n.id);
+                    }
+                    if (ok) {
+                      onUpdateWorkspace((prev) => ({
+                        ...prev,
+                        notifications: prev.notifications.filter((item) => item.id !== n.id),
+                      }));
+                    }
+                    setBusyAction(null);
+                    onToast(
+                      ok
+                        ? tr(language, 'تم حذف الإشعار.', 'Notification supprimée.', 'Notification deleted.')
+                        : tr(language, 'تعذر حذف الإشعار. أعد المحاولة.', 'Impossible de supprimer la notification.', 'Could not delete the notification. Try again.'),
+                      ok ? 'success' : 'error'
+                    );
+                  }}
+                  className="p-2 text-[#667085] hover:text-[#E5484D] cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -268,7 +338,8 @@ interface SettingsPageProps {
   onChangeLanguage: (lang: Language) => void;
   onToggleTheme: () => void;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
-  onSaveBusinessProfile?: () => Promise<boolean>;
+  onSaveBusinessProfile?: (workspaceOverride?: WorkspaceState) => Promise<boolean>;
+  autoSaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
   onNavigate: (section: NavSectionId) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -283,6 +354,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onToggleTheme,
   onUpdateWorkspace,
   onSaveBusinessProfile,
+  autoSaveStatus = 'idle',
   onNavigate,
   onStartTour,
   onToast,
@@ -290,8 +362,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const t = getTranslations(language);
   const [sectionTab, setSectionTab] = useState<
-    'general' | 'delivery' | 'team' | 'billing' | 'security' | 'policy' | 'advanced'
+    | 'general'
+    | 'delivery'
+    | 'ai'
+    | 'facebook'
+    | 'notifications'
+    | 'team'
+    | 'billing'
+    | 'security'
+    | 'policy'
+    | 'advanced'
   >('general');
+  const [settingsPrefs, setSettingsPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<TeamRole>('support_agent');
@@ -302,6 +384,60 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const [invitingMember, setInvitingMember] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const saveWorkspaceWithFeedback = async (
+    next: WorkspaceState,
+    successMsg: string,
+    failureMsg: string
+  ) => {
+    onUpdateWorkspace(() => next);
+    if (!onSaveBusinessProfile) {
+      onToast(
+        tr(language, 'تم التطبيق محلياً فقط. تعذر الحفظ على الخادم.', 'Appliqué localement seulement. Échec de l\'enregistrement serveur.', 'Applied locally only. Saving to the server failed.'),
+        'error'
+      );
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const ok = await onSaveBusinessProfile(next);
+      onToast(ok ? successMsg : failureMsg, ok ? 'success' : 'error');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const saveNotificationPrefsFromSettings = async (next: NotificationPrefs) => {
+    if (next.browserPush) {
+      if (typeof Notification === 'undefined') {
+        onToast(
+          tr(language, 'إشعارات المتصفح غير مدعومة في هذا المتصفح.', 'Notifications navigateur indisponibles.', 'Browser notifications unavailable.'),
+          'info'
+        );
+        const fallback = { ...next, browserPush: false };
+        setSettingsPrefs(fallback);
+        saveNotificationPrefs(fallback);
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        const fallback = { ...next, browserPush: false };
+        setSettingsPrefs(fallback);
+        saveNotificationPrefs(fallback);
+        onToast(
+          tr(language, 'تم رفض إذن إشعارات المتصفح.', 'Autorisation refusée.', 'Browser notification permission was not granted.'),
+          'info'
+        );
+        return;
+      }
+    }
+    setSettingsPrefs(next);
+    saveNotificationPrefs(next);
+    onToast(
+      tr(language, 'تم حفظ إعدادات الإشعارات.', 'Préférences de notification enregistrées.', 'Notification settings saved.'),
+      'success'
+    );
+  };
 
   // Password Change State
   const [newPassword, setNewPassword] = useState('');
@@ -461,29 +597,54 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.settings}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-            {language === 'ar'
-              ? 'إدارة المتجر، اللغة، المظهر، التوصيل، صلاحيات الفريق، الاشتراك، والأمان'
-              : 'Store profile, localization, delivery zones, RBAC team, billing architecture, and privacy'}
+            {tr(
+              language,
+              'إدارة المتجر، الذكاء الاصطناعي، أسعار التوصيل، فيسبوك، الإشعارات، الاشتراك، والحساب',
+              'Boutique, IA, frais de livraison, Facebook, notifications, abonnement et compte',
+              'Store, AI, delivery prices, Facebook, notifications, subscription and account'
+            )}
           </p>
         </div>
-        <Button size="sm" variant="outline" icon={<HelpCircle className="w-4 h-4" />} onClick={() => onStartTour('settings')}>
-          {t.common.showMeHow}
-        </Button>
+        <div className="flex items-center gap-2">
+          {autoSaveStatus !== 'idle' && (
+            <span
+              role="status"
+              className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
+                autoSaveStatus === 'saved'
+                  ? 'text-[#15803D] dark:text-[#4ADE80] border-[#16A36A]/30 bg-[#ECFDF3] dark:bg-[#0D2618]'
+                  : autoSaveStatus === 'saving'
+                  ? 'text-[#667085] dark:text-[#A8B3C7] border-[#E5E7EB] dark:border-[#263247]'
+                  : 'text-[#B42318] dark:text-[#FCA5A5] border-[#E5484D]/30 bg-[#FEF2F2] dark:bg-[#2A1215]'
+              }`}
+            >
+              {autoSaveStatus === 'saved'
+                ? tr(language, 'تم حفظ التغييرات', 'Modifications enregistrées', 'Changes saved')
+                : autoSaveStatus === 'saving'
+                ? tr(language, 'جارٍ الحفظ...', 'Enregistrement...', 'Saving...')
+                : tr(language, 'تعذر الحفظ — تحقق من الاتصال', 'Échec de l\'enregistrement', 'Save failed — check connection')}
+            </span>
+          )}
+          <Button size="sm" variant="outline" icon={<HelpCircle className="w-4 h-4" />} onClick={() => onStartTour('settings')}>
+            {t.common.showMeHow}
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] w-full sm:w-fit">
         {(
           [
-            { id: 'general', label: language === 'ar' ? 'المتجر والمظهر' : 'General & UI' },
-            { id: 'delivery', label: language === 'ar' ? 'التوصيل والروابط' : 'Delivery & Shortcuts' },
-            { id: 'team', label: language === 'ar' ? 'الفريق والصلاحيات' : 'Team & RBAC' },
-            { id: 'billing', label: language === 'ar' ? 'الاشتراك والفوترة' : 'Billing & Plans' },
-            { id: 'policy', label: language === 'ar' ? 'السياسات والخصوصية' : 'Policies & Privacy' },
-            { id: 'security', label: language === 'ar' ? 'الأمان وتصدير البيانات' : 'Security & Export' },
+            { id: 'general', label: tr(language, 'المتجر', 'Boutique', 'Store') },
+            { id: 'ai', label: tr(language, 'الذكاء الاصطناعي', 'IA', 'AI') },
+            { id: 'delivery', label: tr(language, 'التوصيل حسب الولاية', 'Livraison par wilaya', 'Delivery by wilaya') },
+            { id: 'facebook', label: tr(language, 'فيسبوك', 'Facebook', 'Facebook') },
+            { id: 'notifications', label: tr(language, 'الإشعارات', 'Notifications', 'Notifications') },
+            { id: 'billing', label: tr(language, 'الاشتراك', 'Abonnement', 'Subscription') },
+            { id: 'security', label: tr(language, 'الحساب والأمان', 'Compte et sécurité', 'Account & security') },
+            { id: 'policy', label: tr(language, 'السياسات', 'Politiques', 'Policies') },
           ] as const
         ).map((tab) => (
           <button
@@ -491,7 +652,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             type="button"
             onClick={() => setSectionTab(tab.id)}
             className={`px-3.5 py-2 text-xs font-semibold rounded-lg cursor-pointer ${
-              sectionTab === tab.id ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+              sectionTab === tab.id ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
             }`}
           >
             {tab.label}
@@ -631,7 +792,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       knowledge: { ...prev.knowledge, returnsPolicy: e.target.value },
                     }))
                   }
-                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#172033] dark:text-[#F8FAFC]"
+                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#121A2D] dark:text-[#F8FAFC]"
                 />
               </div>
               <div>
@@ -647,7 +808,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       business: { ...prev.business, exchangePolicy: e.target.value },
                     }))
                   }
-                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#172033] dark:text-[#F8FAFC]"
+                  className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-3 text-xs text-[#121A2D] dark:text-[#F8FAFC]"
                 />
               </div>
             </div>
@@ -714,7 +875,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             />
 
             <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
-              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'وضع سهولة الاستخدام (Beginner Mode)' : 'Interface Mode'}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -742,28 +903,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     key={m.id}
                     type="button"
                     onClick={() => {
-                      onUpdateWorkspace((prev) => ({
-                        ...prev,
-                        business: { ...prev.business, uiMode: m.id },
-                      }));
-                      onToast(
+                      const next: WorkspaceState = {
+                        ...workspace,
+                        business: { ...workspace.business, uiMode: m.id },
+                      };
+                      void saveWorkspaceWithFeedback(
+                        next,
                         m.id === 'simple'
-                          ? language === 'ar'
-                            ? 'تم التبديل إلى الوضع البسيط.'
-                            : 'Switched to Simple Mode.'
-                          : language === 'ar'
-                          ? 'تم التبديل إلى الوضع المتقدم.'
-                          : 'Switched to Advanced Mode.',
-                        'success'
+                          ? tr(language, 'تم التبديل إلى الوضع البسيط وحفظه.', 'Mode simple activé et enregistré.', 'Switched to Simple Mode and saved.')
+                          : tr(language, 'تم التبديل إلى الوضع المتقدم وحفظه.', 'Mode avancé activé et enregistré.', 'Switched to Advanced Mode and saved.'),
+                        tr(language, 'تعذر حفظ وضع الواجهة. حاول مرة أخرى.', 'Échec de l\'enregistrement du mode d\'interface.', 'Could not save the interface mode. Try again.')
                       );
                     }}
                     className={`p-3 rounded-xl border text-start cursor-pointer transition-colors ${
                       uiMode === m.id
-                        ? 'border-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
+                        ? 'border-[#214FD8] bg-[#EEF3FF]/70 dark:bg-[#214FD8]/10'
                         : 'border-[#E5E7EB] dark:border-[#263247]'
                     }`}
                   >
-                    <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {m.title}
                     </div>
                     <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -780,54 +938,114 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {sectionTab === 'delivery' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <Card padding="lg" className="space-y-4">
-            <h2 className="text-base font-bold">{language === 'ar' ? 'مناطق وأسعار التوصيل' : 'Delivery Areas & Fees'}</h2>
+            <h2 className="text-base font-bold">
+              {tr(language, 'أسعار التوصيل حسب الولاية', 'Frais de livraison par wilaya', 'Delivery prices by wilaya')}
+            </h2>
             <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
               <InputField
-                label={language === 'ar' ? 'المنطقة' : 'Area'}
+                label={tr(language, 'الولاية / المنطقة', 'Wilaya / zone', 'Wilaya / area')}
                 value={newArea}
                 onChange={(e) => setNewArea(e.target.value)}
               />
               <InputField
-                label={language === 'ar' ? 'السعر' : 'Fee'}
+                label={tr(language, 'السعر', 'Frais', 'Fee')}
                 type="number"
+                min={0}
                 value={newFee}
                 onChange={(e) => setNewFee(e.target.value)}
               />
               <Button
                 variant="primary"
                 icon={<Plus className="w-4 h-4" />}
+                disabled={!newArea.trim()}
                 onClick={() => {
-                  if (!newArea.trim()) return;
-                  onUpdateWorkspace((prev) => ({
-                    ...prev,
+                  const name = newArea.trim();
+                  const fee = Number(newFee);
+                  if (!name) {
+                    onToast(tr(language, 'اكتب اسم الولاية أولاً.', 'Saisissez d’abord la wilaya.', 'Enter the wilaya name first.'), 'error');
+                    return;
+                  }
+                  if (!Number.isFinite(fee) || fee < 0) {
+                    onToast(tr(language, 'سعر التوصيل يجب أن يكون رقماً موجباً.', 'Les frais doivent être un nombre positif.', 'Delivery fee must be a positive number.'), 'error');
+                    return;
+                  }
+                  const next: WorkspaceState = {
+                    ...workspace,
                     business: {
-                      ...prev.business,
+                      ...workspace.business,
                       deliveryAreas: [
-                        ...prev.business.deliveryAreas,
-                        { id: `area_${Date.now()}`, name: newArea.trim(), fee: Number(newFee) || 0, estimatedDays: '24-48h' },
+                        ...workspace.business.deliveryAreas,
+                        { id: `area_${Date.now()}`, name, fee, estimatedDays: '24-48h' },
                       ],
                     },
-                  }));
+                  };
                   setNewArea('');
+                  void saveWorkspaceWithFeedback(
+                    next,
+                    tr(language, 'تمت إضافة الولاية وحفظ سعر التوصيل.', 'Wilaya et frais ajoutés et enregistrés.', 'Wilaya and delivery fee added and saved.'),
+                    tr(language, 'تمت الإضافة محلياً، لكن تعذر الحفظ على الخادم.', 'Ajouté localement, échec de l\'enregistrement serveur.', 'Added locally, but saving to the server failed.')
+                  );
                 }}
               >
                 {t.common.add}
               </Button>
             </div>
-            <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-sm">
-              {workspace.business.deliveryAreas.map((a) => (
-                <div key={a.id} className="py-2 flex items-center justify-between">
-                  <span>{a.name}</span>
-                  <span className="font-mono-num font-bold">
-                    {a.fee} {workspace.business.currency}
-                  </span>
-                </div>
-              ))}
-            </div>
+            {workspace.business.deliveryAreas.length === 0 ? (
+              <div className="text-xs text-[#667085] dark:text-[#A8B3C7] py-3">
+                {tr(language, 'لم تضف أي ولاية بعد. أضف الولايات وسعر التوصيل لكل واحدة.', 'Aucune wilaya ajoutée. Ajoutez vos wilayas et leurs frais.', 'No wilayas yet. Add your wilayas and fees.')}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-[#263247] text-sm">
+                {workspace.business.deliveryAreas.map((a) => (
+                  <div key={a.id} className="py-2 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate">{a.name}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono-num font-bold">
+                        {a.fee} {workspace.business.currency}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={tr(language, 'حذف', 'Supprimer', 'Delete') + ' ' + a.name}
+                        onClick={() => {
+                          const next: WorkspaceState = {
+                            ...workspace,
+                            business: {
+                              ...workspace.business,
+                              deliveryAreas: workspace.business.deliveryAreas.filter((x) => x.id !== a.id),
+                            },
+                          };
+                          void saveWorkspaceWithFeedback(
+                            next,
+                            tr(language, 'تم حذف الولاية وحفظ القائمة.', 'Wilaya supprimée et liste enregistrée.', 'Wilaya deleted and list saved.'),
+                            tr(language, 'تعذر حفظ القائمة على الخادم.', 'Échec de l\'enregistrement serveur.', 'Could not save the list to the server.')
+                          );
+                        }}
+                        className="p-1.5 text-[#667085] hover:text-[#E5484D] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <Button
+              variant="outline"
+              loading={savingProfile}
+              onClick={() =>
+                void saveWorkspaceWithFeedback(
+                  workspace,
+                  tr(language, 'تم حفظ أسعار التوصيل.', 'Frais de livraison enregistrés.', 'Delivery prices saved.'),
+                  tr(language, 'تعذر حفظ أسعار التوصيل. تحقق من الاتصال.', 'Échec de l\'enregistrement des frais.', 'Could not save delivery prices. Check your connection.')
+                )
+              }
+            >
+              {tr(language, 'حفظ أسعار التوصيل', 'Enregistrer les frais', 'Save delivery prices')}
+            </Button>
           </Card>
 
           <Card padding="lg" className="space-y-3">
-            <h2 className="text-base font-bold">{language === 'ar' ? 'اختصارات الأقسام' : 'Quick Configuration Links'}</h2>
+            <h2 className="text-base font-bold">{tr(language, 'اختصارات الأقسام', 'Raccourcis', 'Quick links')}</h2>
             <div className="grid grid-cols-2 gap-2.5">
               <Button variant="outline" onClick={() => onNavigate('ai_employee')}>{t.nav.ai_employee}</Button>
               <Button variant="outline" onClick={() => onNavigate('setup_assistant')}>{t.nav.setup_assistant}</Button>
@@ -838,11 +1056,100 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
+      {sectionTab === 'ai' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <Card padding="lg" className="space-y-2">
+            <h2 className="text-base font-bold">{tr(language, 'إعدادات الذكاء الاصطناعي', 'Paramètres IA', 'AI settings')}</h2>
+            <ToggleSwitch
+              checked={workspace.aiSettings.enabled}
+              onChange={(v) => {
+                const next: WorkspaceState = { ...workspace, aiSettings: { ...workspace.aiSettings, enabled: v } };
+                void saveWorkspaceWithFeedback(next, tr(language, 'تم حفظ إعداد الذكاء.', 'Réglage IA enregistré.', 'AI setting saved.'), tr(language, 'تعذر حفظ إعداد الذكاء.', 'Échec de l\'enregistrement IA.', 'Could not save the AI setting.'));
+              }}
+              label={tr(language, 'تشغيل الذكاء الاصطناعي', 'Activer l’IA', 'Enable AI')}
+              description={tr(language, 'السماح للنظام باستخدام الذكاء الاصطناعي للمتجر.', 'Autoriser l’IA pour cette boutique.', 'Allow AI processing for this store.')}
+            />
+            <ToggleSwitch
+              checked={workspace.aiSettings.autoReply}
+              onChange={(v) => {
+                const next: WorkspaceState = { ...workspace, aiSettings: { ...workspace.aiSettings, autoReply: v } };
+                void saveWorkspaceWithFeedback(next, tr(language, 'تم حفظ الرد التلقائي.', 'Réponse automatique enregistrée.', 'Auto-reply saved.'), tr(language, 'تعذر حفظ الرد التلقائي.', 'Échec de l\'enregistrement.', 'Could not save auto-reply.'));
+              }}
+              label={tr(language, 'الرد التلقائي على الرسائل', 'Réponse automatique', 'Automatic replies')}
+              description={tr(language, 'يرد الموظف الذكي على رسائل العملاء الجديدة.', 'L’employé IA répond aux nouveaux messages.', 'The AI employee answers new customer messages.')}
+            />
+            <ToggleSwitch
+              checked={workspace.aiSettings.requireHumanApproval}
+              onChange={(v) => {
+                const next: WorkspaceState = { ...workspace, aiSettings: { ...workspace.aiSettings, requireHumanApproval: v } };
+                void saveWorkspaceWithFeedback(next, tr(language, 'تم حفظ إعداد الموافقة.', 'Réglage enregistré.', 'Setting saved.'), tr(language, 'تعذر الحفظ.', 'Échec de l\'enregistrement.', 'Could not save.'));
+              }}
+              label={tr(language, 'موافقة التاجر قبل تأكيد الطلبات', 'Validation marchand avant commande', 'Merchant approval before orders')}
+            />
+          </Card>
+          <Card padding="lg" className="space-y-3">
+            <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
+              {tr(language, 'اللهجة، طول الرد، التعليمات، الكلمات المحظورة، والحد اليومي موجودة في صفحة الموظف الذكي.', 'Ton, longueur, instructions, sujets interdits et limite quotidienne sont sur la page Employé IA.', 'Tone, length, instructions, restricted topics and daily limits live on the AI Employee page.')}
+            </p>
+            <Button variant="primary" onClick={() => onNavigate('ai_employee')}>{t.nav.ai_employee}</Button>
+          </Card>
+        </div>
+      )}
+
+      {sectionTab === 'facebook' && (
+        <Card padding="lg" className="space-y-3">
+          <h2 className="text-base font-bold">{tr(language, 'ربط صفحة فيسبوك ومسنجر', 'Page Facebook et Messenger', 'Facebook Page and Messenger')}</h2>
+          {(() => {
+            const meta = workspace.integrations.find((i) => i.channel === 'messenger');
+            const connected = meta?.status === 'connected';
+            return (
+              <div className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusLabel
+                    label={connected ? tr(language, 'متصل', 'Connecté', 'Connected') : tr(language, 'غير متصل', 'Non connecté', 'Not connected')}
+                    tone={connected ? 'success' : 'neutral'}
+                  />
+                  {meta?.accountName && <span className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">{meta.accountName}</span>}
+                  {meta?.pageOrPhoneId && <span className="font-mono-num">{meta.pageOrPhoneId}</span>}
+                </div>
+                <p>
+                  {connected
+                    ? tr(language, 'الرد التلقائي على مسنجر:', 'Réponse auto Messenger :', 'Messenger auto-reply:') + ' ' + (meta?.aiAutoReplyEnabled ? tr(language, 'مفعّل', 'activée', 'on') : tr(language, 'متوقف', 'désactivée', 'off'))
+                    : tr(language, 'اربط صفحتك وامنح صلاحيات الرسائل لتظهر المحادثات هنا.', 'Connectez votre Page avec la permission messages.', 'Connect your Page with messaging permission to receive chats here.')}
+                </p>
+                <Button variant="primary" onClick={() => onNavigate('integrations')}>{t.nav.integrations}</Button>
+              </div>
+            );
+          })()}
+        </Card>
+      )}
+
+      {sectionTab === 'notifications' && (
+        <Card padding="lg" className="space-y-1">
+          <h2 className="text-base font-bold mb-2">{tr(language, 'إعدادات الإشعارات', 'Préférences de notification', 'Notification settings')}</h2>
+          <ToggleSwitch
+            checked={settingsPrefs.sound}
+            onChange={(v) => void saveNotificationPrefsFromSettings({ ...settingsPrefs, sound: v })}
+            label={tr(language, 'صوت تنبيه', 'Son de notification', 'Notification sound')}
+            description={tr(language, 'تشغيل صوت قصير عند وصول إشعار جديد.', 'Jouer un son court à la réception.', 'Play a short sound when a new alert arrives.')}
+          />
+          <ToggleSwitch
+            checked={settingsPrefs.browserPush}
+            onChange={(v) => void saveNotificationPrefsFromSettings({ ...settingsPrefs, browserPush: v })}
+            label={tr(language, 'إشعارات المتصفح', 'Notifications du navigateur', 'Browser push notifications')}
+            description={tr(language, 'إظهار إشعار من المتصفح. يمكنك إيقافه في أي وقت.', 'Afficher une notification du navigateur. Désactivable à tout moment.', 'Show a browser notification. You can turn it off at any time.')}
+          />
+          <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] pt-2">
+            {tr(language, 'تُحفظ هذه الإعدادات في هذا الجهاز والمتصفح.', 'Ces réglages sont enregistrés sur cet appareil et ce navigateur.', 'These settings are saved on this device and browser.')}
+          </p>
+        </Card>
+      )}
+
       {sectionTab === 'team' && (
         <div className="space-y-5">
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-[#7C3AED]" />
+              <Users className="w-5 h-5 text-[#214FD8]" />
               <h2 className="text-base font-bold">{language === 'ar' ? 'إدارة الفريق والصلاحيات' : 'Team & Role Permissions'}</h2>
             </div>
             <form onSubmit={handleInviteMember} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
@@ -949,7 +1256,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {/* Account Password Change Card */}
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-[#7C3AED]" />
+              <Lock className="w-5 h-5 text-[#214FD8]" />
               <h2 className="text-base font-bold">
                 {language === 'ar' ? 'تغيير كلمة المرور وأمان الحساب' : 'Account Password & Security'}
               </h2>
@@ -1015,9 +1322,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {language === 'ar' ? 'طلب حذف الحساب' : 'Account Deletion Request'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
-              {language === 'ar'
-                ? 'اكتب DELETE للتأكيد قبل تسجيل طلب حذف بيانات المتجر.'
-                : 'Type DELETE to confirm submitting a store data deletion request.'}
+              {tr(
+                language,
+                'اكتب DELETE للتأكيد. سيُفتح برنامج البريد لإرسال طلب الحذف إلى فريق الدعم. راجع أيضاً صفحة حذف البيانات.',
+                'Tapez DELETE pour confirmer. Votre messagerie s’ouvrira pour envoyer la demande au support. Voir aussi la page Suppression des données.',
+                'Type DELETE to confirm. Your email app opens to send the deletion request to support. See also the Data Deletion page.'
+              )}
             </p>
             <InputField
               value={deleteConfirm}
@@ -1044,17 +1354,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     size="sm"
                     variant="danger"
                     onClick={() => {
+                      const subject = encodeURIComponent('Data Deletion Request - OrderPilot AI');
+                      const body = encodeURIComponent(
+                        `Business: ${workspace.business.name}\nBusiness ID: ${workspace.business.id}\nAccount email: ${auth.currentUser?.email || workspace.business.email || ''}\n\nPlease delete my OrderPilot AI account and store data.`
+                      );
+                      window.location.href = `mailto:ramineger675@gmail.com?subject=${subject}&body=${body}`;
                       setDeleteConfirm('');
                       setConfirmDeleteOpen(false);
                       onToast(
-                        language === 'ar'
-                          ? 'تم تسجيل طلب حذف الحساب في سجل التدقيق.'
-                          : 'Account deletion request logged.',
+                        tr(language, 'فُتح برنامج البريد لطلب الحذف. أرسل الرسالة لتأكيد الطلب.', 'Votre messagerie est ouverte. Envoyez l’e-mail pour confirmer.', 'Your email app opened. Send the email to confirm the request.'),
                         'info'
                       );
                     }}
                   >
-                    {language === 'ar' ? 'نعم، تأكيد طلب الحذف' : 'Confirm Deletion Request'}
+                    {tr(language, 'نعم، فتح البريد وإرسال الطلب', 'Oui, ouvrir l’e-mail', 'Yes, open email request')}
                   </Button>
                   <Button
                     size="sm"
@@ -1064,6 +1377,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {t.common.cancel}
                   </Button>
                 </div>
+                <a href="/data-deletion" target="_blank" rel="noopener noreferrer" className="text-[#214FD8] underline inline-block">
+                  {tr(language, 'قراءة صفحة حذف البيانات', 'Lire la page Suppression des données', 'Read the Data Deletion page')}
+                </a>
               </div>
             )}
           </Card>
@@ -1074,7 +1390,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="space-y-5">
           <Card padding="lg" className="space-y-2">
             <div className="flex items-center gap-2">
-              <FileText className="w-5 h-5 text-[#7C3AED]" />
+              <FileText className="w-5 h-5 text-[#214FD8]" />
               <h2 className="text-base font-bold">
                 {language === 'ar' ? 'السياسات والخصوصية' : 'Policies & Privacy'}
               </h2>

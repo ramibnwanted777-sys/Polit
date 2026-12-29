@@ -249,7 +249,7 @@ export const OrderDraftsPage: React.FC<OrderDraftsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {tx('مسودات الطلبات', 'Brouillons de commandes', 'Order Drafts')}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -281,12 +281,12 @@ export const OrderDraftsPage: React.FC<OrderDraftsPageProps> = ({
               <Card
                 key={order.id}
                 padding="md"
-                className={`space-y-3 ${isFocused ? 'ring-2 ring-[#7C3AED]' : ''}`}
+                className={`space-y-3 ${isFocused ? 'ring-2 ring-[#214FD8]' : ''}`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono-num text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      <span className="font-mono-num text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                         {order.orderCode}
                       </span>
                       <StatusLabel label={t.statuses[order.status] || order.status} tone="warning" />
@@ -295,7 +295,7 @@ export const OrderDraftsPage: React.FC<OrderDraftsPageProps> = ({
                       {new Date(order.updatedAt).toLocaleString()}
                     </div>
                   </div>
-                  <div className="font-mono-num text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-mono-num text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {order.total.toLocaleString()} {workspace.business.currency}
                   </div>
                 </div>
@@ -303,19 +303,19 @@ export const OrderDraftsPage: React.FC<OrderDraftsPageProps> = ({
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
                   <div>
                     <div className="text-[#667085] dark:text-[#A8B3C7]">{tx('اسم العميل', 'Client', 'Customer')}</div>
-                    <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">{order.customerName || '—'}</div>
+                    <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">{order.customerName || '—'}</div>
                   </div>
                   <div>
                     <div className="text-[#667085] dark:text-[#A8B3C7]">{tx('الهاتف', 'Téléphone', 'Phone')}</div>
-                    <div className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">{order.phone || '—'}</div>
+                    <div className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">{order.phone || '—'}</div>
                   </div>
                   <div>
                     <div className="text-[#667085] dark:text-[#A8B3C7]">{tx('الولاية', 'Wilaya', 'Wilaya')}</div>
-                    <div className="text-[#172033] dark:text-[#F8FAFC]">{order.wilaya || '—'}</div>
+                    <div className="text-[#121A2D] dark:text-[#F8FAFC]">{order.wilaya || '—'}</div>
                   </div>
                   <div>
                     <div className="text-[#667085] dark:text-[#A8B3C7]">{tx('المنتج والكمية', 'Produit & quantité', 'Product & quantity')}</div>
-                    <div className="text-[#172033] dark:text-[#F8FAFC]">
+                    <div className="text-[#121A2D] dark:text-[#F8FAFC]">
                       {order.items.length
                         ? order.items.map((i) => `${i.productName} × ${i.quantity}`).join('، ')
                         : '—'}
@@ -370,7 +370,7 @@ export const OrderDraftsPage: React.FC<OrderDraftsPageProps> = ({
                   </Button>
                   <button
                     type="button"
-                    className="text-[11px] text-[#7C3AED] underline ms-auto cursor-pointer"
+                    className="text-[11px] text-[#214FD8] underline ms-auto cursor-pointer"
                     onClick={onNavigateOrders}
                   >
                     {tx('عرض الطلبات المؤكدة', 'Voir les commandes', 'View confirmed orders')}

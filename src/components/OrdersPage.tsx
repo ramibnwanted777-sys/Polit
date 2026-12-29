@@ -362,7 +362,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.orders}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -395,7 +395,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             onClick={() => setStatusFilter(st)}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
               statusFilter === st
-                ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                 : 'text-[#667085] dark:text-[#A8B3C7]'
             }`}
           >
@@ -418,10 +418,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           <Card key={order.id} padding="md" className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="font-mono-num text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <div className="font-mono-num text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {order.orderCode}
                 </div>
-                <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
+                <div className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] mt-0.5">
                   {order.customerName}
                 </div>
                 <div className="font-mono-num text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -452,7 +452,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#E5E7EB] dark:border-[#263247]">
-              <div className="font-mono-num text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="font-mono-num text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {order.total.toLocaleString()} {workspace.business.currency}
               </div>
               <Button
@@ -556,7 +556,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           <div className="space-y-4 text-sm">
             {(reviewOrder.status === 'ready_for_approval' || reviewOrder.status === 'awaiting_confirmation') && editDraft ? (
               <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3 text-xs">
-                <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'تعديل تفاصيل المسودة قبل الاعتماد'
                     : 'Edit Draft Details Before Approval'}
@@ -624,7 +624,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   />
                 </div>
                 {reviewOrder.aiConfidenceNote && (
-                  <div className="text-[#7C3AED] pt-1">{reviewOrder.aiConfidenceNote}</div>
+                  <div className="text-[#214FD8] pt-1">{reviewOrder.aiConfidenceNote}</div>
                 )}
               </div>
             ) : (
@@ -638,7 +638,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   {previewOrder.address || '—'} ({previewOrder.wilaya || '—'})
                 </div>
                 {previewOrder.aiConfidenceNote && (
-                  <div className="text-[#7C3AED] pt-1">{previewOrder.aiConfidenceNote}</div>
+                  <div className="text-[#214FD8] pt-1">{previewOrder.aiConfidenceNote}</div>
                 )}
               </div>
             )}
@@ -669,8 +669,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </div>
 
             {confirmTransition ? (
-              <div className="p-3.5 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 space-y-2.5 text-xs">
-                <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="p-3.5 rounded-xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 border border-[#214FD8]/30 space-y-2.5 text-xs">
+                <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? `تأكيد الإجراء: تحديث ${previewOrder.orderCode} إلى "${t.statuses[confirmTransition.nextStatus]}"؟`
                     : `Confirm action: Update ${previewOrder.orderCode} to "${t.statuses[confirmTransition.nextStatus]}"?`}

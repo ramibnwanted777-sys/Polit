@@ -812,7 +812,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         }`}
       >
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.inbox}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -859,7 +859,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             <div className="flex items-center gap-2.5 text-xs min-w-0">
               <Facebook className="w-4 h-4 text-[#1877F2] shrink-0" />
               <div className="min-w-0">
-                <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {messengerIntegration.accountName || 'Facebook Page'}
                 </span>
                 <span className="text-[#667085] dark:text-[#A8B3C7] ms-2">
@@ -929,7 +929,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => setChannelFilter(ch)}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                     channelFilter === ch
-                      ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                      ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                       : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                   }`}
                 >
@@ -941,7 +941,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 onClick={() => setUnreadOnly(!unreadOnly)}
                 className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                   unreadOnly
-                    ? 'bg-[#7C3AED] text-white'
+                    ? 'bg-[#214FD8] text-white'
                     : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                 }`}
               >
@@ -961,16 +961,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => handleSelectConversation(conv.id)}
                   className={`w-full text-start p-3.5 transition-colors cursor-pointer ${
                     activeConv?.id === conv.id
-                      ? 'bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
+                      ? 'bg-[#EEF3FF]/70 dark:bg-[#214FD8]/10'
                       : 'hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <span className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {conv.customerName}
                     </span>
                     {conv.unreadCount > 0 && (
-                      <span className="font-mono-num text-[11px] font-bold text-[#7C3AED]">
+                      <span className="font-mono-num text-[11px] font-bold text-[#214FD8]">
                         {conv.unreadCount}
                       </span>
                     )}
@@ -1012,7 +1012,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     type="button"
                     onClick={() => setMobilePane('list')}
                     aria-label={language === 'ar' ? 'الرجوع للمحادثات' : 'Back to conversations'}
-                    className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+                    className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
                   >
                     {language === 'ar' ? (
                       <ArrowRight className="w-4 h-4" />
@@ -1021,7 +1021,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     )}
                   </button>
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {activeConv.customerName}
                     </div>
                     <div className="text-xs text-[#667085] dark:text-[#A8B3C7] truncate">
@@ -1029,7 +1029,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       {activeDialect ? (
                         <>
                           {' · '}
-                          <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                          <span className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                             {activeDialect.dialect === 'darija'
                               ? language === 'ar'
                                 ? 'دارجة جزائرية'
@@ -1109,8 +1109,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           isNote
                             ? 'bg-[#FEF3C7] dark:bg-[#F5A623]/20 text-[#92400E] dark:text-[#FCD34D] border border-[#F5A623]/30'
                             : isCustomer
-                            ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#172033] dark:text-[#F8FAFC]'
-                            : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
+                            ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#121A2D] dark:text-[#F8FAFC]'
+                            : 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
                         }`}
                       >
                         <div className="text-[11px] opacity-75 mb-1 font-medium">
@@ -1179,7 +1179,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <button
                           type="button"
                           onClick={() => void handlePlayMessageTts(m.id, m.text)}
-                          className="inline-flex items-center gap-1 hover:text-[#7C3AED] cursor-pointer"
+                          className="inline-flex items-center gap-1 hover:text-[#214FD8] cursor-pointer"
                           title={
                             playingMessageId === m.id
                               ? language === 'ar'
@@ -1191,7 +1191,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           }
                         >
                           {playingMessageId === m.id ? (
-                            <Square className="w-3 h-3 text-[#7C3AED]" />
+                            <Square className="w-3 h-3 text-[#214FD8]" />
                           ) : (
                             <Volume2 className="w-3 h-3" />
                           )}
@@ -1317,9 +1317,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {/* AI Suggested Reply Banner */}
               {suggestedReply && (
-                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 text-xs space-y-1.5">
+                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 border border-[#214FD8]/30 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#7C3AED]">
+                    <span className="font-semibold text-[#214FD8]">
                       {language === 'ar'
                         ? 'رد مقترح من الموظف الذكي'
                         : 'Suggested AI Reply'}
@@ -1330,7 +1330,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         onClick={() =>
                           void handlePlayMessageTts('suggested_reply', suggestedReply.text)
                         }
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         {playingMessageId === 'suggested_reply' ? (
                           <Square className="w-3 h-3" />
@@ -1348,7 +1348,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowExplanation(!showExplanation)}
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         <Info className="w-3.5 h-3.5" />
                         {language === 'ar' ? 'شرح الرد' : 'Explain'}
@@ -1356,7 +1356,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <button
                         type="button"
                         onClick={handleGenerateAiSuggestion}
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         {language === 'ar' ? 'إعادة التوليد' : 'Regenerate'}
@@ -1390,7 +1390,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       onClick={() => setComposerMode('reply')}
                       className={`px-2.5 py-1 text-xs font-medium rounded-lg cursor-pointer ${
                         composerMode === 'reply'
-                          ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                          ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                           : 'text-[#667085]'
                       }`}
                     >
@@ -1423,7 +1423,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       size="sm"
                       variant="outline"
                       loading={generatingAi}
-                      icon={<Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />}
+                      icon={<Sparkles className="w-3.5 h-3.5 text-[#214FD8]" />}
                       onClick={handleGenerateAiSuggestion}
                     >
                       {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
@@ -1451,7 +1451,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         ? 'اكتب ردك هنا أو ولّد رداً مقترحاً...'
                         : 'Type your reply or generate an AI suggestion...'
                     }
-                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                   />
                   <div className="flex sm:flex-col justify-end gap-2">
                     <Button
@@ -1499,13 +1499,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           padding="md"
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'ملف العميل والتحكم' : 'Customer & Actions'}
             </h2>
             <button
               type="button"
               onClick={() => setMobilePane('chat')}
-              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#7C3AED] cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#214FD8] cursor-pointer"
             >
               {language === 'ar' ? (
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -1521,7 +1521,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 <div className="text-[#667085] dark:text-[#A8B3C7]">
                   {language === 'ar' ? 'الاسم الكامل' : 'Customer'}
                 </div>
-                <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
+                <div className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] mt-0.5">
                   {activeConv.customerName}
                 </div>
               </div>
@@ -1570,7 +1570,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {activeConv.orderDraft && (
                 <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1.5">
-                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="flex items-center gap-1.5 font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {activeConv.orderDraft.readyForApproval ? (
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#16A36A] shrink-0" />
                     ) : (
@@ -1590,7 +1590,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     {activeConv.orderDraft.quantity}
                     {activeConv.orderDraft.variant ? ` · ${activeConv.orderDraft.variant}` : ''}
                     {' · '}
-                    <span className="font-mono-num font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="font-mono-num font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       {activeConv.orderDraft.total} {workspace.business.currency}
                     </span>
                   </div>
@@ -1620,7 +1620,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {lastExtraction && (
                 <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2">
-                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="flex items-center gap-1.5 font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {lastExtraction.missingFields.length > 0 ? (
                       <AlertTriangle className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
                     ) : (

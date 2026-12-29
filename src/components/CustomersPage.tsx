@@ -101,7 +101,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     <div className="space-y-6" data-tour-id="customers-list">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.customers}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -143,7 +143,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
             <Card key={c.id} padding="md" className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-semibold text-sm text-[#121A2D] dark:text-[#F8FAFC]">
                     {c.fullName}
                   </div>
                   <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">

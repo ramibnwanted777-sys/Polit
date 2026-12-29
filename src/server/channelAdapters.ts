@@ -86,6 +86,7 @@ export interface MessengerWebhookDiagEntry {
   stage: MessengerWebhookDiagStage;
   signatureValid: boolean;
   pageIds: string[];
+  businessIds?: string[];
   events?: number;
   processedMessages?: number;
   aiRepliesSent?: number;
@@ -111,6 +112,7 @@ export async function appendMessengerWebhookDiag(
       ...entry,
       at: new Date().toISOString(),
       pageIds: Array.isArray(entry.pageIds) ? entry.pageIds.slice(0, 5) : [],
+      businessIds: Array.isArray(entry.businessIds) ? entry.businessIds.slice(0, 5) : undefined,
       error: entry.error ? entry.error.slice(0, 300) : undefined,
       note: entry.note ? entry.note.slice(0, 300) : undefined,
       conversationId: entry.conversationId ? entry.conversationId.slice(0, 160) : undefined,
@@ -136,6 +138,44 @@ export async function getMessengerWebhookDiag(): Promise<MessengerWebhookDiagEnt
   } catch {
     return [];
   }
+}
+
+// One diagnostics document is shared by every store, so each store must only
+// see events that belong to it: its own mapped deliveries (by businessId, or
+// legacy events by linked Page ID) plus app-level verification/signature logs
+// and unmapped-Page events (no store owns them).
+export function filterMessengerWebhookDiagForStore(
+  events: MessengerWebhookDiagEntry[],
+  businessId: string,
+  pageId: string
+): MessengerWebhookDiagEntry[] {
+  return events.filter((event) => {
+    if (Array.isArray(event.businessIds) && event.businessIds.length > 0) {
+      return event.businessIds.includes(businessId);
+    }
+    const ids = Array.isArray(event.pageIds)
+      ? event.pageIds.filter((id) => id && id !== '0')
+      : [];
+    if (ids.length === 0) return true;
+    if (pageId && ids.includes(pageId)) return true;
+    return event.stage === 'unmapped_page';
+  });
+}
+
+export async function pruneMessengerWebhookDiag(
+  shouldRemove: (entry: MessengerWebhookDiagEntry) => boolean
+): Promise<number> {
+  const existing = await getServerDoc<{ events?: MessengerWebhookDiagEntry[] }>(
+    WEBHOOK_DIAG_COLLECTION,
+    MESSENGER_WEBHOOK_DIAG_DOC_ID
+  );
+  const events = Array.isArray(existing?.events) ? existing!.events : [];
+  const kept = events.filter((entry) => !shouldRemove(entry));
+  const removed = events.length - kept.length;
+  if (removed > 0) {
+    await setServerDoc(WEBHOOK_DIAG_COLLECTION, MESSENGER_WEBHOOK_DIAG_DOC_ID, { events: kept });
+  }
+  return removed;
 }
 
 function connectionDocId(businessId: string, channel: ChannelType): string {
@@ -984,6 +1024,7 @@ export async function sendMessengerImageMessage(params: {
             },
           },
         }),
+        signal: AbortSignal.timeout(15000),
       }
     );
     const data = (await res.json().catch(() => ({}))) as {
@@ -1051,6 +1092,7 @@ export async function sendOfficialChannelMessage(params: {
         Authorization: `Bearer ${creds.accessToken.trim()}`,
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
 
     const data = (await res.json().catch(() => ({}))) as {

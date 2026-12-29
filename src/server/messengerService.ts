@@ -339,6 +339,7 @@ async function prefetchReplyDocuments(
       { collection: 'serverSubscriptions', docId: businessId },
       { collection: 'businessAiAssignments', docId: businessId },
       { collection: 'platformConfig', docId: 'aiMeta' },
+      { collection: 'platformConfig', docId: 'meta' },
       { collection: 'aiDailyQuotas', docId: `${businessId}:${dayKey}` },
       { collection: 'aiMonthlyQuotas', docId: `${businessId}:${monthKey}` },
       { collection: 'conversationMemories', docId: conversationId },
@@ -479,7 +480,7 @@ function mergeMessengerInbox(
   };
 }
 
-async function saveBusinessMessengerInboxMerged(inbox: BusinessMessengerInbox): Promise<void> {
+export async function saveBusinessMessengerInboxMerged(inbox: BusinessMessengerInbox): Promise<void> {
   // Optimistic concurrency: read fresh + updateTime, merge, then write only if the
   // doc did not change. Retry on conflict so concurrent webhook invocations never
   // erase each other's customer messages or replies.
@@ -814,6 +815,7 @@ export interface WebhookProcessingSummary {
   deduplicatedEvents: number;
   ignoredEchoes: number;
   unmappedPages: string[];
+  businessIds: string[];
   aiRepliesSent: number;
   aiRepliesSkipped: number;
   deferredReplies?: number;
@@ -1558,6 +1560,7 @@ export async function processMetaMessengerWebhookPayload(
     deduplicatedEvents: 0,
     ignoredEchoes: 0,
     unmappedPages: [],
+    businessIds: [],
     aiRepliesSent: 0,
     aiRepliesSkipped: 0,
     errors: [],
@@ -1578,6 +1581,7 @@ export async function processMetaMessengerWebhookPayload(
     }
 
     const businessId = connection.businessId;
+    if (!summary.businessIds.includes(businessId)) summary.businessIds.push(businessId);
     const messagingList = Array.isArray(entry.messaging) ? entry.messaging : [];
 
     for (const evt of messagingList) {
@@ -2210,10 +2214,11 @@ async function retryMessengerAiReplyUnlocked(params: {
   providerUsed?: string;
   error?: string;
   conversation?: Conversation;
+  inbox?: BusinessMessengerInbox;
 }> {
   const inbox = await getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
-  if (!conv) return { ok: false, error: 'Conversation not found.' };
+  if (!conv) return { ok: false, error: 'Conversation not found.', inbox };
   markSubrequestStep('reply_loaded');
 
   const leanRetry =
@@ -2237,13 +2242,12 @@ async function retryMessengerAiReplyUnlocked(params: {
     );
     clearReplyAutoState(conv);
     if (hadState) await saveBusinessMessengerInboxMerged(inbox);
-    return { ok: true, alreadyReplied, conversation: conv };
+    return { ok: true, alreadyReplied, conversation: conv, inbox };
   }
   const lastCustomerIndex = unansweredIndexes[unansweredIndexes.length - 1];
   const firstUnansweredIndex = unansweredIndexes[0];
 
-  // One :batchGet warms every document this reply needs (reads hit the session cache).
-  await prefetchReplyDocuments(params.businessId, params.conversationId);
+  // The caller already ran prefetchReplyDocuments before loading the inbox.
   markSubrequestStep('reply_prefetched');
   const [latestConn, storeCtx] = await Promise.all([
     getChannelConnectionRecord(params.businessId, 'messenger'),
@@ -2269,7 +2273,7 @@ async function retryMessengerAiReplyUnlocked(params: {
         messageId: lastCustomer?.id,
       }).catch(() => {});
     }
-    return { ok: false, error: skipReason, conversation: conv };
+    return { ok: false, error: skipReason, conversation: conv, inbox };
   }
 
   const subscriptionCheck = await enforceBusinessSubscription(params.businessId, 'ai_reply');
@@ -2285,7 +2289,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     if (/quota|حد|daily|limit/i.test(`${subscriptionCheck.reasonCode || ''} ${detail}`)) {
       await notifyStoreAiQuota({ businessId: params.businessId, reason: detail }).catch(() => {});
     }
-    return { ok: false, error: message, conversation: conv };
+    return { ok: false, error: message, conversation: conv, inbox };
   }
 
   // The reply is really starting now: refresh the visible processing step and
@@ -2429,7 +2433,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     if (/quota|حد|daily|limit/i.test(err)) {
       await notifyStoreAiQuota({ businessId: params.businessId, reason: err }).catch(() => {});
     }
-    return { ok: false, error: err, conversation: conv };
+    return { ok: false, error: err, conversation: conv, inbox };
   }
 
   const recipientPsid = conv.externalParticipantId || '';
@@ -2457,7 +2461,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     if (freshUnanswered.length === 0) {
       clearReplyAutoState(freshConv);
       await saveBusinessMessengerInboxMerged(freshInbox);
-      return { ok: true, alreadyReplied: true, conversation: freshConv };
+      return { ok: true, alreadyReplied: true, conversation: freshConv, inbox: freshInbox };
     }
   }
 
@@ -2513,7 +2517,8 @@ async function retryMessengerAiReplyUnlocked(params: {
     finalConv.processingStep = 'send_failed';
     finalConv.processingError = sendOutcome.error || 'Messenger send failed.';
     finalConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInboxMerged(finalInbox);
+    // Do not save here: processMessengerReplyTask persists the failed state and
+    // schedules the retry in one merged save to stay under the subrequest limit.
   }
   return {
     ok: sendOutcome.ok,
@@ -2521,6 +2526,7 @@ async function retryMessengerAiReplyUnlocked(params: {
     providerUsed: aiResult.providerUsed,
     error: sendOutcome.error || imageErrors[0],
     conversation: finalConv,
+    inbox: finalInbox,
   };
 }
 
@@ -2545,7 +2551,7 @@ export async function processMessengerReplyTask(params: {
   const attempt = Math.max(0, Math.min(10, Math.floor(Number(params.attempt) || 0)));
   // Prefetch all reply documents in one :batchGet before reading the inbox.
   await prefetchReplyDocuments(params.businessId, params.conversationId);
-  const inbox = await getBusinessMessengerInbox(params.businessId);
+  let inbox = await getBusinessMessengerInbox(params.businessId);
   const conv = inbox.conversations.find((c) => c.id === params.conversationId);
   if (!conv) return { ok: false, error: 'Conversation not found.', attempt };
 
@@ -2656,6 +2662,7 @@ export async function processMessengerReplyTask(params: {
   }
 
   markSubrequestStep('reply_task_result');
+  if (result.inbox) inbox = result.inbox;
   // Use the conversation returned by the reply step when available: it carries
   // the real failure code/conversation state, not the stale pre-generation object.
   const currentConv =
@@ -2747,13 +2754,8 @@ export async function processMessengerReplyTask(params: {
   await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
   const nextTask: MessengerReplyTaskScheduleInput = { kind: 'reply', attempt: nextAttempt, delayMs };
   const scheduled = await schedule(nextTask);
-  if (!scheduled) {
-    // Never drop a retry because the scheduling request failed (for example, the
-    // Worker subrequest limit was reached). Keep autoReplyNextAttemptAt so the
-    // inbox sweep resumes this attempt in a fresh invocation.
-    currentConv.processingUpdatedAt = new Date().toISOString();
-    await saveBusinessMessengerInboxMerged(inbox).catch(() => {});
-  }
+  // autoReplyNextAttemptAt was already persisted by the save above, so no extra
+  // inbox save is needed when scheduling fails; the inbox sweep resumes it.
   return {
     ok: false,
     retryable: true,

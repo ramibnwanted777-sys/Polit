@@ -299,8 +299,8 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2.5">
-            <Layers className="w-6 h-6 text-[#7C3AED]" />
+          <h1 className="text-2xl font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-2.5">
+            <Layers className="w-6 h-6 text-[#214FD8]" />
             <span>
               {language === 'ar'
                 ? 'استوديو الطبقات القابلة للتعديل (SVG)'
@@ -365,8 +365,8 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
       <Card padding="md">
         <form onSubmit={handleGenerateDraft} className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
-              <Sparkles className="w-4 h-4 text-[#7C3AED]" />
+            <div className="flex items-center gap-2 text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
+              <Sparkles className="w-4 h-4 text-[#214FD8]" />
               <span>
                 {language === 'ar'
                   ? 'توليد تصميم متجهي بطبقات عبر Gemini 4 Hydrogen (المجاني)'
@@ -388,13 +388,13 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                   : 'e.g. Modern promo banner for handmade leather bag with 25% discount badge'
               }
               aria-label={language === 'ar' ? 'وصف التصميم المطلوب' : 'SVG Design Prompt'}
-              className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC]"
+              className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC]"
             />
             <select
               value={aspectRatio}
               onChange={(e) => setAspectRatio(e.target.value)}
               aria-label={language === 'ar' ? 'نسبة الأبعاد' : 'Aspect Ratio'}
-              className="h-10 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC]"
+              className="h-10 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC]"
             >
               <option value="16:9">16:9 (Banner)</option>
               <option value="1:1">1:1 (Post)</option>
@@ -420,7 +420,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                 key={tpl.id}
                 type="button"
                 onClick={() => handleLoadTemplate(tpl.id)}
-                className="px-2.5 py-1 rounded-lg text-xs font-medium border border-[#E5E7EB] dark:border-[#263247] hover:border-[#7C3AED] text-[#172033] dark:text-[#F8FAFC] bg-[#F8FAFC] dark:bg-[#0B1220] cursor-pointer"
+                className="px-2.5 py-1 rounded-lg text-xs font-medium border border-[#E5E7EB] dark:border-[#263247] hover:border-[#214FD8] text-[#121A2D] dark:text-[#F8FAFC] bg-[#F8FAFC] dark:bg-[#0B1220] cursor-pointer"
               >
                 {tpl.label[language]}
               </button>
@@ -444,7 +444,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
               value={designTitle}
               onChange={(e) => setDesignTitle(e.target.value)}
               aria-label={language === 'ar' ? 'اسم المشروع' : 'Design Title'}
-              className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-transparent text-sm font-bold text-[#172033] dark:text-[#F8FAFC]"
+              className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-transparent text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]"
             />
             <StatusLabel tone="neutral" label={parsedDoc.viewBox} />
           </div>
@@ -461,8 +461,8 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
         <div className="xl:col-span-5 space-y-4">
           <Card padding="md" className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
-                <Layers className="w-4 h-4 text-[#7C3AED]" />
+              <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#214FD8]" />
                 <span>
                   {language === 'ar'
                     ? `الطبقات (${parsedDoc.layers.length})`
@@ -486,7 +486,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                       key={layer.id}
                       className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border transition-colors ${
                         isSelected
-                          ? 'border-[#7C3AED] bg-[#F5F3FF]/60 dark:bg-[#7C3AED]/10'
+                          ? 'border-[#214FD8] bg-[#EEF3FF]/60 dark:bg-[#214FD8]/10'
                           : 'border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220]'
                       }`}
                     >
@@ -495,7 +495,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                         onClick={() => setSelectedLayerId(layer.id)}
                         className="flex-1 text-start min-w-0 cursor-pointer"
                       >
-                        <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                        <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                           {layer.label}
                         </div>
                         <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] font-mono-num truncate">
@@ -509,7 +509,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                           type="button"
                           onClick={() => handleToggleLayer(layer.id)}
                           aria-label={`${layer.visible ? 'Hide' : 'Show'} ${layer.label}`}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#111C2E] cursor-pointer"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#111C2E] cursor-pointer"
                         >
                           {layer.visible ? (
                             <Eye className="w-3.5 h-3.5 text-[#16A36A]" />
@@ -522,7 +522,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                           disabled={index === 0}
                           onClick={() => handleMoveLayer(layer.id, 'up')}
                           aria-label={`Move ${layer.label} up`}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC] disabled:opacity-35 cursor-pointer"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC] disabled:opacity-35 cursor-pointer"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -531,7 +531,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                           disabled={index === parsedDoc.layers.length - 1}
                           onClick={() => handleMoveLayer(layer.id, 'down')}
                           aria-label={`Move ${layer.label} down`}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC] disabled:opacity-35 cursor-pointer"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC] disabled:opacity-35 cursor-pointer"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -546,7 +546,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
           {selectedLayer && (
             <Card padding="md" className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? `خصائص الطبقة: ${selectedLayer.label}`
                     : `Inspect Layer: ${selectedLayer.label}`}
@@ -568,7 +568,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] text-xs font-medium">
                   <span className="flex items-center gap-1.5">
-                    <Palette className="w-3.5 h-3.5 text-[#7C3AED]" />
+                    <Palette className="w-3.5 h-3.5 text-[#214FD8]" />
                     <span>{language === 'ar' ? 'لون التعبئة' : 'Fill Color'}</span>
                   </span>
                   <input
@@ -576,7 +576,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                     value={
                       /^#[0-9a-fA-F]{6}$/.test(selectedLayer.primaryFill)
                         ? selectedLayer.primaryFill
-                        : '#7C3AED'
+                        : '#214FD8'
                     }
                     onChange={(e) => handleUpdateColor(selectedLayer.id, 'fill', e.target.value)}
                     className="w-8 h-7 rounded cursor-pointer border-0 bg-transparent"
@@ -585,7 +585,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
 
                 <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] text-xs font-medium">
                   <span className="flex items-center gap-1.5">
-                    <Palette className="w-3.5 h-3.5 text-[#3485E4]" />
+                    <Palette className="w-3.5 h-3.5 text-[#214FD8]" />
                     <span>{language === 'ar' ? 'لون الحدود' : 'Stroke Color'}</span>
                   </span>
                   <input
@@ -593,7 +593,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                     value={
                       /^#[0-9a-fA-F]{6}$/.test(selectedLayer.primaryStroke)
                         ? selectedLayer.primaryStroke
-                        : '#101828'
+                        : '#121A2D'
                     }
                     onChange={(e) => handleUpdateColor(selectedLayer.id, 'stroke', e.target.value)}
                     className="w-8 h-7 rounded cursor-pointer border-0 bg-transparent"
@@ -603,8 +603,8 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
 
               {selectedLayer.texts.length > 0 && (
                 <div className="space-y-2.5">
-                  <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
-                    <TypeIcon className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                    <TypeIcon className="w-3.5 h-3.5 text-[#214FD8]" />
                     <span>{language === 'ar' ? 'تحرير النصوص مباشرة' : 'Edit Layer Text'}</span>
                   </div>
                   {selectedLayer.texts.map((txt) => (
@@ -616,7 +616,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                         handleUpdateText(selectedLayer.id, txt.index, e.target.value)
                       }
                       aria-label={`${selectedLayer.label} text ${txt.index + 1}`}
-                      className="w-full h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-xs text-[#172033] dark:text-[#F8FAFC]"
+                      className="w-full h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-xs text-[#121A2D] dark:text-[#F8FAFC]"
                     />
                   ))}
                 </div>
@@ -626,7 +626,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
 
           {savedDesigns.length > 0 && (
             <Card padding="md" className="space-y-2.5">
-              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'التصاميم المحفوظة' : 'Saved Projects'}
               </div>
               <div className="space-y-1.5 max-h-[160px] overflow-y-auto">
@@ -642,7 +642,7 @@ export const EditableLayersPage: React.FC<EditableLayersPageProps> = ({
                         setDesignTitle(d.title);
                         setRawSvg(sanitizeSvgStrict(d.svgContent));
                       }}
-                      className="flex-1 text-start font-medium truncate text-[#172033] dark:text-[#F8FAFC] hover:text-[#7C3AED] cursor-pointer"
+                      className="flex-1 text-start font-medium truncate text-[#121A2D] dark:text-[#F8FAFC] hover:text-[#214FD8] cursor-pointer"
                     >
                       {d.title}
                     </button>

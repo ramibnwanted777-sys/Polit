@@ -538,7 +538,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           <ShieldAlert className="w-5 h-5" />
           <span>{language === 'ar' ? 'وصول مقيّد لمديري المنصة فقط' : 'Restricted Administrator Access'}</span>
         </div>
-        <p className="text-xs text-[#172033] dark:text-[#F8FAFC]">{accessError}</p>
+        <p className="text-xs text-[#121A2D] dark:text-[#F8FAFC]">{accessError}</p>
       </Card>
     );
   }
@@ -555,11 +555,11 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold text-[#7C3AED] flex items-center gap-1.5">
+          <div className="text-[11px] font-bold text-[#214FD8] flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{language === 'ar' ? 'صلاحية مسؤول المنصة الموثق' : 'VERIFIED PLATFORM ADMIN ONLY'}</span>
           </div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.admin_ai_control}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -637,7 +637,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       {/* Quick Add Provider: API key only */}
       <Card padding="lg" className="space-y-4">
         <div>
-          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar' ? 'إضافة مزود سريعة بمفتاح API فقط' : 'Quick Add Provider with API Key Only'}
           </h2>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
@@ -727,11 +727,11 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/20">
+                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#EEF3FF] text-[#214FD8] dark:bg-[#214FD8]/20">
                       #{p.priority}
                     </span>
-                    <Cpu className="w-4 h-4 text-[#7C3AED]" />
-                    <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</h2>
+                    <Cpu className="w-4 h-4 text-[#214FD8]" />
+                    <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">{p.name}</h2>
                   </div>
                   <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num break-all">
                     {p.providerId} · {p.maskedKey || (p.hasCredentials ? 'Configured' : 'No Key')}
@@ -802,7 +802,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               </div>
 
               <div>
-                <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'النموذج المختار' : 'Selected Model'}
                 </label>
                 <select
@@ -905,7 +905,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       {/* Per-Account Dedicated AI Provider & Key */}
       <Card padding="lg" className="space-y-4">
         <div>
-          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar'
               ? 'ذكاء خاص ومفتاح خاص لكل حساب'
               : 'Dedicated AI Provider & Key per Account'}
@@ -1015,7 +1015,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
 
       {/* Per-Store Usage Monitoring Table */}
       <Card padding="lg" className="space-y-3">
-        <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+        <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
           {language === 'ar' ? 'مراقبة استهلاك المتاجر اليومي (منع استنزاف المنصة)' : 'Per-Store Daily Quota Usage'}
         </h2>
         {usageRows.length === 0 ? (
@@ -1027,7 +1027,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             {usageRows.map((row) => (
               <div key={row.businessId} className="py-2.5 flex items-center justify-between gap-2">
                 <span className="font-mono-num font-semibold">{row.businessId}</span>
-                <span dir="ltr" className="font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <span dir="ltr" className="font-mono-num font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {row.dailyUsed} / {row.dailyLimit}
                 </span>
               </div>
@@ -1040,7 +1040,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'تتبع استخدام الذكاء الاصطناعي التفصيلي' : 'Detailed AI Usage Tracking'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1202,7 +1202,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           />
           {formProviderId !== 'ollama' && (
             <div className="space-y-1.5">
-              <div className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'القدرات المدعومة' : 'Supported Capabilities'}
               </div>
               <div className="flex flex-wrap gap-3 text-xs">

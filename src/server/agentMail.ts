@@ -324,6 +324,35 @@ export function buildDefaultAgentMailReply(
   } was received. A member of our team will follow up with you soon.\n\nOrderPilot AI`;
 }
 
+/** Wraps a plain-text email in the OrderPilot AI branded HTML layout (navy/blue, logo). */
+export function buildBrandedAgentMailHtml(text: string): string {
+  const appUrl = (getEnvVar('APP_URL') || 'https://orderpilot-ai-oa898z.freebuff.site').replace(/\/+$/, '');
+  const safe = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br />');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>OrderPilot AI</title></head>
+<body style="margin:0;padding:0;background:#F5F7FB;font-family:Arial,Helvetica,sans-serif;color:#121A2D;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F5F7FB;padding:24px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#FFFFFF;border:1px solid #E4E7EC;border-radius:14px;overflow:hidden;">
+        <tr><td style="background:#121A2D;padding:18px 24px;">
+          <img src="${appUrl}/logo-email-white.png" width="210" height="44" alt="OrderPilot AI" style="display:block;border:0;outline:none;text-decoration:none;height:44px;width:auto;" />
+        </td></tr>
+        <tr><td style="padding:24px;font-size:15px;line-height:1.7;color:#121A2D;">${safe}</td></tr>
+        <tr><td style="padding:16px 24px;border-top:1px solid #E4E7EC;font-size:12px;color:#5B6478;">
+          OrderPilot AI — <a href="${appUrl}" style="color:#214FD8;">${appUrl.replace(/^https?:\/\//, '')}</a>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
 function normalizeInboundMessage(
   payload: AgentMailWebhookPayload,
   fallbackText?: string
@@ -472,6 +501,7 @@ export async function handleAgentMailWebhook(
       inboxId: inbound.inboxId,
       messageId: inbound.messageId,
       text: replyText,
+      html: buildBrandedAgentMailHtml(replyText),
       idempotencyKey: `agentmail-${inbound.eventId}`,
     });
     await completeWebhookEvent(claimKey, { status: 'done', replyDelivery: 'sent' });

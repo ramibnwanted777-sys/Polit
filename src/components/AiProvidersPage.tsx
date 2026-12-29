@@ -323,7 +323,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.ai_providers}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -353,7 +353,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
                   ? 'حصة الذكاء المجاني مستنفدة مؤقتاً (Free AI quota exhausted)'
                   : 'Free AI quota exhausted across enabled providers'}
               </div>
-              <p className="text-[#172033] dark:text-[#F8FAFC]">
+              <p className="text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar'
                   ? 'تم إيقاف الردود التلقائية مؤقتاً مع حفظ جميع الرسائل الواردة. يمكنك الرد يدوياً في صندوق الرسائل أو فحص مزود مجاني آخر.'
                   : 'Automatic AI replies are paused while preserving incoming messages. Manual human replies remain available.'}
@@ -407,7 +407,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
                       ? 'مجاني — بدون فواتير مفاجئة'
                       : 'Free Tier / Free Models Only'}
                   </div>
-                  <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
+                  <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC] mt-0.5">
                     {provider.name}
                   </h2>
                 </div>
@@ -465,7 +465,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
               </div>
 
               <div>
-                <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                   {provider.providerId === 'deepseek'
                     ? language === 'ar'
                       ? 'نموذج DeepSeek المختار'
@@ -598,7 +598,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
       >
         {keyModalProvider && (
           <form onSubmit={handleSaveKey} className="space-y-4">
-            <div className="p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 text-xs text-[#172033] dark:text-[#F8FAFC] border border-[#7C3AED]/30">
+            <div className="p-3 rounded-xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 text-xs text-[#121A2D] dark:text-[#F8FAFC] border border-[#214FD8]/30">
               {keyModalProvider.providerId === 'ollama'
                 ? language === 'ar'
                   ? 'ملاحظة: يجب تشغيل Ollama محلياً على جهازك. الخوادم السحابية لا تستطيع الوصول تلقائياً لجهازك الشخصي.'
@@ -656,7 +656,7 @@ export const AiProvidersPage: React.FC<AiProvidersPageProps> = ({
       >
         {docsProvider && (
           <div className="space-y-3 text-sm text-[#667085] dark:text-[#A8B3C7]">
-            <p className="text-[#172033] dark:text-[#F8FAFC] font-medium">
+            <p className="text-[#121A2D] dark:text-[#F8FAFC] font-medium">
               {docsProvider.providerId === 'openrouter' &&
                 'OpenRouter Free Models filter strictly to models ending in ":free" or the official "openrouter/free" router.'}
               {docsProvider.providerId === 'gemini' &&

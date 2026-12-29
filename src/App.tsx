@@ -105,6 +105,7 @@ import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { SupportPage } from './components/SupportPage';
 import { Button } from './components/ui/Primitives';
+import { localizeApiError } from './shared/errors';
 import { ActivationStatusScreen } from './components/ActivationStatusScreen';
 import {
   isSupabaseConfigured,
@@ -151,15 +152,29 @@ class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const savedLang = (() => {
+        try {
+          return window.localStorage.getItem('orderpilot_lang');
+        } catch {
+          return null;
+        }
+      })();
+      const lang: Language = savedLang === 'fr' || savedLang === 'en' ? savedLang : 'ar';
       return (
         <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-[#E5484D] font-bold text-base">
               <AlertTriangle className="w-5 h-5" />
-              <span>حدث خطأ غير متوقع / Application Error</span>
+              <span>
+                {lang === 'ar'
+                  ? 'حدث خطأ غير متوقع'
+                  : lang === 'fr'
+                  ? 'Une erreur inattendue est survenue'
+                  : 'Something went wrong'}
+              </span>
             </div>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7] break-words">
-              {this.state.message}
+              {localizeApiError(this.state.message, lang)}
             </p>
             <div className="flex items-center gap-2">
               <Button
@@ -272,12 +287,12 @@ function EmailVerificationGate({
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 flex items-center justify-center text-[#7C3AED]">
+        <div className="w-12 h-12 rounded-2xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 flex items-center justify-center text-[#214FD8]">
           <ShieldCheck className="w-6 h-6" />
         </div>
-        <h1 className="text-xl font-bold text-[#172033] dark:text-[#F8FAFC]">{copy.title}</h1>
+        <h1 className="text-xl font-bold text-[#121A2D] dark:text-[#F8FAFC]">{copy.title}</h1>
         <p className="text-sm text-[#667085] dark:text-[#A8B3C7] leading-relaxed">{copy.body}</p>
-        <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] break-all">{email}</div>
+        <div className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] break-all">{email}</div>
         {notice && (
           <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300">
             {notice}
@@ -1158,12 +1173,13 @@ export function AppContent() {
     return () => window.clearTimeout(timer);
   }, [language, theme, hasCloudUser, getIdToken]);
 
-  const syncStoreContextNow = useCallback(async (): Promise<boolean> => {
+  const syncStoreContextNow = useCallback(async (workspaceOverride?: WorkspaceState): Promise<boolean> => {
     if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return false;
+    const ws = workspaceOverride || workspace;
     try {
       const token = await getIdToken();
       if (!token) return false;
-      const activeUid = supabaseUser?.id || firebaseUser?.uid || workspace.business.ownerId;
+      const activeUid = supabaseUser?.id || firebaseUser?.uid || ws.business.ownerId;
       const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
       const bizRes = await fetch('/api/sync/business', {
         method: 'POST',
@@ -1172,14 +1188,14 @@ export function AppContent() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          id: workspace.business.id,
+          id: ws.business.id,
           ownerId: activeUid,
           ownerEmail: activeEmail,
-          name: workspace.business.name,
-          category: workspace.business.category,
-          description: workspace.business.description,
-          language: workspace.business.language,
-          currency: workspace.business.currency,
+          name: ws.business.name,
+          category: ws.business.category,
+          description: ws.business.description,
+          language: ws.business.language,
+          currency: ws.business.currency,
         }),
       });
       if (!bizRes.ok) return false;
@@ -1190,13 +1206,13 @@ export function AppContent() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          businessId: workspace.business.id,
-          businessName: workspace.business.name,
-          language: workspace.business.language,
-          products: workspace.products,
-          knowledge: workspace.knowledge,
-          aiSettings: workspace.aiSettings,
-          deliveryAreas: workspace.business.deliveryAreas,
+          businessId: ws.business.id,
+          businessName: ws.business.name,
+          language: ws.business.language,
+          products: ws.products,
+          knowledge: ws.knowledge,
+          aiSettings: ws.aiSettings,
+          deliveryAreas: ws.business.deliveryAreas,
         }),
       });
       if (!ctxRes.ok) return false;
@@ -1204,27 +1220,27 @@ export function AppContent() {
       // so a refresh or new device restores the same data.
       if (supabaseUser && supabaseStore) {
         const saved = await updateStoreInSupabase(supabaseStore.id, {
-          name: workspace.business.name,
-          category: workspace.business.category,
-          description: workspace.business.description,
-          language: workspace.business.language,
-          currency: workspace.business.currency,
-          onboardingCompleted: workspace.business.onboardingCompleted,
-          onboardingStep: workspace.business.onboardingStep,
-          offersDelivery: workspace.business.offersDelivery !== false,
+          name: ws.business.name,
+          category: ws.business.category,
+          description: ws.business.description,
+          language: ws.business.language,
+          currency: ws.business.currency,
+          onboardingCompleted: ws.business.onboardingCompleted,
+          onboardingStep: ws.business.onboardingStep,
+          offersDelivery: ws.business.offersDelivery !== false,
         });
         if (!saved.ok) return false;
       }
       if (firebaseUser) {
         await Promise.all([
           updateBusinessInFirestore(
-            workspace.business.id,
-            buildBusinessProfilePatch(workspace.business)
+            ws.business.id,
+            buildBusinessProfilePatch(ws.business)
           ),
           saveBusinessKnowledgeAndAiSettingsToFirestore(
-            workspace.business.id,
-            workspace.knowledge,
-            workspace.aiSettings
+            ws.business.id,
+            ws.knowledge,
+            ws.aiSettings
           ),
         ]);
       }
@@ -1459,14 +1475,26 @@ export function AppContent() {
     }
   }, [mode, hasCloudUser, getIdToken, workspace?.business?.id]);
 
-  // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies
+  // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies.
+  // Expose the result so Settings can show a clear saved / failed state.
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   useEffect(() => {
     if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
-    const timer = window.setTimeout(() => {
-      void syncStoreContextNow();
-    }, 600);
+    setAutoSaveStatus('saving');
+    const timer = window.setTimeout(async () => {
+      const ok = await syncStoreContextNow();
+      setAutoSaveStatus(ok ? 'saved' : 'error');
+    }, 700);
     return () => window.clearTimeout(timer);
-  }, [mode, hasCloudUser, workspace?.business?.id, syncStoreContextNow]);
+  }, [
+    mode,
+    hasCloudUser,
+    workspace?.business,
+    workspace?.products,
+    workspace?.knowledge,
+    workspace?.aiSettings,
+    syncStoreContextNow,
+  ]);
 
   // Load and poll live Facebook Messenger state & incoming conversations
   useEffect(() => {
@@ -1900,12 +1928,12 @@ export function AppContent() {
       items.push({
         id: 'super_admin',
         label: t.nav.super_admin,
-        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#7C3AED]" />,
+        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#214FD8]" />,
       });
       items.push({
         id: 'admin_ai_control',
         label: t.nav.admin_ai_control,
-        icon: <Cpu className="w-[18px] h-[18px] text-[#3485E4]" />,
+        icon: <Cpu className="w-[18px] h-[18px] text-[#214FD8]" />,
       });
     }
     return items;
@@ -2085,7 +2113,7 @@ export function AppContent() {
             }}
             className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               active
-                ? 'bg-[#7C3AED] text-white'
+                ? 'bg-[#214FD8] text-white'
                 : 'text-[#A8B3C7] hover:bg-white/5 hover:text-white'
             }`}
             title={collapsed ? item.label : undefined}
@@ -2097,7 +2125,7 @@ export function AppContent() {
             {!collapsed && item.badge !== undefined && item.badge > 0 && (
               <span
                 className={`font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  active ? 'bg-white/20 text-white' : 'bg-[#7C3AED]/20 text-[#7C3AED]'
+                  active ? 'bg-white/20 text-white' : 'bg-[#214FD8]/20 text-[#214FD8]'
                 }`}
               >
                 {item.badge}
@@ -2110,10 +2138,10 @@ export function AppContent() {
   );
 
   return (
-    <div className="op-app-shell min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex">
+    <div className="op-app-shell min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#121A2D] dark:text-[#F8FAFC] flex">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 bg-[#101828] text-white border-e border-[#1E293B] transition-all duration-200 ${
+        className={`hidden lg:flex flex-col shrink-0 bg-[#121A2D] text-white border-e border-[#1E293B] transition-all duration-200 ${
           sidebarCollapsed ? 'w-[76px]' : 'w-[250px]'
         }`}
       >
@@ -2146,7 +2174,7 @@ export function AppContent() {
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
             title={uiMode === 'simple' ? 'Switch to Advanced Mode' : 'Switch to Simple Mode'}
           >
-            <Sliders className="w-4 h-4 shrink-0 text-[#3B82F6]" />
+            <Sliders className="w-4 h-4 shrink-0 text-[#214FD8]" />
             {!sidebarCollapsed && (
               <span className="truncate">
                 {uiMode === 'simple'
@@ -2167,7 +2195,7 @@ export function AppContent() {
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 shrink-0 text-[#7C3AED]" />
+            <Sparkles className="w-4 h-4 shrink-0 text-[#214FD8]" />
             {!sidebarCollapsed && <span className="truncate">{t.topbar.onboarding}</span>}
           </button>
           <button
@@ -2185,10 +2213,10 @@ export function AppContent() {
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-[#101828]/60"
+            className="fixed inset-0 bg-[#121A2D]/60"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#101828] text-white flex flex-col h-full">
+          <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#121A2D] text-white flex flex-col h-full">
             <div className="h-[68px] px-4 flex items-center justify-between border-b border-white/10">
               <OrderPilotLogo variant="sidebar" tone="dark" />
               <button
@@ -2210,7 +2238,7 @@ export function AppContent() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
-                <Sliders className="w-4 h-4 text-[#3B82F6]" />
+                <Sliders className="w-4 h-4 text-[#214FD8]" />
                 <span>
                   {uiMode === 'simple'
                     ? language === 'ar'
@@ -2240,7 +2268,7 @@ export function AppContent() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4 text-[#7C3AED]" />
+                <Sparkles className="w-4 h-4 text-[#214FD8]" />
                 <span>{t.topbar.onboarding}</span>
               </button>
               <button
@@ -2265,12 +2293,12 @@ export function AppContent() {
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Open Navigation Menu"
-              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] cursor-pointer"
+              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="lg:hidden truncate text-sm font-bold text-[#172033] dark:text-[#F8FAFC] sm:hidden">
+            <div className="lg:hidden truncate text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] sm:hidden">
               {navItems.find((n) => n.id === activeSection)?.label || 'OrderPilot AI'}
             </div>
 
@@ -2280,15 +2308,33 @@ export function AppContent() {
                 type="search"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setGlobalSearch('');
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                aria-label={t.common.search}
+                aria-expanded={searchResults.length > 0}
+                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
               />
+              {globalSearch.trim() !== '' && searchResults.length === 0 && (
+                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg px-3.5 py-3 text-xs text-[#667085] dark:text-[#A8B3C7] z-50">
+                  {language === 'ar'
+                    ? 'لا توجد نتائج مطابقة. جرّب اسماً آخر.'
+                    : language === 'fr'
+                    ? 'Aucun résultat. Essayez un autre mot.'
+                    : 'No matching results. Try another word.'}
+                </div>
+              )}
               {searchResults.length > 0 && (
-                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg overflow-hidden z-40">
+                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-xl overflow-y-auto max-h-[min(60vh,420px)] z-50">
                   {searchResults.map((res, idx) => (
                     <button
                       key={`${res.section}_${idx}`}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setActiveSection(res.section);
                         setShowOnboarding(false);
@@ -2296,7 +2342,7 @@ export function AppContent() {
                       }}
                       className="w-full px-3.5 py-2.5 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs border-b last:border-b-0 border-[#E5E7EB] dark:border-[#263247] cursor-pointer"
                     >
-                      <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                      <span className="font-medium text-[#121A2D] dark:text-[#F8FAFC] truncate">
                         {res.label}
                       </span>
                       <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
@@ -2316,8 +2362,8 @@ export function AppContent() {
               aria-label={t.common.search}
               className={`sm:hidden w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
                 mobileSearchOpen
-                  ? 'border-[#7C3AED] bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/15'
-                  : 'border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                  ? 'border-[#214FD8] bg-[#EEF3FF] text-[#214FD8] dark:bg-[#214FD8]/15'
+                  : 'border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
               }`}
             >
               <Search className="w-4 h-4" />
@@ -2341,7 +2387,7 @@ export function AppContent() {
                   setActiveSection('super_admin');
                   setShowOnboarding(false);
                 }}
-                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#101828] to-[#7C3AED] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
+                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#121A2D] to-[#214FD8] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
                 title="Open Super Admin Control Panel"
               >
                 <ShieldCheck className="w-4 h-4 text-white" />
@@ -2354,7 +2400,7 @@ export function AppContent() {
               onClick={() => setHelpCenterOpen(true)}
               aria-label={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
               title={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
-              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#7C3AED] hover:bg-[#F5F3FF] dark:hover:bg-[#18243A] cursor-pointer"
+              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#214FD8] hover:bg-[#EEF3FF] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <LifeBuoy className="w-4 h-4" />
             </button>
@@ -2366,11 +2412,11 @@ export function AppContent() {
                 setShowOnboarding(false);
               }}
               aria-label={t.topbar.notifications}
-              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <Bell className="w-4 h-4" />
               {unreadNotifications > 0 && (
-                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#214FD8] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
                   {unreadNotifications}
                 </span>
               )}
@@ -2385,7 +2431,7 @@ export function AppContent() {
                   onClick={() => setLanguage(lng)}
                   className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
                     language === lng
-                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-white shadow-xs'
+                      ? 'bg-white dark:bg-[#111C2E] text-[#121A2D] dark:text-white shadow-xs'
                       : 'text-[#667085] dark:text-[#A8B3C7]'
                   }`}
                 >
@@ -2398,7 +2444,7 @@ export function AppContent() {
               type="button"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={t.topbar.theme}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -2415,12 +2461,28 @@ export function AppContent() {
                 autoFocus
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setGlobalSearch('');
+                    setMobileSearchOpen(false);
+                  }
+                }}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                aria-label={t.common.search}
+                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
               />
             </div>
+            {globalSearch.trim() !== '' && searchResults.length === 0 && (
+              <div className="px-1 text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'لا توجد نتائج مطابقة. جرّب اسماً آخر.'
+                  : language === 'fr'
+                  ? 'Aucun résultat. Essayez un autre mot.'
+                  : 'No matching results. Try another word.'}
+              </div>
+            )}
             {searchResults.length > 0 && (
-              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] overflow-hidden divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] overflow-y-auto max-h-[50vh] divide-y divide-[#E5E7EB] dark:divide-[#263247]">
                 {searchResults.map((res, idx) => (
                   <button
                     key={`mob_${res.section}_${idx}`}
@@ -2433,7 +2495,7 @@ export function AppContent() {
                     }}
                     className="w-full px-3 py-2 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs cursor-pointer"
                   >
-                    <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <span className="font-medium text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {res.label}
                     </span>
                     <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
@@ -2481,7 +2543,7 @@ export function AppContent() {
 
           {/* Subscription Expired Notice Banner */}
           {!businessSuspended && subExpired && (
-            <div className="bg-[#F5A623] text-[#172033] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#D97706]">
+            <div className="bg-[#F5A623] text-[#121A2D] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#D97706]">
               <div className="flex items-center gap-3">
                 <Clock className="w-6 h-6 shrink-0 text-[#78350F]" />
                 <div>
@@ -2867,6 +2929,7 @@ export function AppContent() {
                   }
                   onUpdateWorkspace={updateWorkspace}
                   onSaveBusinessProfile={syncStoreContextNow}
+                  autoSaveStatus={autoSaveStatus}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -2949,14 +3012,14 @@ export function AppContent() {
               }}
               className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
-                  ? 'text-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/15'
+                  ? 'text-[#214FD8] bg-[#EEF3FF]/70 dark:bg-[#214FD8]/15'
                   : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]/60'
               }`}
             >
               <span className="relative">
                 {item.icon}
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#7C3AED] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
+                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#214FD8] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
                     {item.badge}
                   </span>
                 )}
@@ -2973,7 +3036,7 @@ export function AppContent() {
           <span className="relative">
             <Menu className="w-[18px] h-[18px]" />
             {unreadNotifications > 0 && (
-              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#7C3AED]" />
+              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#214FD8]" />
             )}
           </span>
           <span>{language === 'ar' ? 'المزيد' : language === 'fr' ? 'Plus' : 'More'}</span>
@@ -2989,7 +3052,7 @@ export function AppContent() {
               ? 'bg-[#FEF2F2] dark:bg-[#2A1215] border-[#E5484D] text-[#E5484D]'
               : toast.tone === 'success'
               ? 'bg-[#ECFDF3] dark:bg-[#0D2618] border-[#16A36A] text-[#16A36A]'
-              : 'bg-white dark:bg-[#111C2E] border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+              : 'bg-white dark:bg-[#111C2E] border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
           }`}
         >
           <CheckCircle2 className="w-4 h-4 shrink-0" />

@@ -159,7 +159,7 @@ export const MerchantAiInsightsPanel: React.FC<MerchantAiInsightsPanelProps> = (
       <Card padding="lg" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {tx(`سجل استخدام الذكاء الاصطناعي — ${businessName}`, `AI Usage Log — ${businessName}`)}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -233,7 +233,7 @@ export const MerchantAiInsightsPanel: React.FC<MerchantAiInsightsPanelProps> = (
 
       <Card padding="lg" className="space-y-4">
         <div>
-          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {tx('تصحيح ردود الذكاء الاصطناعي (معرفة خاصة بالمتجر)', 'AI Correction Feedback (Merchant-Specific Knowledge)')}
           </h2>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -296,7 +296,7 @@ export const MerchantAiInsightsPanel: React.FC<MerchantAiInsightsPanelProps> = (
                 type="checkbox"
                 checked={applyToKnowledge}
                 onChange={(e) => setApplyToKnowledge(e.target.checked)}
-                className="accent-[#7C3AED]"
+                className="accent-[#214FD8]"
               />
               <span>{tx('تطبيق التصحيح فوراً على ردود الذكاء', 'Apply correction to AI answers immediately')}</span>
             </label>

@@ -16,6 +16,8 @@ export interface MessengerDeliveryTestResult {
   conversationId?: string;
   recipientPsid?: string;
   externalMessageId?: string;
+  /** True when the Page is connected but no customer has messaged it yet. */
+  pendingConversation?: boolean;
   error?: string;
 }
 
@@ -58,6 +60,7 @@ export async function testMessengerConnectionWithRealMessage(params: {
       channel: 'messenger',
       accountName: connection.accountName,
       tokenStatus: connection.tokenStatus,
+      pendingConversation: true,
       error:
         'No Messenger customer conversation exists yet. Ask a customer to send any message to the Page, then choose the Page again to send the real test message.',
     };

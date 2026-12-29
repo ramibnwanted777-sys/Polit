@@ -426,8 +426,11 @@ async function firestoreWifFetch(
   init: RequestInit,
   timeoutMs = FIRESTORE_TIMEOUT_MS
 ): Promise<Response> {
-  const fetcher = getFirestoreGcpFetcher();
-  const serviceAccount = fetcher ? null : getServiceAccountCredentials();
+  // Prefer the service account path when its secret is present: a WIF binding
+  // call can consume several Worker subrequests internally, while a normal REST
+  // fetch (with a cached OAuth token) uses one. Keep WIF as the fallback.
+  const serviceAccount = getServiceAccountCredentials();
+  const fetcher = serviceAccount ? null : getFirestoreGcpFetcher();
   if (!fetcher && !serviceAccount) {
     if (isInMemoryServerStoreEnabledForTest()) {
       throw new Error('FIRESTORE_IN_MEMORY_FALLBACK');
