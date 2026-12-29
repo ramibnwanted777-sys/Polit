@@ -1762,6 +1762,7 @@ export function createWorkerApp() {
       planId?: string;
       billingCycle?: 'monthly' | 'yearly';
       durationDays?: number;
+      explicitExtension?: boolean;
       notes?: string;
     }>(c);
     if (!body.businessId || !body.planId) {
@@ -1774,6 +1775,7 @@ export function createWorkerApp() {
       planId: body.planId,
       billingCycle: body.billingCycle,
       durationDays: body.durationDays,
+      explicitExtension: body.explicitExtension === true,
       notes: body.notes,
       adminEmail: admin?.email || 'admin',
       adminUid: admin?.uid || 'admin',

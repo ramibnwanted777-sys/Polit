@@ -72,6 +72,10 @@ import type {
   UserAccountSummary,
 } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
+import {
+  applyPaymentReviewToState,
+  isPendingPaymentStatus,
+} from '../shared/adminDashboardState';
 import { AdminAiControlPage } from './AdminAiControlPage';
 import {
   checkCurrentUserAdminStatusInFirestore,
@@ -757,28 +761,15 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         reviewedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      setPaymentRequests((prev) =>
-        prev.map((r) => (r.id === approvalModalRequest.id ? approvedRequest : r))
+      const nextState = applyPaymentReviewToState(
+        { paymentRequests, subscriptions, businesses, stats },
+        approvedRequest,
+        reviewData.subscription
       );
-      if (reviewData.subscription) {
-        const activated = reviewData.subscription;
-        setSubscriptions((prev) => {
-          const idx = prev.findIndex((s) => s.businessId === approvalModalRequest.businessId);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = activated;
-            return next;
-          }
-          return [activated, ...prev];
-        });
-        setBusinesses((prev) =>
-          prev.map((b) =>
-            b.id === approvalModalRequest.businessId
-              ? { ...b, subscription: activated, isSuspended: false }
-              : b
-          )
-        );
-      }
+      setPaymentRequests(nextState.paymentRequests);
+      setSubscriptions(nextState.subscriptions);
+      setBusinesses(nextState.businesses);
+      setStats(nextState.stats);
 
       // Server is authoritative. Do not mirror to Firestore or report success on failure.
       onToast(
@@ -833,6 +824,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         ok?: boolean;
         error?: string;
         request?: PaymentRequest;
+        subscription?: BusinessSubscriptionRecord;
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(reviewData.error || 'Failed to reject payment request.', 'error');
@@ -847,9 +839,15 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         reviewedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      setPaymentRequests((prev) =>
-        prev.map((r) => (r.id === rejectionModalRequest.id ? rejectedRequest : r))
+      const nextState = applyPaymentReviewToState(
+        { paymentRequests, subscriptions, businesses, stats },
+        rejectedRequest,
+        reviewData.subscription
       );
+      setPaymentRequests(nextState.paymentRequests);
+      setSubscriptions(nextState.subscriptions);
+      setBusinesses(nextState.businesses);
+      setStats(nextState.stats);
 
       onToast(language === 'ar' ? 'تم رفض طلب الدفع مع تسجيل السبب.' : 'Payment request rejected.', 'info');
       setRejectionModalRequest(null);
@@ -1437,9 +1435,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (subFilter === 'all') return true;
     return s.status === subFilter;
   });
-
-  const isPendingPaymentStatus = (status: PaymentRequest['status']) =>
-    status === 'PENDING' || status === 'PAYMENT_SUBMITTED' || status === 'UNDER_REVIEW';
 
   const pendingPaymentCount = paymentRequests.filter((r) => isPendingPaymentStatus(r.status)).length;
 

@@ -690,6 +690,8 @@ export async function activateSubscriptionManual(params: {
   planId: string;
   durationDays?: number;
   billingCycle?: 'monthly' | 'yearly';
+  /** Set only for an explicit extension. Otherwise the new period starts now. */
+  explicitExtension?: boolean;
   adminEmail: string;
   adminUid: string;
   notes?: string;
@@ -706,8 +708,12 @@ export async function activateSubscriptionManual(params: {
     existing && (existing.status === 'active' || existing.status === 'expired' || existing.status === 'cancelled')
   );
   const existingExpiryMs = existing ? new Date(existing.expiresAt).getTime() : 0;
+  // Days stack only when the caller explicitly asks for an extension.
+  // Regular activation or renewal starts a fresh period from now.
   const startBaseMs =
-    existing?.status === 'active' && existingExpiryMs > now.getTime()
+    params.explicitExtension === true &&
+    existing?.status === 'active' &&
+    existingExpiryMs > now.getTime()
       ? existingExpiryMs
       : now.getTime();
   const expiresAt = new Date(startBaseMs + duration * 24 * 60 * 60 * 1000);
