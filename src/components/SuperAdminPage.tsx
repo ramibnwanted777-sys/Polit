@@ -729,6 +729,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             : 'Server unreachable. Payment was not approved.',
           'error'
         );
+        void refreshDashboard();
         return;
       }
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
@@ -741,6 +742,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             (language === 'ar' ? 'رفض الخادم اعتماد طلب الدفع.' : 'Server rejected payment approval.'),
           'error'
         );
+        void refreshDashboard();
         return;
       }
 
@@ -759,6 +761,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         language === 'ar' ? 'تعذر تأكيد الدفع وتحديث الاشتراك.' : 'Error approving payment request.',
         'error'
       );
+      void refreshDashboard();
     } finally {
       setActionBusy(false);
     }
@@ -790,6 +793,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             : 'Server unreachable. Payment request was not rejected.',
           'error'
         );
+        void refreshDashboard();
         return;
       }
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
@@ -798,6 +802,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(reviewData.error || 'Failed to reject payment request.', 'error');
+        void refreshDashboard();
         return;
       }
 
@@ -807,6 +812,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       void refreshDashboard();
     } catch {
       onToast('Error updating payment status.', 'error');
+      void refreshDashboard();
     } finally {
       setActionBusy(false);
     }

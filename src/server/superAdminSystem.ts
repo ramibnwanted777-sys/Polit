@@ -32,6 +32,7 @@ import { ADMIN_BYPASS_PLAN_ID } from '../shared/aiRouter';
 const PLANS_COLLECTION = 'serverPlans';
 const SUBSCRIPTIONS_COLLECTION = 'serverSubscriptions';
 const PAYMENT_REQUESTS_COLLECTION = 'serverPaymentRequests';
+const CLIENT_PAYMENT_REQUESTS_COLLECTION = 'paymentRequests';
 const USERS_COLLECTION = 'serverUsers';
 const BUSINESSES_COLLECTION = 'serverBusinesses';
 const AUDIT_LOGS_COLLECTION = 'serverAuditLogs';
@@ -983,10 +984,14 @@ export function validatePaymentProofData(proofData?: string): { ok: boolean; err
 }
 
 export async function getAllPaymentRequests(): Promise<PaymentRequest[]> {
-  const rows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
-  return rows
-    .map((r) => r.data)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const serverRows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
+  const clientRows = await listServerCollection<PaymentRequest>(CLIENT_PAYMENT_REQUESTS_COLLECTION);
+  const merged = new Map<string, PaymentRequest>();
+  for (const row of serverRows) merged.set(row.data.id || row.id, row.data);
+  for (const row of clientRows) merged.set(row.data.id || row.id, row.data);
+  return Array.from(merged.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 export async function createPaymentRequest(params: {
@@ -1098,7 +1103,16 @@ export async function reviewPaymentRequest(params: {
   subscription?: BusinessSubscriptionRecord;
   error?: string;
 }> {
-  const req = await getServerDoc<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION, params.requestId);
+  // A payment request can live in either the server-scoped collection
+  // (serverPaymentRequests) or the client-created Firestore collection
+  // (paymentRequests). The admin dashboard merges both, so review must look in
+  // both and update the collection where the request actually exists.
+  let sourceCollection = PAYMENT_REQUESTS_COLLECTION;
+  let req = await getServerDoc<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION, params.requestId);
+  if (!req) {
+    req = await getServerDoc<PaymentRequest>(CLIENT_PAYMENT_REQUESTS_COLLECTION, params.requestId);
+    if (req) sourceCollection = CLIENT_PAYMENT_REQUESTS_COLLECTION;
+  }
   if (!req) {
     return { ok: false, error: 'Payment request not found.' };
   }
@@ -1191,7 +1205,7 @@ export async function reviewPaymentRequest(params: {
     });
   }
 
-  await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
+  await setServerDoc(sourceCollection, req.id, req);
 
   await recordAuditLog({
     adminEmail: params.adminEmail,

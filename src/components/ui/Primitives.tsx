@@ -167,13 +167,13 @@ export const Modal: React.FC<{
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#121A2D]/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 min-h-[100dvh] w-full flex items-center justify-center bg-[#121A2D]/60 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div
-        className={`w-full ${maxWidthClass} bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-[18px] shadow-xl max-h-[88dvh] flex flex-col overflow-hidden`}
+        className={`w-full ${maxWidthClass} bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-[18px] shadow-xl max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden`}
       >
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E5E7EB] dark:border-[#263247]">
           <h3 className="text-base font-semibold text-[#121A2D] dark:text-[#F8FAFC]">

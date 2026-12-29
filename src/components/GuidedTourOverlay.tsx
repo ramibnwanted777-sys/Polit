@@ -412,7 +412,7 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#121A2D]/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-4"
+      className="fixed inset-0 z-50 min-h-[100dvh] w-full bg-[#121A2D]/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Guided Tour"

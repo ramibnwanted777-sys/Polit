@@ -2213,7 +2213,7 @@ export function AppContent() {
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-[#121A2D]/60"
+            className="fixed inset-0 min-h-[100dvh] bg-[#121A2D]/60"
             onClick={() => setMobileDrawerOpen(false)}
           />
           <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#121A2D] text-white flex flex-col h-full">
