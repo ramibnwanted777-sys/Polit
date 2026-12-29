@@ -7,6 +7,19 @@ import type {
   Product,
 } from '../shared/types';
 import { getServerDoc, setServerDoc } from './firestoreRest';
+import {
+  hasExplicitOrderConfirmation,
+  hasFinalSummaryWithTotal,
+} from '../shared/orderLogic';
+export {
+  canAutoConfirmOrder,
+  shouldAutoConfirmOrder,
+  isAutoConfirmEligible,
+  autoConfirmEligible,
+  isValidAlgerianPhone,
+  hasExplicitOrderConfirmation,
+  hasFinalSummaryWithTotal,
+} from '../shared/orderLogic';
 
 const CONVERSATION_MEMORY_COLLECTION = 'conversationMemories';
 
@@ -30,6 +43,8 @@ export interface ConversationMemory {
   selectedProductName?: string;
   sku?: string;
   quantity?: number;
+  /** True only when the customer stated a quantity (not the default 1). */
+  quantityProvided?: boolean;
   color?: string;
   size?: string;
   variant?: string;
@@ -39,6 +54,8 @@ export interface ConversationMemory {
   orderDraft?: ConversationOrderDraft;
   summary?: string;
   lastNotifiedDraftSignature?: string;
+  /** Why the last refresh created or skipped a draft (diagnostics only). */
+  lastDraftReason?: string;
   updatedAt: string;
 }
 
@@ -155,30 +172,62 @@ function extractPhone(text: string): string | undefined {
 }
 
 const NAME_STOPWORDS = new Set([
-  'من', 'في', 'و', 'او', 'أو', 'نحب', 'نريد', 'بغيت', 'رقم', 'هاتفي', 'هاتف', 'الولاية',
+  'من', 'في', 'و', 'او', 'أو', 'نحب', 'نريد', 'اريد', 'أريد', 'نبغي', 'نبي', 'بغيت', 'حاب',
+  'رقم', 'هاتفي', 'هاتف', 'الولاية', 'راني', 'راه', 'راهي', 'واش', 'شحال', 'كيفاش', 'وين',
+  'هنا', 'نعم', 'لا', 'صح', 'هيه', 'واه', 'اكد', 'اكدلي', 'confirm', 'commande', 'order',
+  'demande', 'svp', 'please', 'merci', 'سلام', 'مرحبا', 'صباح', 'مساء', 'هلا',
   'سطيف', 'الجزائر', 'وهران', 'قسنطينة', 'عنابة', 'باتنة', 'بجاية', 'تلمسان', 'تيارت',
   'البليدة', 'بليدة', 'جيجل', 'سكيكدة', 'مستغانم', 'ورقلة', 'غرداية', 'الطلب', 'طلب',
   'de', 'du', 'des', 'je', 'j', 'mon', 'ma', 'mes', 'et', 'à', 'a', 'au', 'aux',
-  'i', 'am', 'my', 'name', 'is', 'from', 'in', 'the', 'and',
+  'i', 'am', 'my', 'name', 'is', 'from', 'in', 'the', 'and', 'yes', 'ok', 'okay', 'no', 'not',
+  'هو', 'هي', 'هوا', 'هيا', 'اسم', 'اسمي',
+  'المنتج', 'منتج', 'السلعة', 'المتجر', 'المحل', 'الكتالوج', 'الطلبية',
+  'شكرا', 'شكراً', 'عافية', 'بسلامة', 'تمام', 'مليح', 'بخير', 'كمل', 'اكمل', 'نكمل',
+  'واصل', 'thanks', 'thank', 'saha', 'sahit',
 ]);
 
-function extractCustomerName(text: string): string | undefined {
+function extractCustomerName(
+  text: string,
+  opts?: { previousAiText?: string; hasOrderContext?: boolean; existingName?: string }
+): string | undefined {
   const patterns = [
-    /(?:اسمي|اسمى|سميتي|الاسم\s*هو|الاسم)\s*[: ]\s*([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/u,
+    /(?:اسمي|اسمى|سميتي|سميت|سمّيتي|الاسم)\s*(?:هو|هي|هوا)?\s*[:،, ]?\s*([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/u,
+    /(?:^|\s)اسم\s*[:،, ]?\s*([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,1})/u,
+    /(?:أنا|انا)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,1})/u,
     /(?:je\s+m['’]?appelle|mon\s+nom\s+est)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/iu,
     /(?:my\s+name\s+is)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/iu,
   ];
+  const stop = (w: string) => NAME_STOPWORDS.has(w.toLowerCase()) || NAME_STOPWORDS.has(fold(w));
   for (const pattern of patterns) {
     const m = pattern.exec(text);
     if (!m) continue;
     const words = m[1].trim().split(/\s+/);
     const kept: string[] = [];
     for (const w of words) {
-      if (NAME_STOPWORDS.has(w.toLowerCase()) || /^\d+$/.test(w)) break;
+      // "انا" + a verb ("انا نحب...") is not a name.
+      if (stop(w) || /^\d+$/.test(w)) break;
       kept.push(w);
       if (kept.length >= 2) break;
     }
     if (kept.length > 0) return kept.join(' ');
+  }
+
+  // The AI asked for the name and the customer replied with just a name
+  // ("أحمد" / "Amine"), or the name is the only missing detail after a product + phone/wilaya.
+  const clean = text.replace(/[^\p{L}\p{N}\s'’-]/gu, ' ').trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 1 && words.length <= 2 && !/\d/.test(clean)) {
+    const asked = opts?.previousAiText || '';
+    const aiAskedName = /(?:اسم|سمي|سميت|الاسم|شسمك|وشسمك|سميتك|نسميك|اسمك|name|nom)/i.test(asked);
+    if (!aiAskedName && !opts?.hasOrderContext) return undefined;
+    // A single casual word ("شكرا", "تمام") must not replace an existing name.
+    if (!aiAskedName && opts?.existingName) return undefined;
+    const folded = fold(clean);
+    if (hasOrderIntent(text) || hasCorrectionIntent(text) || hasExplicitOrderConfirmation(text)) {
+      return undefined;
+    }
+    if (words.some((w) => stop(w))) return undefined;
+    return words.join(' ');
   }
   return undefined;
 }
@@ -289,10 +338,14 @@ function extractQuantity(text: string): number | undefined {
 
 function hasOrderIntent(text: string): boolean {
   const folded = fold(text);
-  if (/(نحب|نطلب|نريد|بغيت|بغينا|اشتري|أشتري|اطلب|خليهم|خليها|بدلهم|بدلها|commande|commander|je veux|i want|\bbuy\b|\bacheter\b|\border\b)/i.test(folded)) {
+  if (/(نحب|نطلب|نريد|اريد|ابغي|نبغي|نبي|بغيت|بغينا|بغيتي|اشتري|اطلب|خليهم|خليها|بدلهم|بدلها|commande|commander|je veux|i want|\bbuy\b|\bacheter\b|\border\b|\bn7eb|bghit|nheb|n7ebou)/i.test(folded)) {
     return true;
   }
-  return /\b(n7eb|n7ebou|bghit|commander|commande|order)\b/i.test(text);
+  // Order confirmation wording must also create/keep the draft so the owner can approve it.
+  if (/(أكد|اكد|أكدي|اكدي|اكدلي|اكدها|تأكيد|تاكيد|مؤكد|موكد|confirm|confirme|confirmer|valide|valider|validation|كونفيرم|قونفيرم|كانفيرم|هيه|واه|صح|akonfirmi|akedli|akid)/i.test(folded)) {
+    return true;
+  }
+  return /\b(n7eb|n7ebou|bghit|commander|commande|order|confirm|confirme|confirmer|valider|akedli|ih)\b/i.test(folded);
 }
 
 function hasCorrectionIntent(text: string): boolean {
@@ -345,6 +398,7 @@ function buildDraft(params: {
 
   const missingFields: ConversationOrderDraft['missingFields'] = [];
   if (!product) missingFields.push('product');
+  if (!memory.quantityProvided) missingFields.push('quantity');
   if (!memory.customerName) missingFields.push('name');
   if (!memory.phone) missingFields.push('phone');
   if (!memory.wilaya) missingFields.push('wilaya');
@@ -386,7 +440,7 @@ export function deriveConversationMemory(params: {
   products?: Product[];
   deliveryAreas?: DeliveryArea[];
   now?: string;
-}): { memory: ConversationMemory; draftChanged: boolean } {
+}): { memory: ConversationMemory; draftChanged: boolean; draftSkipReason?: string } {
   const now = params.now || new Date().toISOString();
   const prev = params.previous
     ? { ...params.previous, corrections: [...(params.previous.corrections || [])] }
@@ -400,7 +454,7 @@ export function deriveConversationMemory(params: {
     const prevSig = prev.orderDraft
       ? `${prev.orderDraft.productId}:${prev.orderDraft.quantity}:${prev.orderDraft.total}:${prev.orderDraft.readyForApproval}`
       : '';
-    return { memory: { ...prev, updatedAt: now }, draftChanged: false };
+    return { memory: { ...prev, updatedAt: now }, draftChanged: false, draftSkipReason: 'no_customer_text' };
   }
 
   const memory: ConversationMemory = {
@@ -424,8 +478,14 @@ export function deriveConversationMemory(params: {
   };
 
   // Scalar facts can be corrected by later messages: scan chronological order.
-  for (const raw of customerTexts) {
-    const text = raw.replace(/^\[[^\]]*\]\s*/g, '').trim();
+  let previousAiText = '';
+  for (const message of params.messages || []) {
+    if (message.senderType === 'ai') {
+      if (typeof message.text === 'string' && message.text.trim()) previousAiText = message.text;
+      continue;
+    }
+    if (message.senderType !== 'customer' || typeof message.text !== 'string') continue;
+    const text = message.text.replace(/^\[[^\]]*\]\s*/g, '').trim();
     if (!text) continue;
 
     const phone = extractPhone(text);
@@ -433,7 +493,11 @@ export function deriveConversationMemory(params: {
       pushCorrection('phone', memory.phone, phone, text);
       memory.phone = phone;
     }
-    const name = extractCustomerName(text);
+    const name = extractCustomerName(text, {
+      previousAiText,
+      hasOrderContext: Boolean(memory.selectedProductId) && Boolean(memory.phone || memory.wilaya),
+      existingName: memory.customerName,
+    });
     if (name) {
       pushCorrection('name', memory.customerName, name, text);
       memory.customerName = name;
@@ -469,9 +533,16 @@ export function deriveConversationMemory(params: {
     const correctionIntent = hasCorrectionIntent(text);
     if (explicitQuantity) {
       const changed = typeof memory.quantity === 'number' && memory.quantity !== explicitQuantity;
-      if (changed || correctionIntent || hasOrderIntent(text) || mentionedProduct) {
+      if (
+        changed ||
+        correctionIntent ||
+        hasOrderIntent(text) ||
+        mentionedProduct ||
+        Boolean(memory.selectedProductId)
+      ) {
         if (changed) pushCorrection('quantity', String(memory.quantity), String(explicitQuantity), text);
         memory.quantity = explicitQuantity;
+        memory.quantityProvided = true;
       }
     }
   }
@@ -506,15 +577,27 @@ export function deriveConversationMemory(params: {
     (params.deliveryAreas ?? []).find((a) => a.name === memory.matchedAreaName) ||
     (params.deliveryAreas ?? []).find((a) => a.name === memory.wilaya);
 
+  // A product plus order details (quantity/name/phone/wilaya) is enough to create
+  // a draft even when the customer never wrote an explicit "I want to order" phrase.
+  const hasOrderDetails = Boolean(
+    memory.customerName ||
+      memory.phone ||
+      memory.wilaya ||
+      memory.municipality ||
+      memory.address ||
+      (memory.quantityProvided && typeof memory.quantity === 'number')
+  );
   const intentSeen =
     Boolean(prev.orderDraft) ||
-    customerTexts.some((t) => hasOrderIntent(t) || hasCorrectionIntent(t));
+    customerTexts.some((t) => hasOrderIntent(t) || hasCorrectionIntent(t)) ||
+    (Boolean(selectedProduct) && hasOrderDetails);
   const shouldHaveDraft = Boolean(selectedProduct) && intentSeen;
 
   const prevSignature = prev.orderDraft
     ? `${prev.orderDraft.productId}:${prev.orderDraft.quantity}:${prev.orderDraft.total}:${prev.orderDraft.readyForApproval}:${(prev.orderDraft.missingFields || []).join(',')}`
     : '';
 
+  let draftSkipReason: string | undefined;
   if (shouldHaveDraft && selectedProduct) {
     memory.orderDraft = buildDraft({
       memory,
@@ -523,8 +606,15 @@ export function deriveConversationMemory(params: {
       matchedArea,
       now,
     });
+    memory.lastDraftReason = 'draft_created';
   } else {
     memory.orderDraft = undefined;
+    draftSkipReason = !selectedProduct
+      ? 'no_product_matched'
+      : !intentSeen
+      ? 'no_order_intent'
+      : 'missing_product';
+    memory.lastDraftReason = draftSkipReason;
   }
 
   const draft = memory.orderDraft;
@@ -552,10 +642,13 @@ export function deriveConversationMemory(params: {
   const nextSignature = draft
     ? `${draft.productId}:${draft.quantity}:${draft.total}:${draft.readyForApproval}:${(draft.missingFields || []).join(',')}`
     : '';
-  return { memory, draftChanged: nextSignature !== prevSignature };
+  return { memory, draftChanged: nextSignature !== prevSignature, ...(draftSkipReason ? { draftSkipReason } : {}) };
 }
 
-export function buildConversationMemoryPrompt(memory: ConversationMemory | undefined): string {
+export function buildConversationMemoryPrompt(
+  memory: ConversationMemory | undefined,
+  autoConfirmEnabled: boolean = false
+): string {
   if (!memory || !memory.summary) return '';
   const lines: string[] = [
     'Persistent conversation memory (facts already given earlier in this conversation):',
@@ -582,7 +675,7 @@ export function buildConversationMemoryPrompt(memory: ConversationMemory | undef
     );
   }
   lines.push(
-    'Rules: NEVER ask again for any detail listed above. If the customer changes quantity, product, or address, accept the new value and update the draft. Do not repeat the product description unless the customer asks. When the draft is ready, confirm briefly that the order draft is ready for the store owner to review — do not claim it is confirmed.'
+    'Rules: NEVER ask again for any detail listed above (name, phone, wilaya, quantity, product, address). If the customer already answered a question, treat it as known even if they wrote it in Darija or with a typo. If the customer changes quantity, product, or address, accept the new value and update the draft. Ask for only ONE missing detail at a time, in ONE short question. Do not repeat the product description unless the customer asks. Reply in Algerian Darija when the customer writes Darija.'
   );
   return lines.join('\n');
 }
@@ -611,9 +704,14 @@ export async function refreshConversationMemory(params: {
   conversation: Conversation;
   products?: Product[];
   deliveryAreas?: DeliveryArea[];
-}): Promise<{ memory: ConversationMemory; draftBecameReady: boolean; draftChanged: boolean }> {
+}): Promise<{
+  memory: ConversationMemory;
+  draftBecameReady: boolean;
+  draftChanged: boolean;
+  draftSkipReason?: string;
+}> {
   const previous = await getConversationMemory(params.businessId, params.conversation.id);
-  const { memory, draftChanged } = deriveConversationMemory({
+  const { memory, draftChanged, draftSkipReason } = deriveConversationMemory({
     businessId: params.businessId,
     conversationId: params.conversation.id,
     previous,
@@ -625,7 +723,30 @@ export async function refreshConversationMemory(params: {
   params.conversation.orderDraft = memory.orderDraft;
   const draftBecameReady =
     Boolean(memory.orderDraft?.readyForApproval) && previous?.orderDraft?.readyForApproval !== true;
-  return { memory, draftBecameReady, draftChanged };
+  try {
+    // Structured production log: shows exactly why a draft exists or not.
+    // eslint-disable-next-line no-console
+    console.log(
+      JSON.stringify({
+        event: 'messenger_order_draft_derived',
+        businessId: params.businessId,
+        conversationId: params.conversation.id,
+        hasDraft: Boolean(memory.orderDraft),
+        draftStatus: memory.orderDraft?.status,
+        readyForApproval: memory.orderDraft?.readyForApproval,
+        missingFields: memory.orderDraft?.missingFields,
+        reason: draftSkipReason || memory.lastDraftReason || 'draft_created',
+        selectedProductId: memory.selectedProductId,
+        hasName: Boolean(memory.customerName),
+        hasPhone: Boolean(memory.phone),
+        hasWilaya: Boolean(memory.wilaya),
+        quantityProvided: Boolean(memory.quantityProvided),
+      })
+    );
+  } catch {
+    // Logging must never break replies.
+  }
+  return { memory, draftBecameReady, draftChanged, ...(draftSkipReason ? { draftSkipReason } : {}) };
 }
 
 export function orderDraftSignature(draft: ConversationOrderDraft | undefined): string {

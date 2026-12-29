@@ -62,6 +62,54 @@ function isTrustedOAuthOrigin(origin: string): boolean {
   return typeof window !== 'undefined' && origin === window.location.origin;
 }
 
+/** Clear Arabic fix for each Meta connection error shown in the merchant card. */
+function describeMetaErrorFix(
+  input: { error?: string; tokenStatus?: string; webhookVerified?: boolean },
+  language: Language
+): string {
+  const e = (input.error || '').toLowerCase();
+  if (!e) return '';
+  const ar = language === 'ar';
+  if (/pending payment|subscription|plan allows|اشتراك/.test(e)) {
+    return ar
+      ? 'الحل: يجب تفعيل اشتراك المتجر أولاً (المشرف العام يفعّل المتجر من لوحة المتاجر)، ثم أعد المحاولة.'
+      : 'Fix: activate the store subscription first (Super Admin activates the store), then try again.';
+  }
+  if (/client[_ ]secret|app secret/.test(e)) {
+    return ar
+      ? 'الحل: اطلب من المشرف العام إعادة نسخ Meta App Secret من Meta Developers ← App Settings ← Basic وحفظه في إعدادات Meta.'
+      : 'Fix: ask the platform admin to re-copy the Meta App Secret from App Settings → Basic.';
+  }
+  if (/expired|invalid|postcard|between the .* and the payload|session has expired|token/.test(e) && /token|expired|postcard/.test(e)) {
+    return ar
+      ? 'الحل: أعد الربط بالضغط على «إعادة ربط صفحة فيسبوك» ووافق على كل الصلاحيات.'
+      : 'Fix: reconnect the Facebook Page and approve all permissions.';
+  }
+  if (/permission|review|advanced access|#200|\(#10\)|pages_messaging|pages_manage_metadata/.test(e)) {
+    return ar
+      ? 'الحل: وافق على صلاحيات الصفحة أثناء الربط. إن لم تظهر الصلاحيات فالمشرف العام يحتاج Meta App Review وAdvanced Access.'
+      : 'Fix: approve Page permissions during connect. If they are missing, the admin needs Meta App Review and Advanced Access.';
+  }
+  if (/subscribed|subscription|webhook/.test(e)) {
+    return ar
+      ? 'الحل: اضغط «إعادة اشتراك الصفحة» في التشخيص أدناه، وتأكد من حقل messages.'
+      : 'Fix: click “Resubscribe the Page” in diagnostics below and confirm the messages field.';
+  }
+  if (/url blocked|domain|redirect|oauth/.test(e)) {
+    return ar
+      ? 'الحل: اطلب من المشرف العام إضافة الدومين وOAuth Redirect URI في إعدادات تطبيق Meta.'
+      : 'Fix: ask the platform admin to add the domain and OAuth Redirect URI in the Meta App settings.';
+  }
+  if (/no manageable|no connectable|not found|no account/.test(e)) {
+    return ar
+      ? 'الحل: تأكد أنك مدير الصفحة، وأن حسابك مضاف كمختبر في تطبيق Meta أو أن التطبيق في وضع Live.'
+      : 'Fix: confirm you manage the Page and your account is a Meta App tester or the app is in Live mode.';
+  }
+  return ar
+    ? 'الحل: أعد الربط أو اضغط «فحص» لعرض آخر أحداث الاستقبال؛ إن بقي الخطأ أرسل النص للمشرف العام.'
+    : 'Fix: reconnect or click “Check” to see the latest webhook events.';
+}
+
 const CHANNEL_META: Record<
   MetaChannel,
   {
@@ -77,12 +125,12 @@ const CHANNEL_META: Record<
     title: 'Facebook Messenger',
     subtitle: 'Meta OAuth · Messenger API',
     accountLabel: { ar: 'صفحة فيسبوك المربوطة', fr: 'Page Facebook connectée', en: 'Connected Facebook Page' },
-    connectLabel: { ar: 'ربط صفحة فيسبوك', fr: 'Connecter une Page Facebook', en: 'Connect Facebook Page' },
-    reconnectLabel: { ar: 'إعادة ربط صفحة فيسبوك', fr: 'Reconnecter la Page Facebook', en: 'Reconnect Facebook Page' },
+    connectLabel: { ar: 'ربط صفحتي', fr: 'Connecter ma Page', en: 'Connect my Page' },
+    reconnectLabel: { ar: 'إعادة ربط صفحتي', fr: 'Reconnecter ma Page', en: 'Reconnect my Page' },
     note: {
-      ar: 'يتصل عبر OAuth الرسمي بصفحتك. يتطلب صلاحيات pages_show_list وpages_messaging وpages_manage_metadata وpages_read_engagement.',
-      fr: 'Connexion OAuth officielle à votre Page. Nécessite pages_show_list, pages_messaging, pages_manage_metadata et pages_read_engagement.',
-      en: 'Official OAuth connection to your Page. Requires pages_show_list, pages_messaging, pages_manage_metadata, and pages_read_engagement.',
+      ar: 'اضغط «ربط صفحتي» فقط: تسجل الدخول في نافذة Meta الرسمية وتختار الصفحة. الصلاحيات المطلوبة: pages_show_list وpages_messaging وpages_manage_metadata وpages_read_engagement وbusiness_management.',
+      fr: 'Cliquez seulement sur « Connecter ma Page » : connectez-vous dans la fenêtre Meta officielle et choisissez votre Page. Permissions : pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement et business_management.',
+      en: 'Just click “Connect my Page”: sign in inside the official Meta window and pick your Page. Permissions: pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement, and business_management.',
     },
   },
   instagram: {
@@ -137,6 +185,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [selectingAccount, setSelectingAccount] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [connectTestResult, setConnectTestResult] = useState<{
+    ok: boolean;
+    pending?: boolean;
+    channel?: MetaChannel;
+    accountName?: string;
+    delivered?: boolean;
+    error?: string;
+  } | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPageName, setManualPageName] = useState('');
@@ -314,6 +370,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         );
       case 'message_stored_and_replied':
         return tx('وصلت الرسالة وتم إرسال الرد التلقائي.', 'Message reçu et réponse IA envoyée.', 'Message received and AI reply sent.');
+      case 'message_stored_reply_queued':
+        return tx('وصلت الرسالة وحُفظت، وجارٍ توليد الرد التلقائي وإرساله.', 'Message enregistré, la réponse IA est en cours d’envoi.', 'Message stored; the AI reply is being generated and sent.');
       case 'message_stored_ai_skipped':
         return tx('وصلت الرسالة وحُفظت، لكن لم يُرسل رد تلقائي (الذكاء متوقف أو الحصة اليومية ممتلئة).', 'Message enregistré, aucune réponse IA (IA désactivée ou quota atteint).', 'Message stored, no AI reply (AI off or daily quota reached).');
       case 'message_stored_error':
@@ -666,6 +724,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     }
 
     setOauthError(null);
+    setConnectTestResult(null);
     setOauthConnecting(channel);
     pendingOAuthChannelRef.current = channel;
     try {
@@ -751,6 +810,13 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         ok?: boolean;
         error?: string;
         integration?: Partial<ChannelIntegration>;
+        test?: {
+          ok?: boolean;
+          delivered?: boolean;
+          pendingConversation?: boolean;
+          accountName?: string;
+          error?: string;
+        };
       };
 
       if (!res.ok || !data.ok || !data.integration) {
@@ -764,6 +830,37 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       }
 
       applyServerIntegration(pickerChannel, data.integration);
+      const test = data.test || {
+        ok: false,
+        delivered: false,
+        error: 'Test result missing. The real Messenger test message was not sent.',
+      };
+      // A brand-new Page has no customer conversation yet. The connection is
+      // saved and working; show a calm "waiting for first message" state instead
+      // of a red test failure.
+      const pendingConversation =
+        pickerChannel === 'messenger' && test.pendingConversation === true;
+      // Green is allowed only when the real Messenger message was delivered.
+      // Other channels keep their existing token/webhook check.
+      const testPassed = pendingConversation
+        ? false
+        : pickerChannel === 'messenger'
+          ? Boolean(test.ok === true && test.delivered === true)
+          : Boolean(test.ok);
+      const testError = testPassed
+        ? undefined
+        : test.error ||
+          (pickerChannel === 'messenger'
+            ? 'Meta did not confirm delivery of the real test message.'
+            : 'Connection test failed.');
+      setConnectTestResult({
+        ok: testPassed,
+        pending: pendingConversation,
+        channel: pickerChannel,
+        accountName: test.accountName || data.integration.accountName,
+        delivered: test.delivered === true,
+        error: pendingConversation ? undefined : testError,
+      });
       pendingOAuthSessionKeyRef.current = null;
       setPickerOpen(false);
       setAvailableAccounts([]);
@@ -772,14 +869,34 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       if (onRefreshMessengerStatus) {
         await onRefreshMessengerStatus();
       }
-      onToast(
-        tx(
-          `تم ربط "${data.integration.accountName || selectedAccountId}" بنجاح.`,
-          `"${data.integration.accountName || selectedAccountId}" est connecté avec succès.`,
-          `Connected "${data.integration.accountName || selectedAccountId}" successfully.`
-        ),
-        'success'
-      );
+      if (testPassed) {
+        onToast(
+          tx(
+            `تم ربط "${data.integration.accountName || selectedAccountId}" بنجاح.`,
+            `"${data.integration.accountName || selectedAccountId}" est connecté avec succès.`,
+            `Connected "${data.integration.accountName || selectedAccountId}" successfully.`
+          ),
+          'success'
+        );
+      } else if (pendingConversation) {
+        onToast(
+          tx(
+            'تم ربط الصفحة بنجاح. لا توجد محادثة زبون بعد؛ أرسل رسالة من حساب آخر إلى الصفحة ثم اضغط «فحص» لإرسال رسالة اختبار حقيقية.',
+            'Page connectée avec succès. Aucune conversation client pour le moment ; envoyez un message à la Page depuis un autre compte puis cliquez sur « Vérifier » pour envoyer un vrai message de test.',
+            'Page connected successfully. No customer conversation exists yet; send a message to the Page from another account, then click “Check” to send a real test message.'
+          ),
+          'info'
+        );
+      } else {
+        onToast(
+          tx(
+            `تم حفظ الربط لكن اختبار الرسالة فشل (أحمر): ${testError}`,
+            `Connexion enregistrée mais le test du message a échoué (rouge) : ${testError}`,
+            `Connection saved but the message test failed (red): ${testError}`
+          ),
+          'error'
+        );
+      }
     } finally {
       setSelectingAccount(false);
     }
@@ -877,6 +994,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        delivered?: boolean;
+        pendingConversation?: boolean;
         accountName?: string;
         tokenStatus?: ChannelIntegration['tokenStatus'];
         error?: string;
@@ -893,9 +1012,47 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           lastError: data.ok ? undefined : data.error,
         });
       }
+      const pendingConversation = channel === 'messenger' && data.pendingConversation === true;
+      const testPassed = pendingConversation
+        ? false
+        : channel === 'messenger'
+          ? Boolean(data.ok === true && data.delivered === true)
+          : Boolean(data.ok);
+      const testError = testPassed
+        ? undefined
+        : data.error ||
+          (channel === 'messenger'
+            ? 'Meta did not confirm delivery of the real test message.'
+            : 'Test failed.');
+      setConnectTestResult({
+        ok: testPassed,
+        pending: pendingConversation,
+        channel,
+        accountName: data.accountName,
+        delivered: data.delivered === true,
+        error: pendingConversation ? undefined : testError,
+      });
       onToast(
-        data.ok ? tx('الاتصال سليم.', 'Connexion saine.', 'Channel connection healthy.') : data.error || 'Test failed.',
-        data.ok ? 'success' : 'error'
+        pendingConversation
+          ? tx(
+              'الصفحة مربوطة، لكن لا توجد محادثة زبون بعد على هذه الصفحة. أرسل رسالة من حساب آخر إلى الصفحة ثم اضغط «فحص».',
+              'La Page est connectée, mais aucune conversation client n’existe encore. Envoyez un message à la Page depuis un autre compte puis cliquez sur « Vérifier ».',
+              'The Page is connected, but no customer conversation exists yet. Send a message to the Page from another account, then click “Check”.'
+            )
+          : testPassed
+            ? channel === 'messenger'
+              ? tx(
+                  'تم إرسال رسالة اختبار حقيقية وتسليمها عبر Messenger.',
+                  'Vrai message de test envoyé et livré sur Messenger.',
+                  'Real test message sent and delivered on Messenger.'
+                )
+              : tx('الاتصال سليم.', 'Connexion saine.', 'Channel connection healthy.')
+            : tx(
+                `فشل الاختبار (أحمر): ${testError}`,
+                `Test échoué (rouge) : ${testError}`,
+                `Test failed (red): ${testError}`
+              ),
+        pendingConversation ? 'info' : testPassed ? 'success' : 'error'
       );
     } finally {
       setBusy(null);
@@ -1073,11 +1230,11 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 setManualOpen(false);
                 setManualError(null);
               }}
-              className="text-xs font-semibold text-[#7C3AED] hover:underline cursor-pointer mb-1"
+              className="text-xs font-semibold text-[#214FD8] hover:underline cursor-pointer mb-1"
             >
               {tx('← رجوع إلى التكاملات', '← Retour aux intégrations', '← Back to Integrations')}
             </button>
-            <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-2">
+            <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-2">
               <Facebook className="w-6 h-6 text-[#1877F2]" />
               {tx(
                 'ربط صفحة فيسبوك يدوياً',
@@ -1110,13 +1267,13 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
             <form onSubmit={handleManualFacebookConnect} className="space-y-4">
               <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
                 <Facebook className="w-4 h-4 text-[#1877F2]" />
-                <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {tx('بيانات صفحة فيسبوك', 'Données de la Page Facebook', 'Facebook Page details')}
                 </h2>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                   {tx('اسم الصفحة (اختياري)', 'Nom de la Page (optionnel)', 'Page Name (optional)')}
                 </label>
                 <input
@@ -1124,7 +1281,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualPageName}
                   onChange={(e) => setManualPageName(e.target.value)}
                   placeholder={tx('مثال: متجر النور', 'Ex : Boutique Annour', 'Example: Annour Store')}
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                 />
                 <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                   {tx(
@@ -1136,7 +1293,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                   {tx('معرف الصفحة (Page ID)', 'ID de la Page (Page ID)', 'Page ID')}
                 </label>
                 <input
@@ -1145,12 +1302,12 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualPageId}
                   onChange={(e) => setManualPageId(e.target.value)}
                   placeholder="123456789012345"
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                   {tx('رمز وصول الصفحة (Page Access Token)', 'Jeton d’accès de la Page', 'Page Access Token')}
                 </label>
                 <input
@@ -1160,7 +1317,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   value={manualToken}
                   onChange={(e) => setManualToken(e.target.value)}
                   placeholder="EAAB..."
-                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                 />
                 <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                   {tx(
@@ -1196,7 +1353,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           </Card>
 
           <Card padding="lg" className="space-y-3 text-xs text-[#667085] dark:text-[#A8B3C7]">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               <HelpCircle className="w-4 h-4 text-[#1877F2]" />
               {tx('من أين أحصل على البيانات؟', 'Où trouver ces données ?', 'Where do I get these details?')}
             </div>
@@ -1247,7 +1404,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.integrations}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1278,7 +1435,51 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </div>
       )}
 
-      <div className="rounded-xl border border-[#7C3AED]/25 bg-[#F5F3FF] dark:bg-[#7C3AED]/10 px-4 py-3 text-xs text-[#172033] dark:text-[#F8FAFC] leading-relaxed">
+      {connectTestResult && (
+        <div
+          role="status"
+          className={`rounded-xl border px-4 py-3 text-xs flex items-start gap-2.5 ${
+            connectTestResult.pending
+              ? 'border-[#214FD8]/40 bg-[#EFF6FF] dark:bg-[#10233F] text-[#1D4ED8] dark:text-[#93C5FD]'
+              : connectTestResult.ok
+                ? 'border-[#16A36A]/40 bg-[#ECFDF3] dark:bg-[#0D2618] text-[#15803D] dark:text-[#4ADE80]'
+                : 'border-[#E5484D]/40 bg-[#FEF2F2] dark:bg-[#2A1215] text-[#E5484D]'
+          }`}
+        >
+          {connectTestResult.ok || connectTestResult.pending ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <div className="flex-1">
+            {connectTestResult.pending
+              ? tx(
+                  `تم ربط "${connectTestResult.accountName || 'الصفحة'}" بنجاح. لا توجد محادثة زبون بعد؛ عندما يرسل أول زبون رسالة إلى الصفحة ستظهر المحادثة هنا، ويمكنك بعدها إرسال رسالة الاختبار الحقيقية.`,
+                  `"${connectTestResult.accountName || 'La Page'}" est connectée. Aucune conversation client pour le moment ; lorsque le premier client écrira à la Page, la conversation apparaîtra ici et vous pourrez envoyer le vrai message de test.`,
+                  `"${connectTestResult.accountName || 'Page'}" is connected. No customer conversation exists yet; when the first customer messages the Page, the conversation will appear here and you can send the real test message.`
+                )
+              : connectTestResult.ok
+              ? connectTestResult.channel === 'messenger'
+                ? tx(
+                    `الربط ناجح والاختبار أخضر: أُرسلت رسالة اختبار حقيقية وتم تسليمها عبر Messenger إلى ${connectTestResult.accountName || 'الصفحة'}.`,
+                    `Connexion et test réussis : un vrai message de test a été envoyé et livré sur Messenger pour ${connectTestResult.accountName || 'Page'}.`,
+                    `Connection and test passed: a real test message was sent and delivered on Messenger for ${connectTestResult.accountName || 'Page'}.`
+                  )
+                : tx(
+                    `الربط ناجح والاختبار أخضر: ${connectTestResult.accountName || 'الصفحة'} جاهزة لاستقبال الرسائل.`,
+                    `Connexion et test réussis : ${connectTestResult.accountName || 'Page'} est prête.`,
+                    `Connection and test passed: ${connectTestResult.accountName || 'Page'} is ready.`
+                  )
+              : tx(
+                  `${connectTestResult.channel === 'messenger' ? 'اختبار الرسالة الحقيقية فشل (أحمر): ' : 'الربط يحتاج إصلاحاً (أحمر): '}${connectTestResult.error || 'فشل الاختبار'}`,
+                  `${connectTestResult.channel === 'messenger' ? 'Le vrai test de message a échoué (rouge) : ' : 'Connexion à corriger (rouge) : '}${connectTestResult.error || 'test échoué'}`,
+                  `${connectTestResult.channel === 'messenger' ? 'Real message test failed (red): ' : 'Connection needs a fix (red): '}${connectTestResult.error || 'test failed'}`
+                )}
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-[#214FD8]/25 bg-[#EEF3FF] dark:bg-[#214FD8]/10 px-4 py-3 text-xs text-[#121A2D] dark:text-[#F8FAFC] leading-relaxed">
         {tx(
           'طريقة الربط سهلة ولا تحتاج أي أكواد: اضغط زر «ربط صفحة فيسبوك» (أو إنستغرام / واتساب)، سجّل الدخول بحسابك على فيسبوك داخل نافذة Meta الرسمية، ثم اختر صفحتك واضغط السماح. تتم العملية كلها من Meta مباشرة.',
           'Connexion simple sans aucun code : cliquez sur « Connecter une page Facebook » (ou Instagram / WhatsApp), connectez-vous à votre compte dans la fenêtre officielle Meta, choisissez votre Page puis autorisez l’accès. Tout se fait directement dans Meta.',
@@ -1334,7 +1535,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 <div className="text-xs space-y-1.5 text-[#667085] dark:text-[#A8B3C7]">
                   <div>
                     <strong>{meta.accountLabel[language]}:</strong>{' '}
-                    <span className="text-[#172033] dark:text-[#F8FAFC] font-medium">
+                    <span className="text-[#121A2D] dark:text-[#F8FAFC] font-medium">
                       {intg.accountName || '—'}
                     </span>
                   </div>
@@ -1388,8 +1589,23 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </div>
 
                   {intg.lastError && (
-                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed">
-                      {intg.lastError}
+                    <div className="rounded-lg bg-[#FEF2F2] dark:bg-[#2A1215] border border-[#E5484D]/30 px-2.5 py-2 text-[#E5484D] text-[11px] leading-relaxed space-y-1">
+                      <div>{intg.lastError}</div>
+                      <div className="font-semibold">
+                        {describeMetaErrorFix(
+                          { error: intg.lastError, tokenStatus: intg.tokenStatus, webhookVerified: intg.webhookVerified },
+                          language
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {isConnected && !intg.lastError && !underDevelopment && (
+                    <div className="rounded-lg bg-[#ECFDF3] dark:bg-[#0D2618] border border-[#16A36A]/30 px-2.5 py-2 text-[#15803D] dark:text-[#4ADE80] text-[11px] leading-relaxed">
+                      {tx(
+                        'الاتصال يعمل: الصفحة مربوطة وWebhook مفعّل. إن لم يصل رد تلقائي افتح «فحص» بالأسفل.',
+                        'Connexion active : Page liée et webhook actif. Ouvrez « Vérifier » ci-dessous si aucune réponse IA n’arrive.',
+                        'Connection is healthy: Page linked and webhook active. If no AI reply arrives, click “Check” below.'
+                      )}
                     </div>
                   )}
 
@@ -1404,9 +1620,9 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 {isConnected && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs">
-                      <Bot className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                      <Bot className="w-4 h-4 text-[#214FD8] shrink-0" />
                       <div>
-                        <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                        <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                           {tx('الرد التلقائي بالذكاء الاصطناعي', 'Réponses IA automatiques', 'AI Auto-Replies')}
                         </div>
                         <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
@@ -1432,7 +1648,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 {channel === 'messenger' && isConnected && isCloudAuth && (
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="text-[11px] font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                      <div className="text-[11px] font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                         {tx('آخر أحداث استقبال رسائل ماسنجر', 'Derniers événements webhook Messenger', 'Latest Messenger webhook events')}
                       </div>
                       <Button
@@ -1497,7 +1713,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     )}
                     {aiReadiness && (
                       <div className="space-y-1 text-[11px] leading-relaxed border-t border-[#E5E7EB] dark:border-[#263247] pt-2">
-                        <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                        <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                           {tx('جاهزية الرد التلقائي', 'Prêt pour la réponse IA', 'AI auto-reply readiness')}
                         </div>
                         <div
@@ -1651,7 +1867,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                             <div className="text-[#667085] dark:text-[#A8B3C7] font-mono-num">
                               {new Date(evt.at).toLocaleString()}
                             </div>
-                            <div className="text-[#172033] dark:text-[#F8FAFC]">{describeWebhookDiag(evt)}</div>
+                            <div className="text-[#121A2D] dark:text-[#F8FAFC]">{describeWebhookDiag(evt)}</div>
                             {evt.matchesStorePage === false &&
                               evt.pageIds &&
                               evt.pageIds.length > 0 &&
@@ -1718,27 +1934,36 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </Button>
                 )}
                 {channel === 'messenger' && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
-                    onClick={() => {
-                      setManualError(null);
-                      setManualOpen(true);
-                    }}
-                  >
-                    {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
-                  </Button>
-                )}
-                {channel === 'messenger' && isPlatformAdmin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
-                    onClick={() => setDiagnosticsModalOpen(true)}
-                  >
-                    {tx('فحص التشخيص (A-G)', 'Diagnostic (A-G)', 'Diagnostics (A-G)')}
-                  </Button>
+                  <details className="w-full text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                    <summary className="cursor-pointer select-none font-semibold py-1">
+                      {tx('خيارات متقدمة (ربط يدوي وتشخيص)', 'Options avancées (connexion manuelle & diagnostic)', 'Advanced (manual connect & diagnostics)')}
+                    </summary>
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      {isPlatformAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Facebook className="w-3.5 h-3.5 text-[#1877F2]" />}
+                          onClick={() => {
+                            setManualError(null);
+                            setManualOpen(true);
+                          }}
+                        >
+                          {tx('ربط يدوي ببيانات فيسبوك', 'Connexion manuelle Facebook', 'Manual Facebook connect')}
+                        </Button>
+                      )}
+                      {isPlatformAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Activity className="w-3.5 h-3.5 text-[#1877F2]" />}
+                          onClick={() => setDiagnosticsModalOpen(true)}
+                        >
+                          {tx('فحص التشخيص (A-G)', 'Diagnostic (A-G)', 'Diagnostics (A-G)')}
+                        </Button>
+                      )}
+                    </div>
+                  </details>
                 )}
               </div>
             </Card>
@@ -1746,10 +1971,11 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         })}
       </div>
 
+      {isPlatformAdmin && (
       <details className="rounded-2xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E]">
-        <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+        <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
           {tx(
-            'إعدادات تطبيق Meta للمتجر (للمشرف المتقدم فقط — الربط العادي لا يحتاجها)',
+            'إعدادات تطبيق Meta للمشرف فقط — الربط العادي لا يحتاجها (المتاجر لا ترى أي أسرار)',
             'Paramètres Meta App de la boutique (administrateur avancé uniquement — inutiles pour la connexion normale)',
             'Store Meta App settings (advanced admin only — not needed for normal linking)'
           )}
@@ -1757,7 +1983,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       <Card padding="lg" className="space-y-4 border-0 shadow-none">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
+            <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
               <Facebook className="w-4 h-4 text-[#1877F2]" />
               {tx(
                 'إعدادات تطبيق Meta الخاصة بمتجرك',
@@ -1787,18 +2013,18 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
         <form onSubmit={handleSaveMetaConfig} className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta App ID</label>
+            <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">Meta App ID</label>
             <input
               type="text"
               dir="ltr"
               value={metaAppId}
               onChange={(e) => setMetaAppId(e.target.value)}
               placeholder="1234567890123456"
-              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta App Secret</label>
+            <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">Meta App Secret</label>
             <input
               type="password"
               dir="ltr"
@@ -1810,17 +2036,17 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   ? tx('محفوظ — اتركه فارغًا للإبقاء عليه', 'Enregistré — laissez vide pour garder', 'Stored — leave blank to keep')
                   : tx('من App Settings ← Basic', 'Depuis App Settings → Basic', 'From App Settings → Basic')
               }
-              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
             />
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">Meta Webhook Verify Token</label>
+              <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">Meta Webhook Verify Token</label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleCopyVerifyToken()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7C3AED] hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#214FD8] hover:underline cursor-pointer"
                 >
                   <Copy className="w-3 h-3" />
                   {tx('نسخ', 'Copier', 'Copy')}
@@ -1834,7 +2060,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                       'op_meta_wh_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
                     );
                   }}
-                  className="text-[11px] font-semibold text-[#7C3AED] hover:underline cursor-pointer"
+                  className="text-[11px] font-semibold text-[#214FD8] hover:underline cursor-pointer"
                 >
                   {tx('توليد رمز', 'Générer', 'Generate')}
                 </button>
@@ -1851,7 +2077,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   ? tx('محفوظ — اتركه فارغًا للإبقاء عليه', 'Enregistré — laissez vide pour garder', 'Stored — leave blank to keep')
                   : tx('نص سري طويل', 'Texte secret long', 'Long secret text')
               }
-              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+              className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
             />
           </div>
           {metaConfigError && (
@@ -1950,9 +2176,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         </div>
       </Card>
       </details>
+      )}
 
       <Card padding="lg" className="space-y-2 text-xs text-[#667085] dark:text-[#A8B3C7]">
-        <div className="flex items-center gap-2 text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+        <div className="flex items-center gap-2 text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
           <Shield className="w-4 h-4 text-[#16A36A]" />
           <span>
             {tx(
@@ -2002,7 +2229,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
 
           {(permissions.length > 0 || requestedScopes.length > 0) && (
             <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-2">
-              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {tx('مراجعة الصلاحيات المطلوبة', 'Vérification des permissions', 'Permissions review')}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -2062,7 +2289,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   key={account.id}
                   className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
                     selectedAccountId === account.id
-                      ? 'border-[#7C3AED] bg-[#F5F3FF]/60 dark:bg-[#7C3AED]/10'
+                      ? 'border-[#214FD8] bg-[#EEF3FF]/60 dark:bg-[#214FD8]/10'
                       : 'border-[#E5E7EB] dark:border-[#263247] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                   }`}
                 >
@@ -2075,7 +2302,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                     className="mt-1"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {account.name}
                     </div>
                     <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">

@@ -173,7 +173,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.academy}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -183,9 +183,9 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs font-semibold">
-          <Award className="w-4 h-4 text-[#7C3AED]" />
+          <Award className="w-4 h-4 text-[#214FD8]" />
           <span>{levelLabel}</span>
-          <span className="font-mono-num text-[#7C3AED]">{pct}%</span>
+          <span className="font-mono-num text-[#214FD8]">{pct}%</span>
         </div>
       </div>
 
@@ -200,14 +200,14 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
           <span className="font-mono-num font-bold">{pct}%</span>
         </div>
         <div className="h-2.5 w-full rounded-full bg-[#F1F5F9] dark:bg-[#0B1220] overflow-hidden">
-          <div className="h-full bg-[#7C3AED] transition-all" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-[#214FD8] transition-all" style={{ width: `${pct}%` }} />
         </div>
       </Card>
 
       {/* Guided Tours Launcher */}
       <Card padding="lg" className="space-y-4">
         <div className="flex items-center gap-2">
-          <Compass className="w-5 h-5 text-[#7C3AED]" />
+          <Compass className="w-5 h-5 text-[#214FD8]" />
           <h2 className="text-base font-bold">
             {language === 'ar' ? 'الجولات التفاعلية حسب القسم' : 'Interactive Guided Tours'}
           </h2>
@@ -221,7 +221,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
                 className="flex items-center justify-between p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220]"
               >
                 <div>
-                  <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                     {t.nav[sec]}
                   </div>
                   <div className="text-[11px] text-[#667085] mt-0.5">
@@ -277,7 +277,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
                 className={`p-2.5 rounded-xl text-xs ${
                   r.sender === 'customer'
                     ? 'bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247]'
-                    : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
+                    : 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
                 }`}
               >
                 {r.text}
@@ -302,7 +302,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
       {/* Video Lessons Library */}
       <Card padding="lg" className="space-y-4">
         <div className="flex items-center gap-2">
-          <BookOpen className="w-5 h-5 text-[#7C3AED]" />
+          <BookOpen className="w-5 h-5 text-[#214FD8]" />
           <h2 className="text-base font-bold">
             {language === 'ar'
               ? `مكتبة الدروس التدريبية (${videoLessons.length})`
@@ -316,7 +316,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
               <Card key={lesson.id} padding="md" className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-[11px] font-semibold text-[#7C3AED]">
+                    <div className="text-[11px] font-semibold text-[#214FD8]">
                       {lesson.category} · {lesson.duration}
                     </div>
                     <h3 className="text-sm font-bold mt-0.5">{lesson.title[language]}</h3>
@@ -341,7 +341,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
                     href={lesson.videoUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7C3AED] hover:underline"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#214FD8] hover:underline"
                   >
                     <PlayCircle className="w-4 h-4" />
                     {language === 'ar' ? 'مشاهدة الفيديو' : 'Watch Lesson Video'}

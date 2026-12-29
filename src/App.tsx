@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Cpu,
   Globe,
@@ -41,11 +42,13 @@ import type {
   Customer,
   Language,
   NavSectionId,
+  NotificationItem,
   Order,
   Product,
   ThemeMode,
   UiMode,
 } from './shared/types';
+import { ADMIN_BYPASS_PLAN_ID } from './shared/aiRouter';
 import { buildBusinessProfilePatch } from './shared/storeProfile';
 import { getTranslations } from './shared/i18n';
 import { createStarterWorkspace, type WorkspaceState } from './data/workspaceTemplates';
@@ -57,8 +60,8 @@ import {
   getFirebaseAuthHeaders,
   getFirebaseRuntimeDiagnostics,
   loadBusinessConversationsAndIntegrationsFromFirestore,
+  loadBusinessOrdersFromFirestore,
   loadBusinessProductsFromFirestore,
-  loadBusinessSubscriptionFromFirestore,
   loadBusinessWorkspaceExtrasFromFirestore,
   loadUserBusinessesFromFirestore,
   logoutFirebaseUser,
@@ -80,6 +83,12 @@ import { OverviewPage } from './components/OverviewPage';
 import { InboxPage } from './components/InboxPage';
 import { AiEmployeePage } from './components/AiEmployeePage';
 import { OrdersPage } from './components/OrdersPage';
+import { OrderDraftsPage } from './components/OrderDraftsPage';
+import {
+  loadNotificationPrefs,
+  NOTIF_PREFS_EVENT,
+  type NotificationPrefs,
+} from './shared/notificationPrefs';
 import { ProductsPage } from './components/ProductsPage';
 import { CustomersPage } from './components/CustomersPage';
 import { AutomationsPage } from './components/AutomationsPage';
@@ -95,6 +104,7 @@ import { GuidedTourOverlay } from './components/GuidedTourOverlay';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { SupportPage } from './components/SupportPage';
 import { Button } from './components/ui/Primitives';
+import { localizeApiError } from './shared/errors';
 import { ActivationStatusScreen } from './components/ActivationStatusScreen';
 import {
   isSupabaseConfigured,
@@ -120,6 +130,7 @@ import {
   getUnsyncedOrderDrafts,
   markDraftOrderSynced,
 } from './services/localDb';
+import { createStockAlertEventKey, reportLowStockAfterChange } from './services/stockAlerts';
 
 
 const STORAGE_LANG_KEY = 'orderpilot_lang';
@@ -140,15 +151,29 @@ class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const savedLang = (() => {
+        try {
+          return window.localStorage.getItem('orderpilot_lang');
+        } catch {
+          return null;
+        }
+      })();
+      const lang: Language = savedLang === 'fr' || savedLang === 'en' ? savedLang : 'ar';
       return (
         <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-[#E5484D] font-bold text-base">
               <AlertTriangle className="w-5 h-5" />
-              <span>حدث خطأ غير متوقع / Application Error</span>
+              <span>
+                {lang === 'ar'
+                  ? 'حدث خطأ غير متوقع'
+                  : lang === 'fr'
+                  ? 'Une erreur inattendue est survenue'
+                  : 'Something went wrong'}
+              </span>
             </div>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7] break-words">
-              {this.state.message}
+              {localizeApiError(this.state.message, lang)}
             </p>
             <div className="flex items-center gap-2">
               <Button
@@ -261,12 +286,12 @@ function EmailVerificationGate({
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-2xl p-6 space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 flex items-center justify-center text-[#7C3AED]">
+        <div className="w-12 h-12 rounded-2xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 flex items-center justify-center text-[#214FD8]">
           <ShieldCheck className="w-6 h-6" />
         </div>
-        <h1 className="text-xl font-bold text-[#172033] dark:text-[#F8FAFC]">{copy.title}</h1>
+        <h1 className="text-xl font-bold text-[#121A2D] dark:text-[#F8FAFC]">{copy.title}</h1>
         <p className="text-sm text-[#667085] dark:text-[#A8B3C7] leading-relaxed">{copy.body}</p>
-        <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] break-all">{email}</div>
+        <div className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] break-all">{email}</div>
         {notice && (
           <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300">
             {notice}
@@ -475,6 +500,12 @@ export function AppContent() {
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [focusConversationId, setFocusConversationId] = useState<string | undefined>();
+  const [focusOrderId, setFocusOrderId] = useState<string | undefined>();
+  const [productFocus, setProductFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [quotaFocusNonce, setQuotaFocusNonce] = useState<number | null>(null);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
+  const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -523,6 +554,7 @@ export function AppContent() {
 
   const hydrationInFlightRef = React.useRef<Map<string, Promise<void>>>(new Map());
   const lastMessengerFirestoreSyncRef = React.useRef<string>('');
+  const syncedDraftOrdersRef = React.useRef<Record<string, string>>({});
 
   const hydrateCloudWorkspace = useCallback(
     async (user: User) => {
@@ -1140,12 +1172,13 @@ export function AppContent() {
     return () => window.clearTimeout(timer);
   }, [language, theme, hasCloudUser, getIdToken]);
 
-  const syncStoreContextNow = useCallback(async (): Promise<boolean> => {
+  const syncStoreContextNow = useCallback(async (workspaceOverride?: WorkspaceState): Promise<boolean> => {
     if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return false;
+    const ws = workspaceOverride || workspace;
     try {
       const token = await getIdToken();
       if (!token) return false;
-      const activeUid = supabaseUser?.id || firebaseUser?.uid || workspace.business.ownerId;
+      const activeUid = supabaseUser?.id || firebaseUser?.uid || ws.business.ownerId;
       const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
       const bizRes = await fetch('/api/sync/business', {
         method: 'POST',
@@ -1154,14 +1187,14 @@ export function AppContent() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          id: workspace.business.id,
+          id: ws.business.id,
           ownerId: activeUid,
           ownerEmail: activeEmail,
-          name: workspace.business.name,
-          category: workspace.business.category,
-          description: workspace.business.description,
-          language: workspace.business.language,
-          currency: workspace.business.currency,
+          name: ws.business.name,
+          category: ws.business.category,
+          description: ws.business.description,
+          language: ws.business.language,
+          currency: ws.business.currency,
         }),
       });
       if (!bizRes.ok) return false;
@@ -1172,13 +1205,13 @@ export function AppContent() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          businessId: workspace.business.id,
-          businessName: workspace.business.name,
-          language: workspace.business.language,
-          products: workspace.products,
-          knowledge: workspace.knowledge,
-          aiSettings: workspace.aiSettings,
-          deliveryAreas: workspace.business.deliveryAreas,
+          businessId: ws.business.id,
+          businessName: ws.business.name,
+          language: ws.business.language,
+          products: ws.products,
+          knowledge: ws.knowledge,
+          aiSettings: ws.aiSettings,
+          deliveryAreas: ws.business.deliveryAreas,
         }),
       });
       if (!ctxRes.ok) return false;
@@ -1186,27 +1219,27 @@ export function AppContent() {
       // so a refresh or new device restores the same data.
       if (supabaseUser && supabaseStore) {
         const saved = await updateStoreInSupabase(supabaseStore.id, {
-          name: workspace.business.name,
-          category: workspace.business.category,
-          description: workspace.business.description,
-          language: workspace.business.language,
-          currency: workspace.business.currency,
-          onboardingCompleted: workspace.business.onboardingCompleted,
-          onboardingStep: workspace.business.onboardingStep,
-          offersDelivery: workspace.business.offersDelivery !== false,
+          name: ws.business.name,
+          category: ws.business.category,
+          description: ws.business.description,
+          language: ws.business.language,
+          currency: ws.business.currency,
+          onboardingCompleted: ws.business.onboardingCompleted,
+          onboardingStep: ws.business.onboardingStep,
+          offersDelivery: ws.business.offersDelivery !== false,
         });
         if (!saved.ok) return false;
       }
       if (firebaseUser) {
         await Promise.all([
           updateBusinessInFirestore(
-            workspace.business.id,
-            buildBusinessProfilePatch(workspace.business)
+            ws.business.id,
+            buildBusinessProfilePatch(ws.business)
           ),
           saveBusinessKnowledgeAndAiSettingsToFirestore(
-            workspace.business.id,
-            workspace.knowledge,
-            workspace.aiSettings
+            ws.business.id,
+            ws.knowledge,
+            ws.aiSettings
           ),
         ]);
       }
@@ -1232,14 +1265,24 @@ export function AppContent() {
       const token = await getIdToken();
       if (!token) return;
       const bizId = encodeURIComponent(workspace.business.id);
-      const [statusRes, convRes] = await Promise.all([
+      const [statusRes, convRes, supabaseOrders, firestoreOrders] = await Promise.all([
         fetch(`/api/integrations/channels/${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`/api/integrations/messenger/conversations?businessId=${bizId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
+        loadOrdersFromSupabase(workspace.business.id).catch(() => []),
+        loadBusinessOrdersFromFirestore(workspace.business.id).catch(() => []),
       ]);
+      const ordersById = new Map<string, Order>();
+      for (const o of [...supabaseOrders, ...firestoreOrders]) {
+        const existing = ordersById.get(o.id);
+        if (!existing || new Date(o.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
+          ordersById.set(o.id, o);
+        }
+      }
+      const loadedOrders = Array.from(ordersById.values());
 
       const statusData = statusRes.ok
         ? ((await statusRes.json().catch(() => null)) as {
@@ -1286,6 +1329,72 @@ export function AppContent() {
       const syncedConversations =
         convData?.ok && Array.isArray(convData.conversations) ? convData.conversations : [];
 
+      // Persist server-maintained AI order drafts into the store's Supabase orders
+      // list automatically, so the merchant sees them without pressing any button.
+      const draftOrders: Order[] = [];
+      if (isSupabaseConfigured() && syncedConversations.length > 0) {
+        const draftConvs = syncedConversations.filter((c) => Boolean(c.orderDraft));
+        const synced = await Promise.all(
+          draftConvs.map(async (conv, index) => {
+            const draft = conv.orderDraft!;
+            const id = `ord_conv_${conv.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const existing = loadedOrders.find((o) => o.id === id);
+            const draftStatuses = ['new', 'collecting_info', 'awaiting_confirmation', 'ready_for_approval'];
+            // Never overwrite a merchant decision (approved/rejected/delivered...).
+            if (existing && !draftStatuses.includes(existing.status)) return existing;
+            const draftSig = `${draft.updatedAt}:${draft.productId}:${draft.quantity}:${draft.total}:${draft.readyForApproval}:${draft.missingFields.join(',')}:${draft.phone || ''}:${draft.wilaya || ''}`;
+            if (existing && syncedDraftOrdersRef.current[id] === draftSig) return existing;
+            syncedDraftOrdersRef.current[id] = draftSig;
+            const nowIso = new Date().toISOString();
+            const missingNote =
+              draft.missingFields.length > 0
+                ? `Missing info to confirm: ${draft.missingFields.join(', ')}`
+                : 'Extracted from conversation — ready for owner review & approval.';
+            const order: Order = {
+              id,
+              businessId: workspace.business.id,
+              orderCode: existing?.orderCode || `OP-${1044 + loadedOrders.length + index}`,
+              customerId: conv.customerId,
+              customerName: draft.customerName || conv.customerName || '',
+              phone: draft.phone || conv.customerPhone || '',
+              address: draft.address || '',
+              wilaya: draft.wilaya || '',
+              channel: conv.channel,
+              items: [
+                {
+                  productId: draft.productId,
+                  productName: draft.productName,
+                  sku: draft.sku,
+                  ...(draft.variant ? { variant: draft.variant } : {}),
+                  quantity: draft.quantity,
+                  unitPrice: draft.unitPrice,
+                },
+              ],
+              subtotal: draft.subtotal,
+              deliveryFee: draft.deliveryFee,
+              total: draft.total,
+              status: draft.readyForApproval ? 'ready_for_approval' : 'new',
+              conversationId: conv.id,
+              aiExtracted: true,
+              aiConfidenceNote: missingNote,
+              createdAt: existing?.createdAt || nowIso,
+              updatedAt: nowIso,
+            };
+            const res = await upsertOrderInSupabase(workspace.business.id, order).catch(() => ({
+              ok: false as const,
+            }));
+            return res && 'ok' in res && res.ok && res.order
+              ? { ...order, ...res.order, id }
+              : order;
+          })
+        );
+        for (const o of synced) if (o) draftOrders.push(o);
+      }
+      const mergedOrders = [
+        ...draftOrders,
+        ...loadedOrders.filter((o) => !draftOrders.some((d) => d.id === o.id)),
+      ];
+
       setWorkspace((prev) => {
         if (prev.business.id !== workspace.business.id) return prev;
         const byChannel = new Map(updatedIntegrations.map((i) => [i.channel, i]));
@@ -1323,11 +1432,20 @@ export function AppContent() {
           nextCustomers = [...convData.customers, ...preservedCusts];
         }
 
+        // Merge server-created AI order drafts (Messenger) into the Orders list
+        // while keeping any local-only order that is not saved on the server yet.
+        const serverOrderIds = new Set(mergedOrders.map((o) => o.id));
+        const nextOrders = [
+          ...mergedOrders,
+          ...prev.orders.filter((o) => !serverOrderIds.has(o.id)),
+        ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
         return {
           ...prev,
           integrations: nextIntegrations,
           conversations: nextConversations,
           customers: nextCustomers,
+          orders: nextOrders,
         };
       });
 
@@ -1356,14 +1474,26 @@ export function AppContent() {
     }
   }, [mode, hasCloudUser, getIdToken, workspace?.business?.id]);
 
-  // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies
+  // Keep store catalog, knowledge & AI settings synced for webhook-triggered AI replies.
+  // Expose the result so Settings can show a clear saved / failed state.
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   useEffect(() => {
     if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id) return;
-    const timer = window.setTimeout(() => {
-      void syncStoreContextNow();
-    }, 600);
+    setAutoSaveStatus('saving');
+    const timer = window.setTimeout(async () => {
+      const ok = await syncStoreContextNow();
+      setAutoSaveStatus(ok ? 'saved' : 'error');
+    }, 700);
     return () => window.clearTimeout(timer);
-  }, [mode, hasCloudUser, workspace?.business?.id, syncStoreContextNow]);
+  }, [
+    mode,
+    hasCloudUser,
+    workspace?.business,
+    workspace?.products,
+    workspace?.knowledge,
+    workspace?.aiSettings,
+    syncStoreContextNow,
+  ]);
 
   // Load and poll live Facebook Messenger state & incoming conversations
   useEffect(() => {
@@ -1392,20 +1522,7 @@ export function AppContent() {
       let nextExpired = false;
       const incomingNotifs: WorkspaceState['notifications'] = [];
 
-      if (firebaseUser && !supabaseUser) {
-        try {
-          const subState = await loadBusinessSubscriptionFromFirestore(workspace.business.id, {
-            ownerId: firebaseUser.uid,
-            businessName: workspace.business.name,
-            ownerEmail: firebaseUser.email || '',
-          });
-          nextSuspended = subState.isSuspended;
-          nextExpired = subState.isExpired;
-        } catch {
-          // Fall back to backend endpoint below
-        }
-      }
-
+      // Server is the only source of truth for subscription status.
       try {
         const token = await getIdToken();
         if (token) {
@@ -1417,8 +1534,13 @@ export function AppContent() {
           );
           if (res.ok) {
             const data = await res.json();
-            nextSuspended = nextSuspended || Boolean(data.isSuspended);
-            nextExpired = nextExpired || Boolean(data.isExpired);
+            nextSuspended = Boolean(data.isSuspended);
+            if (data?.subscription?.planId === ADMIN_BYPASS_PLAN_ID) {
+              // Admin-owned stores never pay: never show the expired banner.
+              nextExpired = false;
+            } else {
+              nextExpired = Boolean(data.isExpired);
+            }
             if (Array.isArray(data.notifications)) {
               for (const n of data.notifications) {
                 if (n && n.id && n.title) {
@@ -1430,6 +1552,9 @@ export function AppContent() {
                     category: (n.category as WorkspaceState['notifications'][number]['category']) || 'subscription',
                     read: Boolean(n.read),
                     createdAt: String(n.createdAt || new Date().toISOString()),
+                    targetSection: n.targetSection as WorkspaceState['notifications'][number]['targetSection'],
+                    targetId: typeof n.targetId === 'string' ? n.targetId : undefined,
+                    dedupeKey: typeof n.dedupeKey === 'string' ? n.dedupeKey : undefined,
                   });
                 }
               }
@@ -1539,6 +1664,194 @@ export function AppContent() {
     []
   );
 
+  const openNotification = useCallback((n: NotificationItem) => {
+    const id = n.targetId || undefined;
+    const fallbackSection: NavSectionId =
+      n.category === 'order_draft'
+        ? 'order_drafts'
+        : n.category === 'customer' || n.category === 'message'
+        ? 'inbox'
+        : n.category === 'low_stock'
+        ? 'products'
+        : n.category === 'ai_quota'
+        ? 'ai_employee'
+        : n.category === 'integration'
+        ? 'integrations'
+        : 'notifications';
+    const target = n.targetSection || fallbackSection;
+    if (target === 'inbox' && id) setFocusConversationId(id);
+    if ((target === 'order_drafts' || target === 'orders') && id) setFocusOrderId(id);
+    if (target === 'products' && id) {
+      setProductFocus({ id, nonce: Date.now() });
+    }
+    if (target === 'ai_employee' && (n.category === 'ai_quota' || id === 'ai_quota')) {
+      setQuotaFocusNonce(Date.now());
+    }
+    setActiveSection(target);
+    setShowOnboarding(false);
+    setWorkspace((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((item) =>
+        item.id === n.id ? { ...item, read: true } : item
+      ),
+    }));
+    if (n.id.startsWith('notif_')) {
+      void (async () => {
+        try {
+          const headers = await getFirebaseAuthHeaders();
+          if (!headers.Authorization) return;
+          await fetch('/api/notifications/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ businessId: workspace.business.id, id: n.id }),
+          });
+        } catch {
+          // Read state will resync on the next poll.
+        }
+      })();
+    }
+  }, [workspace.business.id]);
+
+  useEffect(() => {
+    if (!productFocus) return;
+    const timer = window.setTimeout(() => setProductFocus(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [productFocus]);
+
+  useEffect(() => {
+    if (quotaFocusNonce === null) return;
+    const timer = window.setTimeout(() => setQuotaFocusNonce(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [quotaFocusNonce]);
+
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationPrefs>).detail;
+      setNotifPrefs(detail || loadNotificationPrefs());
+    };
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationItem>).detail;
+      if (detail) openNotification(detail);
+    };
+    window.addEventListener(NOTIF_PREFS_EVENT, onPrefs);
+    window.addEventListener('orderpilot:open-notification', onOpen);
+    return () => {
+      window.removeEventListener(NOTIF_PREFS_EVENT, onPrefs);
+      window.removeEventListener('orderpilot:open-notification', onOpen);
+    };
+  }, [openNotification]);
+
+  // Sound + browser push for newly arrived unread notifications (deduplicated by id).
+  useEffect(() => {
+    const unread = workspace.notifications.filter((n) => !n.read);
+    if (seenNotificationIdsRef.current === null) {
+      seenNotificationIdsRef.current = new Set(unread.map((n) => n.id));
+      return;
+    }
+    const fresh = unread.filter((n) => !seenNotificationIdsRef.current!.has(n.id));
+    if (fresh.length === 0) return;
+    for (const n of fresh) seenNotificationIdsRef.current!.add(n.id);
+    if (notifPrefs.sound && typeof window !== 'undefined') {
+      try {
+        const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtor) {
+          const ctx = new AudioCtor();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.frequency.setValueAtTime(1175, ctx.currentTime + 0.12);
+          gain.gain.setValueAtTime(0.15, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.36);
+          window.setTimeout(() => void ctx.close().catch(() => {}), 600);
+        }
+      } catch {
+        // Audio is optional and can be blocked by browser autoplay rules.
+      }
+    }
+    if (
+      notifPrefs.browserPush &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      for (const n of fresh.slice(0, 3)) {
+        try {
+          const push = new Notification(n.title, { body: n.body, tag: n.id });
+          push.onclick = () => {
+            window.focus();
+            window.dispatchEvent(new CustomEvent('orderpilot:open-notification', { detail: n }));
+            push.close();
+          };
+        } catch {
+          // Browser push may be unavailable (for example iOS Safari).
+        }
+      }
+    }
+  }, [workspace.notifications, notifPrefs]);
+
+  // Poll server notifications while the page is visible so new drafts/failures appear live.
+  useEffect(() => {
+    if (mode !== 'cloud' || !hasCloudUser || !workspace?.business?.id || workspace.business.id === 'pending_store') return;
+    const poll = async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch(`/api/subscriptions/${encodeURIComponent(workspace.business.id)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!Array.isArray(data.notifications)) return;
+        const incoming: NotificationItem[] = data.notifications
+          .filter((n: { id?: string; title?: string }) => n && n.id && n.title)
+          .map((n: Record<string, unknown>) => ({
+            id: String(n.id),
+            businessId: workspace.business.id,
+            title: String(n.title),
+            body: String(n.body || ''),
+            category: (n.category as NotificationItem['category']) || 'subscription',
+            read: Boolean(n.read),
+            createdAt: String(n.createdAt || new Date().toISOString()),
+            targetSection: n.targetSection as NotificationItem['targetSection'],
+            targetId: typeof n.targetId === 'string' ? n.targetId : undefined,
+            dedupeKey: typeof n.dedupeKey === 'string' ? n.dedupeKey : undefined,
+          }));
+        setWorkspace((prev) => {
+          if (prev.business.id !== workspace.business.id) return prev;
+          const byId = new Map(prev.notifications.map((n) => [n.id, n]));
+          let changed = false;
+          for (const n of incoming) {
+            const existing = byId.get(n.id);
+            if (!existing) {
+              byId.set(n.id, n);
+              changed = true;
+            } else if (existing.read !== n.read) {
+              byId.set(n.id, { ...existing, read: n.read });
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          return {
+            ...prev,
+            notifications: Array.from(byId.values()).sort(
+              (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+            ),
+          };
+        });
+      } catch {
+        // Retry on next interval.
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void poll();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [mode, hasCloudUser, workspace?.business?.id, getIdToken]);
+
   const uiMode: UiMode = workspace.business.uiMode || 'simple';
 
   const simpleModeSections: NavSectionId[] = [
@@ -1546,6 +1859,7 @@ export function AppContent() {
     'setup_assistant',
     'inbox',
     'orders',
+    'order_drafts',
     'products',
     'ai_employee',
     'integrations',
@@ -1565,6 +1879,13 @@ export function AppContent() {
     const pendingOrders = workspace.orders.filter(
       (o) => o.status === 'ready_for_approval' || o.status === 'new'
     ).length;
+    const pendingDrafts = workspace.orders.filter(
+      (o) =>
+        o.status === 'ready_for_approval' ||
+        o.status === 'new' ||
+        o.status === 'collecting_info' ||
+        o.status === 'awaiting_confirmation'
+    ).length;
 
     const items: {
       id: NavSectionId;
@@ -1576,6 +1897,7 @@ export function AppContent() {
       { id: 'setup_assistant', label: t.nav.setup_assistant, icon: <Wand2 className="w-[18px] h-[18px]" /> },
       { id: 'inbox', label: t.nav.inbox, icon: <Inbox className="w-[18px] h-[18px]" />, badge: unreadInbox },
       { id: 'orders', label: t.nav.orders, icon: <ShoppingBag className="w-[18px] h-[18px]" />, badge: pendingOrders },
+      { id: 'order_drafts', label: t.nav.order_drafts, icon: <ClipboardList className="w-[18px] h-[18px]" />, badge: pendingDrafts },
       { id: 'products', label: t.nav.products, icon: <Package className="w-[18px] h-[18px]" /> },
       { id: 'ai_employee', label: t.nav.ai_employee, icon: <Bot className="w-[18px] h-[18px]" /> },
       { id: 'customers', label: t.nav.customers, icon: <Users className="w-[18px] h-[18px]" /> },
@@ -1592,12 +1914,12 @@ export function AppContent() {
       items.push({
         id: 'super_admin',
         label: t.nav.super_admin,
-        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#7C3AED]" />,
+        icon: <ShieldCheck className="w-[18px] h-[18px] text-[#214FD8]" />,
       });
       items.push({
         id: 'admin_ai_control',
         label: t.nav.admin_ai_control,
-        icon: <Cpu className="w-[18px] h-[18px] text-[#3485E4]" />,
+        icon: <Cpu className="w-[18px] h-[18px] text-[#214FD8]" />,
       });
     }
     return items;
@@ -1777,7 +2099,7 @@ export function AppContent() {
             }}
             className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               active
-                ? 'bg-[#7C3AED] text-white'
+                ? 'bg-[#214FD8] text-white'
                 : 'text-[#A8B3C7] hover:bg-white/5 hover:text-white'
             }`}
             title={collapsed ? item.label : undefined}
@@ -1789,7 +2111,7 @@ export function AppContent() {
             {!collapsed && item.badge !== undefined && item.badge > 0 && (
               <span
                 className={`font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  active ? 'bg-white/20 text-white' : 'bg-[#7C3AED]/20 text-[#7C3AED]'
+                  active ? 'bg-white/20 text-white' : 'bg-[#214FD8]/20 text-[#214FD8]'
                 }`}
               >
                 {item.badge}
@@ -1802,10 +2124,10 @@ export function AppContent() {
   );
 
   return (
-    <div className="op-app-shell min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-[#F8FAFC] flex">
+    <div className="op-app-shell min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] text-[#121A2D] dark:text-[#F8FAFC] flex">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 bg-[#101828] text-white border-e border-[#1E293B] transition-all duration-200 ${
+        className={`hidden lg:flex flex-col shrink-0 bg-[#121A2D] text-white border-e border-[#1E293B] transition-all duration-200 ${
           sidebarCollapsed ? 'w-[76px]' : 'w-[250px]'
         }`}
       >
@@ -1838,7 +2160,7 @@ export function AppContent() {
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
             title={uiMode === 'simple' ? 'Switch to Advanced Mode' : 'Switch to Simple Mode'}
           >
-            <Sliders className="w-4 h-4 shrink-0 text-[#3B82F6]" />
+            <Sliders className="w-4 h-4 shrink-0 text-[#214FD8]" />
             {!sidebarCollapsed && (
               <span className="truncate">
                 {uiMode === 'simple'
@@ -1859,7 +2181,7 @@ export function AppContent() {
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 hover:text-white cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 shrink-0 text-[#7C3AED]" />
+            <Sparkles className="w-4 h-4 shrink-0 text-[#214FD8]" />
             {!sidebarCollapsed && <span className="truncate">{t.topbar.onboarding}</span>}
           </button>
           <button
@@ -1877,10 +2199,10 @@ export function AppContent() {
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-[#101828]/60"
+            className="fixed inset-0 min-h-[100dvh] bg-[#121A2D]/60"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#101828] text-white flex flex-col h-full">
+          <aside className="relative z-10 w-[260px] max-w-[85vw] bg-[#121A2D] text-white flex flex-col h-full">
             <div className="h-[68px] px-4 flex items-center justify-between border-b border-white/10">
               <OrderPilotLogo variant="sidebar" tone="dark" />
               <button
@@ -1902,7 +2224,7 @@ export function AppContent() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
-                <Sliders className="w-4 h-4 text-[#3B82F6]" />
+                <Sliders className="w-4 h-4 text-[#214FD8]" />
                 <span>
                   {uiMode === 'simple'
                     ? language === 'ar'
@@ -1932,7 +2254,7 @@ export function AppContent() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#A8B3C7] hover:bg-white/5 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4 text-[#7C3AED]" />
+                <Sparkles className="w-4 h-4 text-[#214FD8]" />
                 <span>{t.topbar.onboarding}</span>
               </button>
               <button
@@ -1957,12 +2279,12 @@ export function AppContent() {
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Open Navigation Menu"
-              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] cursor-pointer"
+              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="lg:hidden truncate text-sm font-bold text-[#172033] dark:text-[#F8FAFC] sm:hidden">
+            <div className="lg:hidden truncate text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] sm:hidden">
               {navItems.find((n) => n.id === activeSection)?.label || 'OrderPilot AI'}
             </div>
 
@@ -1972,15 +2294,33 @@ export function AppContent() {
                 type="search"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setGlobalSearch('');
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                aria-label={t.common.search}
+                aria-expanded={searchResults.length > 0}
+                className="w-full h-10 ps-10 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
               />
+              {globalSearch.trim() !== '' && searchResults.length === 0 && (
+                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg px-3.5 py-3 text-xs text-[#667085] dark:text-[#A8B3C7] z-50">
+                  {language === 'ar'
+                    ? 'لا توجد نتائج مطابقة. جرّب اسماً آخر.'
+                    : language === 'fr'
+                    ? 'Aucun résultat. Essayez un autre mot.'
+                    : 'No matching results. Try another word.'}
+                </div>
+              )}
               {searchResults.length > 0 && (
-                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-lg overflow-hidden z-40">
+                <div className="absolute top-full mt-1.5 start-0 end-0 bg-white dark:bg-[#111C2E] border border-[#E5E7EB] dark:border-[#263247] rounded-xl shadow-xl overflow-y-auto max-h-[min(60vh,420px)] z-50">
                   {searchResults.map((res, idx) => (
                     <button
                       key={`${res.section}_${idx}`}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setActiveSection(res.section);
                         setShowOnboarding(false);
@@ -1988,7 +2328,7 @@ export function AppContent() {
                       }}
                       className="w-full px-3.5 py-2.5 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs border-b last:border-b-0 border-[#E5E7EB] dark:border-[#263247] cursor-pointer"
                     >
-                      <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                      <span className="font-medium text-[#121A2D] dark:text-[#F8FAFC] truncate">
                         {res.label}
                       </span>
                       <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
@@ -2008,8 +2348,8 @@ export function AppContent() {
               aria-label={t.common.search}
               className={`sm:hidden w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
                 mobileSearchOpen
-                  ? 'border-[#7C3AED] bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/15'
-                  : 'border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                  ? 'border-[#214FD8] bg-[#EEF3FF] text-[#214FD8] dark:bg-[#214FD8]/15'
+                  : 'border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
               }`}
             >
               <Search className="w-4 h-4" />
@@ -2033,7 +2373,7 @@ export function AppContent() {
                   setActiveSection('super_admin');
                   setShowOnboarding(false);
                 }}
-                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#101828] to-[#7C3AED] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
+                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-[#121A2D] to-[#214FD8] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:opacity-95 cursor-pointer shrink-0"
                 title="Open Super Admin Control Panel"
               >
                 <ShieldCheck className="w-4 h-4 text-white" />
@@ -2046,7 +2386,7 @@ export function AppContent() {
               onClick={() => setHelpCenterOpen(true)}
               aria-label={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
               title={language === 'ar' ? 'مركز المساعدة' : 'Help Center'}
-              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#7C3AED] hover:bg-[#F5F3FF] dark:hover:bg-[#18243A] cursor-pointer"
+              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] items-center justify-center text-[#214FD8] hover:bg-[#EEF3FF] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <LifeBuoy className="w-4 h-4" />
             </button>
@@ -2058,11 +2398,11 @@ export function AppContent() {
                 setShowOnboarding(false);
               }}
               aria-label={t.topbar.notifications}
-              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
             >
               <Bell className="w-4 h-4" />
               {unreadNotifications > 0 && (
-                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#214FD8] text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
                   {unreadNotifications}
                 </span>
               )}
@@ -2077,7 +2417,7 @@ export function AppContent() {
                   onClick={() => setLanguage(lng)}
                   className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
                     language === lng
-                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-white shadow-xs'
+                      ? 'bg-white dark:bg-[#111C2E] text-[#121A2D] dark:text-white shadow-xs'
                       : 'text-[#667085] dark:text-[#A8B3C7]'
                   }`}
                 >
@@ -2090,7 +2430,7 @@ export function AppContent() {
               type="button"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={t.topbar.theme}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -2107,12 +2447,28 @@ export function AppContent() {
                 autoFocus
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setGlobalSearch('');
+                    setMobileSearchOpen(false);
+                  }
+                }}
                 placeholder={t.topbar.searchPlaceholder}
-                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                aria-label={t.common.search}
+                className="w-full h-10 ps-9 pe-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
               />
             </div>
+            {globalSearch.trim() !== '' && searchResults.length === 0 && (
+              <div className="px-1 text-xs text-[#667085] dark:text-[#A8B3C7]">
+                {language === 'ar'
+                  ? 'لا توجد نتائج مطابقة. جرّب اسماً آخر.'
+                  : language === 'fr'
+                  ? 'Aucun résultat. Essayez un autre mot.'
+                  : 'No matching results. Try another word.'}
+              </div>
+            )}
             {searchResults.length > 0 && (
-              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] overflow-hidden divide-y divide-[#E5E7EB] dark:divide-[#263247]">
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] overflow-y-auto max-h-[50vh] divide-y divide-[#E5E7EB] dark:divide-[#263247]">
                 {searchResults.map((res, idx) => (
                   <button
                     key={`mob_${res.section}_${idx}`}
@@ -2125,7 +2481,7 @@ export function AppContent() {
                     }}
                     className="w-full px-3 py-2 text-start hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] flex items-center justify-between gap-2 text-xs cursor-pointer"
                   >
-                    <span className="font-medium text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <span className="font-medium text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {res.label}
                     </span>
                     <span className="text-[#667085] dark:text-[#A8B3C7] shrink-0">
@@ -2173,7 +2529,7 @@ export function AppContent() {
 
           {/* Subscription Expired Notice Banner */}
           {!businessSuspended && subExpired && (
-            <div className="bg-[#F5A623] text-[#172033] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#D97706]">
+            <div className="bg-[#F5A623] text-[#121A2D] p-4 rounded-2xl mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border border-[#D97706]">
               <div className="flex items-center gap-3">
                 <Clock className="w-6 h-6 shrink-0 text-[#78350F]" />
                 <div>
@@ -2246,7 +2602,18 @@ export function AppContent() {
                       const previousIds = new Set(workspace.products.map((p) => p.id));
                       for (const product of finalWorkspace.products) {
                         if (!previousIds.has(product.id)) {
-                          await upsertProductInSupabase(supabaseStore.id, product);
+                          const res = await upsertProductInSupabase(supabaseStore.id, product);
+                          if (res.ok) {
+                            await reportLowStockAfterChange({
+                              businessId: finalBusiness.id,
+                              productId: product.id,
+                              stockQuantity: product.stockQuantity,
+                              eventKey: createStockAlertEventKey({
+                                productId: product.id,
+                                stockQuantity: product.stockQuantity,
+                              }),
+                            });
+                          }
                         }
                       }
                     } else if (firebaseUser) {
@@ -2269,6 +2636,19 @@ export function AppContent() {
                           )
                         ),
                       ]);
+                      for (const product of finalWorkspace.products) {
+                        if (!previousIds.has(product.id)) {
+                          await reportLowStockAfterChange({
+                            businessId: finalBusiness.id,
+                            productId: product.id,
+                            stockQuantity: product.stockQuantity,
+                            eventKey: createStockAlertEventKey({
+                              productId: product.id,
+                              stockQuantity: product.stockQuantity,
+                            }),
+                          });
+                        }
+                      }
                     }
                   }
                   const token = await getIdToken();
@@ -2368,6 +2748,7 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   isCloudAuth={mode === 'cloud'}
+                  initialConversationId={focusConversationId}
                   getIdToken={getIdToken}
                   onRefreshInbox={refreshMessengerLiveState}
                   onUpdateWorkspace={updateWorkspace}
@@ -2383,6 +2764,7 @@ export function AppContent() {
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
+                  focusQuotaNonce={quotaFocusNonce || undefined}
                 />
               )}
               {activeSection === 'orders' && (
@@ -2395,6 +2777,24 @@ export function AppContent() {
                   onToast={showToast}
                 />
               )}
+              {activeSection === 'order_drafts' && (
+                <OrderDraftsPage
+                  workspace={workspace}
+                  language={language}
+                  isCloudAuth={mode === 'cloud'}
+                  getIdToken={getIdToken}
+                  focusOrderId={focusOrderId}
+                  onUpdateWorkspace={updateWorkspace}
+                  onOpenConversation={(conversationId) => {
+                    setFocusConversationId(conversationId);
+                    setActiveSection('inbox');
+                    setShowOnboarding(false);
+                  }}
+                  onNavigateOrders={() => setActiveSection('orders')}
+                  onStartTour={setActiveTour}
+                  onToast={showToast}
+                />
+              )}
               {activeSection === 'products' && (
                 <ProductsPage
                   workspace={workspace}
@@ -2402,6 +2802,8 @@ export function AppContent() {
                   isCloudAuth={mode === 'cloud'}
                   isSuspended={businessSuspended}
                   isExpired={subExpired}
+                  focusProductId={productFocus?.id}
+                  focusNonce={productFocus?.nonce}
                   onUpdateWorkspace={updateWorkspace}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -2497,6 +2899,7 @@ export function AppContent() {
                   workspace={workspace}
                   language={language}
                   onUpdateWorkspace={updateWorkspace}
+                  onOpenNotification={openNotification}
                   onStartTour={setActiveTour}
                   onToast={showToast}
                 />
@@ -2512,6 +2915,7 @@ export function AppContent() {
                   }
                   onUpdateWorkspace={updateWorkspace}
                   onSaveBusinessProfile={syncStoreContextNow}
+                  autoSaveStatus={autoSaveStatus}
                   onNavigate={setActiveSection}
                   onStartTour={setActiveTour}
                   onToast={showToast}
@@ -2594,14 +2998,14 @@ export function AppContent() {
               }}
               className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
-                  ? 'text-[#7C3AED] bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/15'
+                  ? 'text-[#214FD8] bg-[#EEF3FF]/70 dark:bg-[#214FD8]/15'
                   : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]/60'
               }`}
             >
               <span className="relative">
                 {item.icon}
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#7C3AED] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
+                  <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#214FD8] text-white text-[9px] font-bold flex items-center justify-center font-mono-num">
                     {item.badge}
                   </span>
                 )}
@@ -2618,7 +3022,7 @@ export function AppContent() {
           <span className="relative">
             <Menu className="w-[18px] h-[18px]" />
             {unreadNotifications > 0 && (
-              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#7C3AED]" />
+              <span className="absolute -top-1 -end-1 w-2 h-2 rounded-full bg-[#214FD8]" />
             )}
           </span>
           <span>{language === 'ar' ? 'المزيد' : language === 'fr' ? 'Plus' : 'More'}</span>
@@ -2634,7 +3038,7 @@ export function AppContent() {
               ? 'bg-[#FEF2F2] dark:bg-[#2A1215] border-[#E5484D] text-[#E5484D]'
               : toast.tone === 'success'
               ? 'bg-[#ECFDF3] dark:bg-[#0D2618] border-[#16A36A] text-[#16A36A]'
-              : 'bg-white dark:bg-[#111C2E] border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+              : 'bg-white dark:bg-[#111C2E] border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
           }`}
         >
           <CheckCircle2 className="w-4 h-4 shrink-0" />

@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { selectFreeProviderRoute } from './src/shared/aiRouter';
+import { ADMIN_BYPASS_PLAN_ID, selectFreeProviderRoute } from './src/shared/aiRouter';
 import { sanitizeCustomerMessage } from './src/shared/security';
 import { matchCatalogProductsByVisualAttributes } from './src/shared/visualSearch';
 import {
@@ -74,6 +74,7 @@ import {
   deletePlan,
   enforceBusinessSubscription,
   getAdminAuditLogs,
+  getAdminBypassPlan,
   getAdminDashboardStats,
   getAllAdminRoles,
   getAllRegisteredBusinesses,
@@ -108,6 +109,7 @@ import {
   runAdminFirestoreLiveProbe,
 } from './src/server/systemHealth';
 import {
+  autoAddAdminProviderFromKey,
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
   deleteAdminPlatformProvider,
@@ -127,9 +129,15 @@ import {
   upsertAdminPlatformProvider,
 } from './src/server/platformAiManager';
 import {
+  DATA_DELETION_PAGE_HTML,
+  PRIVACY_PAGE_HTML,
+  TERMS_PAGE_HTML,
+} from './src/shared/legalPagesHtml';
+import {
   appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
+  filterMessengerWebhookDiagForStore,
   findConnectionByPageId,
   getChannelConnectionRecord,
   getMessengerWebhookDiag,
@@ -221,6 +229,11 @@ import {
 import { synthesizeSpeech, transcribeVoiceAudio } from './src/server/voiceService';
 import { getLogmothTracer, traceModelCall } from './src/server/logmothTrace';
 import {
+  AgentMailWebhookError,
+  formatAgentMailError,
+  handleAgentMailWebhook,
+} from './src/server/agentMail';
+import {
   createAiFeedback,
   getAdminAiUsageSummary,
   listBusinessAiFeedback,
@@ -251,19 +264,39 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Simple per-IP sliding window rate limiter for /api routes
+// Simple per-IP sliding window rate limiter for /api routes.
+// Auth / OAuth endpoints use a tighter bucket (60/min) than normal API calls (120/min).
 const rateHits = new Map<string, { count: number; resetAt: number }>();
-function apiRateLimit(req: Request, res: Response, next: NextFunction) {
-  const ip = req.ip || 'local';
+const authRateHits = new Map<string, { count: number; resetAt: number }>();
+function hitRateBucket(
+  bucket: Map<string, { count: number; resetAt: number }>,
+  key: string,
+  limit: number
+): boolean {
   const now = Date.now();
-  const entry = rateHits.get(ip);
+  const entry = bucket.get(key);
   if (!entry || now > entry.resetAt) {
-    rateHits.set(ip, { count: 1, resetAt: now + 60_000 });
-    return next();
+    bucket.set(key, { count: 1, resetAt: now + 60_000 });
+    return true;
   }
   entry.count += 1;
-  if (entry.count > 120) {
-    return res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+  return entry.count <= limit;
+}
+function apiRateLimit(req: Request, res: Response, next: NextFunction) {
+  const ip = req.ip || 'local';
+  const isSensitive =
+    req.path.startsWith('/api/auth/') ||
+    req.path.startsWith('/api/integrations/meta/oauth') ||
+    req.path.includes('/oauth/');
+  const allowed = isSensitive
+    ? hitRateBucket(authRateHits, ip, 60)
+    : hitRateBucket(rateHits, ip, 120);
+  if (!allowed) {
+    return res.status(429).json({
+      error: isSensitive
+        ? 'Too many authentication attempts. Try again shortly.'
+        : 'Rate limit exceeded. Try again shortly.',
+    });
   }
   return next();
 }
@@ -678,6 +711,18 @@ app.post('/api/admin/ai/providers', requirePlatformAdmin, async (req, res) => {
   return res.status(result.ok ? 200 : 400).json(result);
 });
 
+app.post('/api/admin/ai/providers/auto-add', requirePlatformAdmin, async (req, res) => {
+  const body = req.body as { apiKey?: string; providerId?: string; name?: string };
+  const result = await autoAddAdminProviderFromKey({
+    apiKey: body.apiKey || '',
+    providerId: body.providerId,
+    name: body.name,
+  });
+  return res
+    .status(result.ok ? 200 : result.status === 'needs_choice' ? 409 : 400)
+    .json(result);
+});
+
 app.delete('/api/admin/ai/providers/:id', requirePlatformAdmin, async (req, res) => {
   const deleted = await deleteAdminPlatformProvider(req.params.id);
   return res.status(deleted ? 200 : 404).json({ ok: deleted });
@@ -1065,7 +1110,9 @@ app.get('/api/subscriptions/:businessId', requireAuthenticatedUser, async (req, 
     getPlatformSubscriptionSettings(),
     listStoreNotifications(verified.businessId),
   ]);
-  const plan = allPlans.find((p) => p.id === sub.planId) || allPlans[0];
+  const plan =
+    allPlans.find((p) => p.id === sub.planId) ||
+    (sub.planId === ADMIN_BYPASS_PLAN_ID ? getAdminBypassPlan() : allPlans[0]);
   const expiryMeta = computeTrialExpiryStatus(sub);
 
   return res.json({
@@ -1998,7 +2045,7 @@ app.post('/api/gemini/chat', requireAuthenticatedUser, requireUserAiRateLimit, a
   }
   const startedAt = Date.now();
   const outcome = await invokeGeminiChatTurn({
-    model: model || 'gemini-4-hydrogen',
+    model: model || 'gemini-2.5-flash',
     systemInstruction,
     history,
     message,
@@ -2030,7 +2077,7 @@ app.post('/api/gemini/chat/stream', requireAuthenticatedUser, requireUserAiRateL
   }
   await sendExpressSse(res, () =>
     invokeGeminiChatTurnStream({
-      model: model || 'gemini-4-hydrogen',
+      model: model || 'gemini-2.5-flash',
       systemInstruction,
       history,
       message,
@@ -2731,9 +2778,10 @@ app.get(
     const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
     const pageId = conn?.pageOrPhoneId || '';
     const all = await getMessengerWebhookDiag();
-    // Return every recent delivery, including events for a different Page ID, so a
-    // mismatch between Meta's Page ID and the linked Page is visible instead of hidden.
-    const events = all.map((e) => ({
+    // Only show this store's own deliveries plus app-level verify/signature and
+    // unmapped-Page events. An event for a Page linked to another store must not
+    // appear here as a mismatch for this store.
+    const events = filterMessengerWebhookDiagForStore(all, verified.businessId, pageId).map((e) => ({
       ...e,
       matchesStorePage:
         e.stage === 'verify_ok' || e.stage === 'verify_failed'
@@ -3176,6 +3224,18 @@ app.get('/api/media/product-image/:businessId/:productId', async (req, res) => {
   }
 });
 
+// AgentMail Webhook Receiver (Svix signature verification on the raw body)
+app.post('/api/webhooks/agentmail', async (req: Request & { rawBody?: Buffer }, res: Response) => {
+  const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+  try {
+    const result = await handleAgentMailWebhook({ rawBody, headers: req.headers });
+    return res.status(result.httpStatus).json(result);
+  } catch (err) {
+    const status = err instanceof AgentMailWebhookError ? err.statusCode : 500;
+    return res.status(status).json({ ok: false, error: formatAgentMailError(err) });
+  }
+});
+
 // Meta Webhook Verification Handshake
 app.get('/api/webhooks/:channel', async (req, res) => {
   const channel = req.params.channel;
@@ -3269,6 +3329,7 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
         stage,
         signatureValid: true,
         pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+        businessIds: summary.businessIds,
         events: eventCount,
         processedMessages: summary.processedMessages,
         aiRepliesSent: summary.aiRepliesSent,
@@ -3295,6 +3356,16 @@ app.post('/api/webhooks/:channel', async (req: Request & { rawBody?: Buffer }, r
 
   const result = await processMetaChannelWebhookPayload(channel, body);
   return res.status(200).json(result);
+});
+
+app.get(['/privacy', '/privacy-policy', '/privacy-policy.html'], (_req, res) => {
+  res.type('html').send(PRIVACY_PAGE_HTML);
+});
+app.get(['/terms', '/terms-of-use', '/terms-of-use.html'], (_req, res) => {
+  res.type('html').send(TERMS_PAGE_HTML);
+});
+app.get(['/data-deletion', '/data-deletion.html'], (_req, res) => {
+  res.type('html').send(DATA_DELETION_PAGE_HTML);
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

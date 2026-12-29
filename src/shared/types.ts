@@ -37,6 +37,7 @@ export type AiProviderId =
   | 'deepseek'
   | 'ollama'
   | 'nvidia'
+  | 'anthropic'
   | 'custom';
 export type AiProviderCapability = 'chat' | 'vision' | 'transcription';
 export type GeminiChatModelId = string;
@@ -62,6 +63,7 @@ export type NavSectionId =
   | 'inbox'
   | 'ai_employee'
   | 'orders'
+  | 'order_drafts'
   | 'products'
   | 'customers'
   | 'automations'
@@ -203,6 +205,8 @@ export interface Message {
   providerUsed?: string;
   modelUsed?: string;
   explanation?: string;
+  /** Customer message this agent reply answers (prevents a late reply to an older message being counted for a newer one). */
+  replyToMessageId?: string;
   imageUrl?: string;
   /** Set when the customer message arrived as a voice note or image. */
   mediaType?: 'image' | 'audio';
@@ -230,7 +234,7 @@ export interface ConversationOrderDraft {
   wilaya?: string;
   municipality?: string;
   address?: string;
-  missingFields: ('product' | 'name' | 'phone' | 'wilaya' | 'address')[];
+  missingFields: ('product' | 'quantity' | 'name' | 'phone' | 'wilaya' | 'address')[];
   readyForApproval: boolean;
   updatedAt: string;
 }
@@ -249,6 +253,26 @@ export interface Conversation {
   unreadCount: number;
   lastMessage: string;
   lastError?: string;
+  /** Structured reason code for the last failed/skipped Messenger AI reply. */
+  lastErrorCode?: string;
+  /** Last processing step recorded before the AI reply completed or was cancelled. */
+  processingStep?: string;
+  /** ISO timestamp when the current AI reply processing started. */
+  processingStartedAt?: string;
+  /** ISO timestamp of the last processing step update. */
+  processingUpdatedAt?: string;
+  /** Error captured if processing threw (may be absent if the worker was cancelled). */
+  processingError?: string;
+  /** Persisted lock so only one Messenger auto-reply task runs at a time. */
+  replyLockId?: string;
+  /** ISO time when the persisted reply lock expires (recovery for a killed task). */
+  replyLockExpiresAt?: string;
+  /** Automatic retry attempt index scheduled or used for the latest customer message. */
+  autoReplyRetries?: number;
+  /** ISO time when the next automatic reply retry is due. */
+  autoReplyNextAttemptAt?: string;
+  /** ISO time when the last automatic reply attempt started. */
+  autoReplyLastAttemptAt?: string;
   assignedMemberId?: string;
   tags: string[];
   messages: Message[];
@@ -336,6 +360,12 @@ export interface AiSettings {
   dailyMessageLimit: number;
   maxTurns: number;
   requireHumanApproval: boolean;
+  /** Off by default: automatically confirm a complete, eligible order draft. */
+  autoConfirmOrders?: boolean;
+  /** Maximum quantity allowed for an auto-confirmed order (default 5). */
+  autoConfirmMaxQuantity?: number;
+  /** Maximum total allowed for an auto-confirmed order (default 100000). */
+  autoConfirmMaxTotal?: number;
   recommendProducts?: boolean;
   maxRecommendations?: number;
   showProductPrices?: boolean;
@@ -569,6 +599,11 @@ export interface NotificationItem {
   body: string;
   read: boolean;
   createdAt: string;
+  /** Page/item this notification opens. */
+  targetSection?: NavSectionId;
+  targetId?: string;
+  /** Deterministic key used to prevent duplicate notifications. */
+  dedupeKey?: string;
 }
 
 export interface TeamMember {
@@ -825,6 +860,8 @@ export type MetaConfigFieldSource = 'vault' | 'env' | 'default' | 'none';
 export interface MetaPlatformConfigStatus {
   appId: string;
   appIdSource: MetaConfigFieldSource;
+  configurationId?: string;
+  configurationIdSource?: MetaConfigFieldSource;
   hasAppSecret: boolean;
   maskedAppSecret?: string;
   appSecretSource: MetaConfigFieldSource;

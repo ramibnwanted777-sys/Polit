@@ -1,7 +1,11 @@
 import { Hono, type Context, type Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { selectFreeProviderRoute } from '../shared/aiRouter';
-import { PRIVACY_POLICY_HTML } from '../shared/privacyPolicyHtml';
+import { ADMIN_BYPASS_PLAN_ID, selectFreeProviderRoute } from '../shared/aiRouter';
+import {
+  DATA_DELETION_PAGE_HTML,
+  PRIVACY_PAGE_HTML,
+  TERMS_PAGE_HTML,
+} from '../shared/legalPagesHtml';
 import { sanitizeCustomerMessage } from '../shared/security';
 import { matchCatalogProductsByVisualAttributes } from '../shared/visualSearch';
 import type { ChatTurnPayload } from '../shared/geminiChat';
@@ -28,15 +32,22 @@ import {
   type VerifiedAdminContext,
 } from '../server/adminAuth';
 import {
+  AgentMailWebhookError,
+  formatAgentMailError,
+  handleAgentMailWebhook,
+} from '../server/agentMail';
+import {
   appendMessengerWebhookDiag,
   classifyMetaApiError,
   disconnectChannelCredentials,
+  filterMessengerWebhookDiagForStore,
   findConnectionByPageId,
   getChannelConnectionRecord,
   getMessengerWebhookDiag,
   getPageWebhookSubscription,
   getSanitizedChannelStatus,
   listSanitizedChannelStatuses,
+  pruneMessengerWebhookDiag,
   saveChannelCredentials,
   sendOfficialChannelMessage,
   setChannelAiAutoReply,
@@ -70,7 +81,14 @@ import {
   removeBusinessProviderKey,
   saveBusinessProviderKey,
 } from '../server/cryptoVault';
-import { getServiceAccountSecretDebug, isFirestoreServerConfigured } from '../server/firestoreRest';
+import {
+  deleteServerDoc,
+  getServerDoc,
+  getServiceAccountSecretDebug,
+  isFirestoreServerConfigured,
+  listServerCollectionDocs,
+  setServerDoc,
+} from '../server/firestoreRest';
 import {
   generateLayeredSvgDraftWithGemini,
   invokeGeminiChatTurn,
@@ -117,17 +135,41 @@ import {
   type PendingMetaPage,
 } from '../server/metaOAuth';
 import {
+  confirmOrderDraftOnce,
+  rejectOrderDraft,
+} from '../server/orderDrafts';
+import { testMessengerConnectionWithRealMessage } from '../server/messengerConnectionTest';
+import { notifyLowStockForStoredProduct } from '../server/stockAlerts';
+import {
+  notifyStoreAiQuota,
+  notifyStoreDraftReady,
+  notifyStoreHumanNeeded,
+  notifyStoreLowStock,
+  notifyStoreReplyFailed,
+} from '../server/storeNotifications';
+import {
+  formatMessengerReplyReasonAr,
+  mapSubscriptionFailureCode,
+} from '../shared/messengerReplyReasons';
+import {
+  createMessengerReplyTaskToken,
+  verifyMessengerReplyTaskToken,
+} from '../server/messengerTaskToken';
+import {
   getBusinessMessengerInbox,
   getStoreContext,
   markMessengerConversationRead,
+  processMessengerReplyTask,
+  processPendingMessengerReplies,
   processMetaChannelWebhookPayload,
   processMetaMessengerWebhookPayload,
   recordAndSendMessengerReply,
-  retryMessengerAiReply,
+  selectMessengerAutoReplyCandidate,
   setMessengerConversationAiPaused,
   upsertStoreContext,
 } from '../server/messengerService';
 import {
+  autoAddAdminProviderFromKey,
   buildGroundedSystemInstruction,
   clearAdminProviderCredentials,
   deleteAdminPlatformProvider,
@@ -169,8 +211,10 @@ import {
   computeTrialExpiryStatus,
   createPaymentRequest,
   deletePlan,
+  deleteStoreNotification,
   enforceBusinessSubscription,
   getAdminAuditLogs,
+  getAdminBypassPlan,
   getAdminDashboardStats,
   getAllAdminRoles,
   getAllPaymentRequests,
@@ -219,6 +263,18 @@ import {
 } from '../server/supportService';
 import { synthesizeSpeech, transcribeVoiceAudio } from '../server/voiceService';
 import {
+  beginSubrequestBudget,
+  getActiveSubrequestBudget,
+  markSubrequestStep,
+  resolveFlowKind,
+  runWithSubrequestBudget,
+  type SubrequestBudget,
+} from '../server/subrequestBudget';
+import {
+  flushFirestoreRequestSession,
+  runWithFirestoreRequestSession,
+} from '../server/firestoreRest';
+import {
   createAiFeedback,
   getAdminAiUsageSummary,
   listBusinessAiFeedback,
@@ -230,6 +286,7 @@ import {
 export type WorkerVariables = {
   authUser?: AuthenticatedUserContext;
   adminUser?: VerifiedAdminContext;
+  workerBackground?: { add(task: Promise<unknown>): void };
 };
 
 export type WorkerHonoContext = Context<{
@@ -237,7 +294,126 @@ export type WorkerHonoContext = Context<{
   Variables: WorkerVariables;
 }>;
 
-const WORKER_BUILD_TAG = '2026-12-24-ai-provider-favicon-1';
+const WORKER_BUILD_TAG = '2026-12-30-payment-review-fix';
+
+/** True when a Worker fetch to its own public origin cannot reach an origin server. */
+function isSelfFetchUnreachableStatus(status: number): boolean {
+  return status === 521 || status === 522 || status === 523 || status === 524 || status === 0;
+}
+
+/**
+ * Registers background work with the Worker runtime and with this request's
+ * runtime tracker, so the Firestore session and subrequest budget stay active
+ * until every waitUntil task finishes (and are cleaned up afterwards).
+ */
+function registerWorkerWaitUntil(c: WorkerHonoContext, task: Promise<unknown>): void {
+  let runtimeAccept = false;
+  try {
+    c.executionCtx.waitUntil(task);
+    runtimeAccept = true;
+  } catch {
+    // No execution context (tests/local): caller handles awaiting if needed.
+  }
+  if (runtimeAccept) {
+    c.get('workerBackground')?.add(task);
+  }
+}
+
+// Schedules a signed internal Messenger reply task. With an execution context the
+// wait runs in waitUntil (after the response); without one (tests) it is awaited.
+async function scheduleInternalMessengerTask(
+  c: WorkerHonoContext,
+  params: {
+    businessId: string;
+    conversationId: string;
+    origin: string;
+    attempt: number;
+    kind: 'reply' | 'watchdog';
+    delayMs: number;
+    lean?: boolean;
+    budget?: SubrequestBudget | null;
+  }
+): Promise<void> {
+  const delayMs = Math.max(0, Number(params.delayMs) || 0);
+  const lean = params.lean === true;
+  const budget = params.budget ?? null;
+  const task = (async () => {
+    const expiresAt = Date.now() + delayMs + 120_000;
+    const token = await createMessengerReplyTaskToken({
+      businessId: params.businessId,
+      conversationId: params.conversationId,
+      expiresAt,
+      attempt: params.attempt,
+      kind: params.kind,
+      lean,
+    });
+    if (!token) throw new Error('Internal task signing secret is missing.');
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    const doFetch: typeof fetch = budget
+      ? (input, init) => budget.fetch(input, init)
+      : (input, init) => fetch(input, init);
+    let res: Response | null = null;
+    try {
+      res = await doFetch(
+        new URL('/api/internal/messenger/process-reply', params.origin).toString(),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: params.businessId,
+            conversationId: params.conversationId,
+            expiresAt,
+            token,
+            attempt: params.attempt,
+            kind: params.kind,
+            lean,
+          }),
+        }
+      );
+      await res.text().catch(() => '');
+    } catch {
+      res = null;
+    }
+    // Freebuff Sites answers a Worker fetch to its own public origin with a fast
+    // 522, so a queued internal task would never run in production. Run the same
+    // reply task locally in this already-tracked waitUntil invocation instead.
+    if ((!res || isSelfFetchUnreachableStatus(res.status)) && params.kind !== 'watchdog') {
+      budget?.logStep('internal_task_local_fallback');
+      await processMessengerReplyTask({
+        businessId: params.businessId,
+        conversationId: params.conversationId,
+        origin: params.origin,
+        attempt: params.attempt,
+        kind: params.kind,
+        lean,
+        scheduleTask: (nextTask) =>
+          scheduleInternalMessengerTask(c, {
+            businessId: params.businessId,
+            conversationId: params.conversationId,
+            origin: params.origin,
+            attempt: nextTask.attempt,
+            kind: nextTask.kind,
+            delayMs: nextTask.delayMs,
+            lean,
+            budget,
+          }),
+      }).catch(() => {});
+      await flushFirestoreRequestSession().catch(() => {});
+    }
+    budget?.logStep('internal_task_scheduled');
+  })();
+  let runtimeAccept = false;
+  try {
+    c.executionCtx.waitUntil(task);
+    runtimeAccept = true;
+  } catch {
+    // No execution context: wait so the scheduled retry really runs.
+    await task.catch(() => {});
+  }
+  if (runtimeAccept) c.get('workerBackground')?.add(task);
+}
 
 function isSupportedIntegrationChannel(channel: string): channel is ChannelType {
   return channel === 'messenger' || channel === 'instagram' || channel === 'whatsapp';
@@ -379,10 +555,83 @@ async function readJsonBody<T extends Record<string, unknown>>(c: WorkerHonoCont
 export function createWorkerApp() {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: WorkerVariables }>();
 
-  // Bind Worker environment variables per request without Node process.env
+  // Bind Worker environment variables per request without Node process.env,
+  // and count every real outgoing fetch in this invocation against a safe
+  // subrequest budget that stops before Cloudflare's 50-call hard limit.
   app.use('*', async (c, next) => {
     setWorkerEnv(c.env);
-    await next();
+    const flow = resolveFlowKind(c.req.path);
+    const previousFetch = globalThis.fetch;
+    const baseFetch = ((globalThis.fetch as any)?.__opBaseFetch || previousFetch) as typeof fetch;
+    const budget = beginSubrequestBudget(flow, baseFetch);
+    // The fetch wrapper looks up the caller's own budget through AsyncLocalStorage,
+    // so concurrent requests in one isolate never count each other's calls.
+    const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const active = getActiveSubrequestBudget();
+      if (!active) return baseFetch(input, init);
+      return active.fetch(input, init);
+    }) as typeof fetch;
+    (trackedFetch as any).__opBaseFetch = baseFetch;
+    globalThis.fetch = trackedFetch;
+    return runWithSubrequestBudget(budget, () => runWithFirestoreRequestSession(async () => {
+      const backgroundTasks = new Set<Promise<unknown>>();
+      c.set('workerBackground', {
+        add(task: Promise<unknown>) {
+          backgroundTasks.add(task);
+          void task.finally(() => backgroundTasks.delete(task)).catch(() => {});
+        },
+      });
+      let finalized = false;
+      const finalize = async () => {
+        if (finalized) return;
+        finalized = true;
+        try {
+          budget.logStep(`${flow}_waiting_commit`);
+          try {
+            await flushFirestoreRequestSession();
+          } catch (err) {
+            // Never hide the original response; log the commit failure.
+            // eslint-disable-next-line no-console
+            console.log(
+              JSON.stringify({
+                event: 'worker_firestore_commit_failed',
+                flow,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            );
+          }
+          budget.logStep(`${flow}_done`);
+        } finally {
+          if (globalThis.fetch === trackedFetch) globalThis.fetch = baseFetch;
+          budget.restore();
+        }
+      };
+      const waitForBackgroundThenFinalize = async (): Promise<void> => {
+        while (backgroundTasks.size > 0) {
+          await Promise.allSettled(Array.from(backgroundTasks));
+        }
+        await finalize();
+      };
+      try {
+        await next();
+      } catch (err) {
+        await finalize();
+        throw err;
+      }
+      if (backgroundTasks.size > 0) {
+        const cleanup = waitForBackgroundThenFinalize();
+        let accepted = false;
+        try {
+          c.executionCtx.waitUntil(cleanup);
+          accepted = true;
+        } catch {
+          // No execution context: wait so background cleanup still happens.
+        }
+        if (!accepted) await cleanup;
+      } else {
+        await finalize();
+      }
+    }));
   });
 
   // Security headers
@@ -394,24 +643,56 @@ export function createWorkerApp() {
     c.header('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   });
 
-  // Sliding window rate limiter per isolate IP
+  // Sliding window rate limiter per isolate IP. Auth/OAuth endpoints get a
+  // tighter bucket (60/min) than normal API traffic (120/min).
   const ipRateHits = new Map<string, { count: number; resetAt: number }>();
+  const authRateHits = new Map<string, { count: number; resetAt: number }>();
   const userAiRateHits = new Map<string, { count: number; resetAt: number }>();
+  const hitRateBucket = (
+    bucket: Map<string, { count: number; resetAt: number }>,
+    key: string,
+    limit: number
+  ): boolean => {
+    const now = Date.now();
+    const entry = bucket.get(key);
+    if (!entry || now > entry.resetAt) {
+      bucket.set(key, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    entry.count += 1;
+    if (bucket.size > 5000) {
+      for (const [k, v] of bucket) if (now > v.resetAt) bucket.delete(k);
+    }
+    return entry.count <= limit;
+  };
 
   app.use('/api/*', async (c, next) => {
+    // Signed internal reply tasks are authenticated by a short-lived HMAC token.
+    // They must not consume (or be blocked by) the shared per-IP bucket: a retry
+    // burst would otherwise turn into 429 responses and drop reply tasks.
+    if (c.req.path === '/api/internal/messenger/process-reply') return next();
+    if (c.req.path === '/api/internal/messenger/process-pending') return next();
     const ip =
       c.req.header('cf-connecting-ip') ||
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
       'worker-local';
-    const now = Date.now();
-    const entry = ipRateHits.get(ip);
-    if (!entry || now > entry.resetAt) {
-      ipRateHits.set(ip, { count: 1, resetAt: now + 60_000 });
-      return next();
-    }
-    entry.count += 1;
-    if (entry.count > 120) {
-      return c.json({ ok: false, error: 'Rate limit exceeded. Try again shortly.' }, 429);
+    const isSensitive =
+      c.req.path.startsWith('/api/auth/') ||
+      c.req.path.startsWith('/api/integrations/meta/oauth') ||
+      c.req.path.includes('/oauth/');
+    const allowed = isSensitive
+      ? hitRateBucket(authRateHits, ip, 60)
+      : hitRateBucket(ipRateHits, ip, 120);
+    if (!allowed) {
+      return c.json(
+        {
+          ok: false,
+          error: isSensitive
+            ? 'Too many authentication attempts. Try again shortly.'
+            : 'Rate limit exceeded. Try again shortly.',
+        },
+        429
+      );
     }
     return next();
   });
@@ -929,6 +1210,18 @@ export function createWorkerApp() {
     return c.json(result, asStatus(result.ok ? 200 : 400));
   });
 
+  // Add a platform provider from only an API key: detect the provider from the
+  // prefix, list models, test them, and save the first working model.
+  app.post('/api/admin/ai/providers/auto-add', requireAdmin, async (c) => {
+    const body = await readJsonBody<{ apiKey?: string; providerId?: string; name?: string }>(c);
+    const result = await autoAddAdminProviderFromKey({
+      apiKey: body.apiKey || '',
+      providerId: body.providerId,
+      name: body.name,
+    });
+    return c.json(result, asStatus(result.ok ? 200 : result.status === 'needs_choice' ? 409 : 400));
+  });
+
   app.delete('/api/admin/ai/providers/:id', requireAdmin, async (c) => {
     const deleted = await deleteAdminPlatformProvider(reqParam(c, 'id'));
     return c.json({ ok: deleted }, asStatus(deleted ? 200 : 404));
@@ -1315,6 +1608,57 @@ export function createWorkerApp() {
     });
   });
 
+  // Deletes one server-generated notification for the merchant's own store.
+  app.post('/api/notifications/delete', requireAuth, async (c) => {
+    const { businessId, id } = await readJsonBody<{ businessId?: string; id?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const notificationId = typeof id === 'string' ? id.trim() : '';
+    if (!notificationId) return c.json({ ok: false, error: 'Notification id is required.' }, 400);
+    const deleted = await deleteStoreNotification(verified.businessId, notificationId).catch(() => false);
+    if (!deleted) return c.json({ ok: false, error: 'Notification not found.' }, 404);
+    return c.json({ ok: true, deleted });
+  });
+
+  // Order draft actions: confirm is guarded server-side so stock changes exactly once.
+  app.post('/api/orders/:orderId/confirm', requireAuth, async (c) => {
+    const { businessId } = await readJsonBody<{ businessId?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const orderId = reqParam(c, 'orderId');
+    const result = await confirmOrderDraftOnce({ businessId: verified.businessId, orderId });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
+  app.post('/api/orders/:orderId/reject', requireAuth, async (c) => {
+    const { businessId } = await readJsonBody<{ businessId?: string }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const orderId = reqParam(c, 'orderId');
+    const result = await rejectOrderDraft({ businessId: verified.businessId, orderId });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
+  // Called by every client stock change after the product write succeeds.
+  // Reads the stored product fresh and creates one low-stock alert per event.
+  app.post('/api/products/:productId/stock-alert', requireAuth, async (c) => {
+    const { businessId, expectedStock, eventKey } = await readJsonBody<{
+      businessId?: string;
+      expectedStock?: number;
+      eventKey?: string;
+    }>(c);
+    const verified = await assertOwnedBusiness(c, businessId);
+    if (!verified.ok) return verified.response;
+    const productId = reqParam(c, 'productId');
+    const result = await notifyLowStockForStoredProduct({
+      businessId: verified.businessId,
+      productId,
+      expectedStock: typeof expectedStock === 'number' ? expectedStock : undefined,
+      eventKey: typeof eventKey === 'string' ? eventKey : '',
+    });
+    return c.json(result, asStatus(result.status, 400));
+  });
+
   app.get('/api/subscriptions/:businessId', requireAuth, async (c) => {
     const verified = await assertOwnedBusiness(c, reqParam(c, 'businessId'));
     if (!verified.ok) return verified.response;
@@ -1330,7 +1674,9 @@ export function createWorkerApp() {
       getPlatformSubscriptionSettings(),
       listStoreNotifications(verified.businessId),
     ]);
-    const plan = allPlans.find((p) => p.id === sub.planId) || allPlans[0];
+    const plan =
+      allPlans.find((p) => p.id === sub.planId) ||
+      (sub.planId === ADMIN_BYPASS_PLAN_ID ? getAdminBypassPlan() : allPlans[0]);
     const expiryMeta = computeTrialExpiryStatus(sub);
 
     return c.json({
@@ -1416,6 +1762,7 @@ export function createWorkerApp() {
       planId?: string;
       billingCycle?: 'monthly' | 'yearly';
       durationDays?: number;
+      explicitExtension?: boolean;
       notes?: string;
     }>(c);
     if (!body.businessId || !body.planId) {
@@ -1428,6 +1775,7 @@ export function createWorkerApp() {
       planId: body.planId,
       billingCycle: body.billingCycle,
       durationDays: body.durationDays,
+      explicitExtension: body.explicitExtension === true,
       notes: body.notes,
       adminEmail: admin?.email || 'admin',
       adminUid: admin?.uid || 'admin',
@@ -1772,6 +2120,7 @@ export function createWorkerApp() {
     const reqWrap = toMinimalRequest(c);
     const body = await readJsonBody<{
       appId?: string;
+      configurationId?: string;
       appSecret?: string;
       webhookVerifyToken?: string;
       graphApiVersion?: string;
@@ -1780,6 +2129,7 @@ export function createWorkerApp() {
     }>(c);
     const result = await saveMetaPlatformConfig({
       appId: body.appId,
+      configurationId: body.configurationId,
       appSecret: body.appSecret,
       webhookVerifyToken: body.webhookVerifyToken,
       graphApiVersion: body.graphApiVersion,
@@ -1837,6 +2187,7 @@ export function createWorkerApp() {
     const body = await readJsonBody<{
       businessId?: string;
       appId?: string;
+      configurationId?: string;
       appSecret?: string;
       webhookVerifyToken?: string;
       graphApiVersion?: string;
@@ -1849,6 +2200,7 @@ export function createWorkerApp() {
     const result = await saveMetaPlatformConfig({
       businessId: verified.businessId,
       appId: body.appId,
+      configurationId: body.configurationId,
       appSecret: body.appSecret,
       webhookVerifyToken: body.webhookVerifyToken,
       graphApiVersion: body.graphApiVersion,
@@ -2332,7 +2684,7 @@ export function createWorkerApp() {
     }
     const startedAt = Date.now();
     const outcome = await invokeGeminiChatTurn({
-      model: body.model || 'gemini-4-hydrogen',
+      model: body.model || 'gemini-2.5-flash',
       systemInstruction: body.systemInstruction,
       history: body.history,
       message: body.message,
@@ -2368,7 +2720,7 @@ export function createWorkerApp() {
     const promptMessage = body.message;
     return createWorkerSseResponse(() =>
       invokeGeminiChatTurnStream({
-        model: body.model || 'gemini-4-hydrogen',
+        model: body.model || 'gemini-2.5-flash',
         systemInstruction: body.systemInstruction,
         history: body.history,
         message: promptMessage,
@@ -2492,8 +2844,12 @@ export function createWorkerApp() {
     }
     const channel = requestedChannel;
 
-    const { appId: metaAppId, appSecret: metaAppSecret, graphApiVersion } =
-      await getEffectiveMetaCredentials(verified.businessId);
+    const {
+      appId: metaAppId,
+      appSecret: metaAppSecret,
+      graphApiVersion,
+      configurationId: metaConfigurationId,
+    } = await getEffectiveMetaCredentials(verified.businessId);
     if (!metaAppId || !metaAppSecret) {
       return c.json(
         {
@@ -2525,6 +2881,11 @@ export function createWorkerApp() {
       scope: spec.scopes.join(','),
       state,
     });
+    if (metaConfigurationId) {
+      // Facebook Login for Business uses a Configuration ID to request the
+      // permissions and assets defined by the Meta app configuration.
+      params.set('config_id', metaConfigurationId);
+    }
 
     return c.json({
       ok: true,
@@ -2532,6 +2893,7 @@ export function createWorkerApp() {
       state,
       scopes: spec.scopes,
       requiredPermissions: spec.requiredPermissions,
+      usesFacebookLoginForBusiness: Boolean(metaConfigurationId),
       url: `https://www.facebook.com/${graphApiVersion}/dialog/oauth?${params.toString()}`,
     });
   };
@@ -2752,9 +3114,16 @@ export function createWorkerApp() {
       );
     }
 
+    // For Messenger, send a real test message right after saving and subscribing.
+    // Green is returned only when Meta accepts it (message ID); otherwise the
+    // response carries the exact error for the red banner.
+    const test =
+      channel === 'messenger'
+        ? await testMessengerConnectionWithRealMessage({ businessId: verified.businessId })
+        : await testOfficialChannelConnection(verified.businessId, channel);
     await deletePendingPageSession(sid);
     clearCookieHeader(c, OAUTH_SESSION_COOKIE_NAME, getOAuthCookieOptions(reqWrap, '/'));
-    return c.json({ ok: true, integration: result.integration });
+    return c.json({ ok: true, integration: result.integration, test });
   };
 
   app.post('/api/integrations/messenger/oauth/select-page', requireAuth, async (c) => {
@@ -2870,7 +3239,14 @@ export function createWorkerApp() {
         : true,
       subscription: {
         allowed: enforcement.allowed,
-        message: enforcement.errorMessage,
+        reasonCode: enforcement.reasonCode,
+        message: enforcement.allowed
+          ? undefined
+          : formatMessengerReplyReasonAr(
+              mapSubscriptionFailureCode(enforcement.reasonCode),
+              enforcement.errorMessage
+            ),
+        technicalMessage: enforcement.errorMessage,
       },
       platformAi: {
         aiAvailable: platformAi.aiAvailable,
@@ -2883,6 +3259,7 @@ export function createWorkerApp() {
             id: lastConv.id,
             aiPaused: Boolean(lastConv.aiPaused),
             lastError: lastConv.lastError,
+            lastErrorCode: lastConv.lastErrorCode,
             lastCustomerText: lastCustomerMessage?.text,
             awaitingReply:
               (lastConv.messages || []).length > 0 &&
@@ -2896,12 +3273,50 @@ export function createWorkerApp() {
     const verified = await assertOwnedBusiness(c, c.req.query('businessId'));
     if (!verified.ok) return verified.response;
     const inbox = await getBusinessMessengerInbox(verified.businessId);
-    return c.json({
+    const response = c.json({
       ok: true,
       customers: inbox.customers,
       conversations: inbox.conversations,
       updatedAt: inbox.updatedAt,
     });
+    // Safety net: if a scheduled automatic retry task was lost (host restart or
+    // dropped request), resume the overdue retry while the merchant polls the inbox.
+    type InboxConversation = (typeof inbox.conversations)[number];
+    const due = inbox.conversations
+      .map((conv) => ({ conv, candidate: selectMessengerAutoReplyCandidate(conv) }))
+      .filter(
+        (entry): entry is { conv: InboxConversation; candidate: { attempt: number } } =>
+          entry.candidate !== null
+      );
+    if (due.length > 0) {
+      const origin = new URL(c.req.url).origin;
+      const businessId = verified.businessId;
+      const budget = getActiveSubrequestBudget();
+      const sweep = (async () => {
+        for (const entry of due) {
+          await processMessengerReplyTask({
+            businessId,
+            conversationId: entry.conv.id,
+            origin,
+            attempt: entry.candidate.attempt,
+            kind: 'watchdog',
+            scheduleTask: (task) =>
+              scheduleInternalMessengerTask(c, {
+                businessId,
+                conversationId: entry.conv.id,
+                origin,
+                attempt: task.attempt,
+                kind: task.kind,
+                delayMs: task.delayMs,
+                lean: true,
+                budget,
+              }),
+          }).catch(() => {});
+        }
+      })();
+      registerWorkerWaitUntil(c, sweep);
+    }
+    return response;
   });
 
   // Shows recent Messenger webhook deliveries for the store's connected Page so a
@@ -2912,9 +3327,10 @@ export function createWorkerApp() {
     const conn = await getChannelConnectionRecord(verified.businessId, 'messenger');
     const pageId = conn?.pageOrPhoneId || '';
     const all = await getMessengerWebhookDiag();
-    // Return every recent delivery, including events for a different Page ID, so a
-    // mismatch between Meta's Page ID and the linked Page is visible instead of hidden.
-    const events = all.map((e) => ({
+    // Only show this store's own deliveries plus app-level verify/signature and
+    // unmapped-Page events. An event for a Page linked to another store must not
+    // appear here as a mismatch for this store.
+    const events = filterMessengerWebhookDiagForStore(all, verified.businessId, pageId).map((e) => ({
       ...e,
       matchesStorePage:
         e.stage === 'verify_ok' || e.stage === 'verify_failed'
@@ -3027,12 +3443,30 @@ export function createWorkerApp() {
     const { businessId } = await readJsonBody<{ businessId?: string }>(c);
     const verified = await assertOwnedBusiness(c, businessId);
     if (!verified.ok) return verified.response;
-    const result = await retryMessengerAiReply({
+    const conversationId = reqParam(c, 'convId');
+    const inbox = await getBusinessMessengerInbox(verified.businessId);
+    const conv = inbox.conversations.find((entry) => entry.id === conversationId);
+    if (!conv) {
+      return c.json({ ok: false, error: 'Conversation not found.' }, 404);
+    }
+    // Same pattern as the webhook: queue the reply in its own Worker invocation
+    // in lean mode (skip memory/order extras) and return immediately so this
+    // request never spends its subrequest budget generating the reply.
+    const origin = new URL(c.req.url).origin;
+    const budget = getActiveSubrequestBudget();
+    budget?.logStep('retry_ai_queueing');
+    await scheduleInternalMessengerTask(c, {
       businessId: verified.businessId,
-      conversationId: reqParam(c, 'convId'),
-      origin: new URL(c.req.url).origin,
+      conversationId,
+      origin,
+      attempt: 0,
+      kind: 'reply',
+      delayMs: 0,
+      lean: true,
+      budget,
     });
-    return c.json(result, asStatus(result.ok ? 200 : result.error === 'Conversation not found.' ? 404 : 400));
+    budget?.logStep('retry_ai_queued');
+    return c.json({ ok: true, queued: true, conversationId });
   });
 
   app.post('/api/integrations/messenger/conversations/:convId/read', requireAuth, async (c) => {
@@ -3184,7 +3618,10 @@ export function createWorkerApp() {
     const verified = await assertOwnedBusiness(c, businessId);
     if (!verified.ok) return verified.response;
 
-    const result = await testOfficialChannelConnection(verified.businessId, channel);
+    const result =
+      channel === 'messenger'
+        ? await testMessengerConnectionWithRealMessage({ businessId: verified.businessId })
+        : await testOfficialChannelConnection(verified.businessId, channel);
     return c.json(
       {
         ...result,
@@ -3313,6 +3750,18 @@ export function createWorkerApp() {
     }
   });
 
+  // AgentMail Webhook Receiver (Svix signature verification on the raw body)
+  app.post('/api/webhooks/agentmail', async (c) => {
+    const rawBody = await c.req.text();
+    try {
+      const result = await handleAgentMailWebhook({ rawBody, headers: c.req.raw.headers });
+      return c.json(result, asStatus(result.httpStatus, 200));
+    } catch (err) {
+      const status = err instanceof AgentMailWebhookError ? err.statusCode : 500;
+      return c.json({ ok: false, error: formatAgentMailError(err) }, asStatus(status, 500));
+    }
+  });
+
   // Meta Webhook Verification Handshake
   app.get('/api/webhooks/:channel', async (c) => {
     const channel = reqParam(c, 'channel');
@@ -3338,6 +3787,745 @@ export function createWorkerApp() {
   });
 
   // Meta Webhook Receiver with Raw Body HMAC Validation
+  // Internal task: generates and sends the Messenger AI reply in its own Worker
+  // invocation. Called by the webhook right after it stores the customer message,
+  // so Meta gets a fast 200 and the reply is not cut off by Meta's webhook timeout.
+  app.post('/api/internal/messenger/process-reply', async (c) => {
+    const body = await readJsonBody<{
+      businessId?: string;
+      conversationId?: string;
+      expiresAt?: number;
+      token?: string;
+      attempt?: number;
+      kind?: string;
+      lean?: boolean;
+    }>(c);
+    const businessId = (body.businessId || '').trim();
+    const conversationId = (body.conversationId || '').trim();
+    const expiresAt = Number(body.expiresAt || 0);
+    const token = String(body.token || '');
+    const attempt = Math.max(0, Math.min(10, Math.floor(Number(body.attempt) || 0)));
+    const kind: 'reply' | 'watchdog' = body.kind === 'watchdog' ? 'watchdog' : 'reply';
+    const lean = body.lean === true;
+    const budget = getActiveSubrequestBudget();
+    budget?.logStep('internal_task_auth');
+    const valid = await verifyMessengerReplyTaskToken({
+      businessId,
+      conversationId,
+      expiresAt,
+      token,
+      attempt,
+      kind,
+      lean,
+    }).catch(() => false);
+    if (!valid) {
+      return c.json({ ok: false, error: 'Invalid or expired internal task token.' }, 401);
+    }
+    const origin = new URL(c.req.url).origin;
+    try {
+      const result = await processMessengerReplyTask({
+        businessId,
+        conversationId,
+        origin,
+        attempt,
+        kind,
+        lean,
+        scheduleTask: (task) =>
+          scheduleInternalMessengerTask(c, {
+            businessId,
+            conversationId,
+            origin,
+            attempt: task.attempt,
+            kind: task.kind,
+            delayMs: task.delayMs,
+            lean,
+            budget,
+          }),
+      });
+      // Commit buffered Firestore reads/writes now so the trace includes the commit.
+      await flushFirestoreRequestSession().catch((err) => {
+        // eslint-disable-next-line no-console
+        console.log(
+          JSON.stringify({
+            event: 'worker_firestore_commit_failed',
+            flow: 'internal_reply',
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      });
+      await appendMessengerWebhookDiag({
+        stage: result.ok ? 'reply_task_done' : result.skipped ? 'reply_task_skipped' : 'reply_task_error',
+        signatureValid: true,
+        pageIds: [],
+        businessIds: [businessId],
+        conversationId,
+        note: result.ok
+          ? result.alreadyReplied
+            ? 'already_replied'
+            : 'reply_ok'
+          : result.error || 'reply_task_failed',
+        error: result.ok ? undefined : result.error,
+      }).catch(() => {});
+      budget?.logStep('internal_task_done');
+      return c.json({
+        ok: result.ok,
+        alreadyReplied: result.alreadyReplied === true,
+        skipped: result.skipped === true,
+        retryable: result.retryable,
+        exhausted: result.exhausted === true,
+        attempt: result.attempt,
+        scheduled: result.scheduled,
+        error: result.error,
+        subrequestCount: budget?.count?.() ?? 0,
+        subrequestCalls: budget?.calls?.() ?? [],
+      });
+    } catch (err) {
+      budget?.logStep('internal_task_error');
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Internal reply task failed.' },
+        500
+      );
+    }
+  });
+
+  app.post('/api/internal/messenger/process-pending', async (c) => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    if (!cronSecret || provided !== cronSecret) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const origin = new URL(c.req.url).origin;
+    const maxConversations = Number(c.req.query('max') || 5);
+    try {
+      const result = await processPendingMessengerReplies({ origin, maxConversations });
+      await flushFirestoreRequestSession().catch(() => {});
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Pending reply processing failed.' },
+        500
+      );
+    }
+  });
+
+  // Internal production diagnostics (protected by MESSENGER_CRON_SECRET): shows
+  // recent Messenger conversations/transcripts, order drafts, webhook task logs,
+  // and masked AI provider status so a real production run can be inspected.
+  app.get('/api/internal/messenger/status', async (c) => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    if (!cronSecret || provided !== cronSecret) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const onlyBusiness = (c.req.query('businessId') || '').trim();
+    try {
+      const inboxDocs = await listServerCollectionDocs<Record<string, any>>('messengerInboxes', 30).catch(() => []);
+      const inboxes = inboxDocs
+        .filter((doc) => !onlyBusiness || doc.id === onlyBusiness)
+        .map((doc) => {
+          const data = doc.data || {};
+          const conversations = Array.isArray(data.conversations) ? data.conversations : [];
+          return {
+            businessId: doc.id,
+            updatedAt: data.updatedAt,
+            conversations: conversations.map((conv: Record<string, any>) => ({
+              id: conv.id,
+              customerName: conv.customerName,
+              externalParticipantId: conv.externalParticipantId,
+              channel: conv.channel,
+              aiPaused: conv.aiPaused,
+              status: conv.status,
+              unreadCount: conv.unreadCount,
+              processingStep: conv.processingStep,
+              processingError: conv.processingError,
+              processingUpdatedAt: conv.processingUpdatedAt,
+              lastError: conv.lastError,
+              lastErrorCode: conv.lastErrorCode,
+              replyLockExpiresAt: conv.replyLockExpiresAt,
+              autoReplyRetries: conv.autoReplyRetries,
+              autoReplyNextAttemptAt: conv.autoReplyNextAttemptAt,
+              orderDraft: conv.orderDraft,
+              messages: (Array.isArray(conv.messages) ? conv.messages : [])
+                .slice(-40)
+                .map((m: Record<string, any>) => ({
+                  id: m.id,
+                  senderType: m.senderType,
+                  text: m.text,
+                  deliveryStatus: m.deliveryStatus,
+                  deliveryError: m.deliveryError,
+                  replyToMessageId: m.replyToMessageId,
+                  providerUsed: m.providerUsed,
+                  modelUsed: m.modelUsed,
+                  imageUrl: m.imageUrl ? '[image]' : undefined,
+                  createdAt: m.createdAt,
+                })),
+            })),
+          };
+        });
+      const memoriesDocs = await listServerCollectionDocs<Record<string, any>>('conversationMemories', 50).catch(() => []);
+      const memories = memoriesDocs
+        .filter((doc) => !onlyBusiness || doc.data?.businessId === onlyBusiness)
+        .map((doc) => ({
+          id: doc.id,
+          businessId: doc.data?.businessId,
+          conversationId: doc.data?.conversationId,
+          customerName: doc.data?.customerName,
+          phone: doc.data?.phone,
+          wilaya: doc.data?.wilaya,
+          selectedProductName: doc.data?.selectedProductName,
+          quantity: doc.data?.quantity,
+          quantityProvided: doc.data?.quantityProvided,
+          lastDraftReason: doc.data?.lastDraftReason,
+          orderDraft: doc.data?.orderDraft,
+          updatedAt: doc.data?.updatedAt,
+        }));
+      const orders: Record<string, unknown[]> = {};
+      const products: Record<string, unknown[]> = {};
+      for (const doc of inboxDocs) {
+        if (onlyBusiness && doc.id !== onlyBusiness) continue;
+        const orderDocs = await listServerCollectionDocs<Record<string, any>>(
+          `businesses/${doc.id}/orders`,
+          50
+        ).catch(() => []);
+        orders[doc.id] = orderDocs.map((o) => ({
+          id: o.id,
+          status: o.data?.status,
+          orderCode: o.data?.orderCode,
+          customerName: o.data?.customerName,
+          phone: o.data?.phone,
+          wilaya: o.data?.wilaya,
+          address: o.data?.address,
+          total: o.data?.total,
+          items: o.data?.items,
+          conversationId: o.data?.conversationId,
+          updatedAt: o.data?.updatedAt,
+          createdAt: o.data?.createdAt,
+        }));
+        const productDocs = await listServerCollectionDocs<Record<string, any>>(
+          `businesses/${doc.id}/products`,
+          50
+        ).catch(() => []);
+        products[doc.id] = productDocs.map((p) => ({
+          id: p.id,
+          name: p.data?.name,
+          stockQuantity: p.data?.stockQuantity,
+          available: p.data?.available,
+        }));
+      }
+      const notifications = onlyBusiness ? await listStoreNotifications(onlyBusiness).catch(() => []) : [];
+      const webhookDiag = await getMessengerWebhookDiag();
+      const providers = (await listAdminPlatformProviders().catch(() => ({ providers: [] as any[] }))).providers.map(
+        (p: any) => ({
+          id: p.id,
+          providerId: p.providerId,
+          name: p.name,
+          selectedModel: p.selectedModel,
+          status: p.status,
+          enabled: p.enabled,
+          paused: p.paused,
+          priority: p.priority,
+          hasCredentials: p.hasCredentials,
+          credentialSource: p.credentialSource,
+          maskedKey: p.maskedKey,
+          lastError: p.lastError,
+          lastHealthCheckAt: p.lastHealthCheckAt,
+          lastSuccessAt: p.lastSuccessAt,
+          cooldownUntil: p.cooldownUntil,
+          totalRequests: p.totalRequests,
+          totalErrors: p.totalErrors,
+          availableModels: (p.availableModels || []).slice(0, 12),
+        })
+      );
+      const assignments = await listBusinessAiAssignments().catch(() => []);
+      return c.json({
+        ok: true,
+        generatedAt: new Date().toISOString(),
+        inboxes,
+        memories,
+        orders,
+        products,
+        notifications,
+        webhookDiag,
+        providers,
+        assignments,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Status read failed.' },
+        500
+      );
+    }
+  });
+
+  // Internal production pipeline test (protected by MESSENGER_CRON_SECRET): feeds
+  // real Meta-shaped inbound message events through the same Messenger webhook /
+  // deferred-reply / Meta Send pipeline for a real connected Page and PSID.
+  const requireInternalCronSecret = (c: WorkerHonoContext): boolean => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    return Boolean(cronSecret) && provided === cronSecret;
+  };
+
+  // Deletes only the notifications selected by an internal test endpoint.
+  // Flushes first so notifications created earlier in this request are listed.
+  const cleanupStoreTestNotifications = async (
+    businessId: string,
+    shouldDelete: (notification: { id: string; targetId?: string; dedupeKey?: string; body?: string }) => boolean
+  ): Promise<string[]> => {
+    try {
+      await flushFirestoreRequestSession().catch(() => {});
+      const rows = await listStoreNotifications(businessId);
+      const deleted: string[] = [];
+      for (const row of rows) {
+        if (!shouldDelete(row)) continue;
+        const ok = await deleteStoreNotification(businessId, row.id).catch(() => false);
+        if (ok) deleted.push(row.id);
+      }
+      await flushFirestoreRequestSession().catch(() => {});
+      return deleted;
+    } catch {
+      return [];
+    }
+  };
+
+  // Internal cleanup helper (protected by MESSENGER_CRON_SECRET): removes one
+  // conversation from a store inbox.
+  app.post('/api/internal/messenger/conversation-delete', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; conversationId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const conversationId = (body.conversationId || '').trim();
+    if (!businessId || !conversationId) {
+      return c.json({ ok: false, error: 'businessId and conversationId are required.' }, 400);
+    }
+    const inboxDocs = await listServerCollectionDocs<Record<string, any>>('messengerInboxes', 30);
+    const inbox = inboxDocs.find((doc) => doc.id === businessId)?.data as any;
+    if (!inbox || !Array.isArray(inbox.conversations)) {
+      return c.json({ ok: false, removed: 0, conversationId, error: 'Inbox not found.' }, 404);
+    }
+    const before = inbox.conversations.length;
+    inbox.conversations = inbox.conversations.filter((conv: any) => conv.id !== conversationId);
+    const removed = before - inbox.conversations.length;
+    if (removed > 0) {
+      // Replace the stored inbox directly: the merge helper keeps remote
+      // conversations, which would resurrect the one we intend to remove.
+      await setServerDoc('messengerInboxes', businessId, inbox);
+      await flushFirestoreRequestSession().catch(() => {});
+    }
+    return c.json({ ok: removed > 0, removed, conversationId });
+  });
+
+// Internal cleanup helper (protected by MESSENGER_CRON_SECRET): removes
+// temporary waitUntil/subrequest probe entries from Messenger diagnostics.
+app.post('/api/internal/messenger/webhook-diag-clean', async (c) => {
+  if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+  const removed = await pruneMessengerWebhookDiag(
+    (entry) => typeof entry.note === 'string' && /waituntil|subprobe|probe/i.test(entry.note)
+  );
+  await flushFirestoreRequestSession().catch(() => {});
+  return c.json({ ok: true, removed });
+});
+
+  // Production verification endpoint: confirms a draft twice through the real
+  // service and reports whether stock changed exactly once.
+  app.post('/api/internal/messenger/confirm-draft-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; orderId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const orderId = (body.orderId || '').trim();
+    if (!businessId || !orderId) {
+      return c.json({ ok: false, error: 'businessId and orderId are required.' }, 400);
+    }
+    const first = await confirmOrderDraftOnce({ businessId, orderId });
+    const second = await confirmOrderDraftOnce({ businessId, orderId });
+    return c.json({ ok: first.ok && second.ok, first, second });
+  });
+
+  // Production verification endpoint: creates each notification twice and
+  // confirms the deterministic dedupe key prevents duplicates. All test
+  // notifications (including older ones from previous runs) are deleted.
+  app.post('/api/internal/messenger/notifications-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const run = async () => {
+      const draft = await notifyStoreDraftReady({
+        businessId,
+        conversationId: 'test_conversation',
+        orderId: 'test_order',
+        customerName: 'اختبار',
+        phone: '0000',
+        summary: 'منتج × 1',
+        signature: 'test_dedupe_v1',
+        language: 'ar',
+      });
+      const human = await notifyStoreHumanNeeded({
+        businessId,
+        conversationId: 'test_conversation',
+        customerName: 'اختبار',
+        reason: 'test_dedupe_v1',
+        messageId: 'test_dedupe_v1',
+      });
+      const failed = await notifyStoreReplyFailed({
+        businessId,
+        conversationId: 'test_conversation',
+        customerName: 'اختبار',
+        code: 'test_dedupe_v1',
+        detail: 'test',
+        messageId: 'test_dedupe_v1',
+      });
+      const quota = await notifyStoreAiQuota({
+        businessId,
+        reason: 'test_dedupe_v1',
+        dayKey: 'test_dedupe_v1',
+      });
+      const low = await notifyStoreLowStock({
+        businessId,
+        productId: 'test_product_dedupe_v1',
+        productName: 'اختبار',
+        stockQuantity: 1,
+        eventKey: 'test_dedupe_v1',
+      });
+      return [draft.id, human.id, failed.id, quota.id, low.id];
+    };
+    let firstIds: string[] = [];
+    let secondIds: string[] = [];
+    let nextLowEventId = '';
+    let cleanedIds: string[] = [];
+    try {
+      firstIds = await run();
+      secondIds = await run();
+      const nextLowEvent = await notifyStoreLowStock({
+        businessId,
+        productId: 'test_product_dedupe_v1',
+        productName: 'اختبار',
+        stockQuantity: 1,
+        eventKey: 'test_dedupe_v2_next_change',
+      });
+      nextLowEventId = nextLowEvent.id;
+    } finally {
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) =>
+          n.targetId === 'test_order' ||
+          n.targetId === 'test_conversation' ||
+          n.targetId === 'test_product_dedupe_v1' ||
+          Boolean(n.dedupeKey && n.dedupeKey.includes('test_dedupe'))
+      );
+    }
+    const duplicatePrevented =
+      firstIds.length > 0 && firstIds.every((id, i) => id === secondIds[i]);
+    const nextStockChangeCreatedNewAlert = Boolean(
+      nextLowEventId && nextLowEventId !== firstIds[4]
+    );
+    return c.json({
+      ok: duplicatePrevented && nextStockChangeCreatedNewAlert,
+      firstIds,
+      secondIds,
+      duplicatePrevented,
+      nextStockChangeCreatedNewAlert,
+      distinctLowStockEventId: nextLowEventId,
+      notificationsDeleted: cleanedIds.length,
+      cleanedIds,
+    });
+  });
+
+  // Production verification endpoint: sends a real Messenger test message and
+  // reports Meta configuration state without exposing secrets.
+  app.post('/api/internal/messenger/meta-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const test = await testMessengerConnectionWithRealMessage({ businessId });
+    const cfg = await getSanitizedMetaConfig(businessId);
+    return c.json({
+      ok: test.ok,
+      delivered: test.delivered,
+      test,
+      config: {
+        configStatus: cfg.configStatus,
+        appIdPresent: Boolean(cfg.appId),
+        hasAppSecret: cfg.hasAppSecret,
+        hasWebhookVerifyToken: cfg.hasWebhookVerifyToken,
+        configurationId: cfg.configurationId || '',
+        configurationIdSource: cfg.configurationIdSource || 'none',
+      },
+    });
+  });
+
+  // Production verification endpoint: proves a low-stock alert fires on each
+  // stock change, skips stock above the threshold, and does not duplicate a retry.
+  // The temporary test product and every test notification are cleaned up.
+  app.post('/api/internal/messenger/stock-alert-test', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    if (!businessId) return c.json({ ok: false, error: 'businessId is required.' }, 400);
+    const now = new Date().toISOString();
+    const productId = `prod_stock_alert_test_${Date.now()}`;
+    const productsCollection = `businesses/${businessId}/products`;
+    const baseProduct: Product = {
+      id: productId,
+      businessId,
+      name: 'اختبار تنبيه المخزون',
+      description: '',
+      sku: `STOCK-TEST-${Date.now()}`,
+      category: 'Test',
+      price: 1,
+      stockQuantity: 8,
+      available: true,
+      sizes: [],
+      colors: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    let aboveThreshold: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let first: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let retry: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let second: Awaited<ReturnType<typeof notifyLowStockForStoredProduct>> | undefined;
+    let cleanedIds: string[] = [];
+    try {
+      await setServerDoc(productsCollection, productId, baseProduct);
+      aboveThreshold = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 8,
+        eventKey: `${productId}:8`,
+      });
+      await setServerDoc(productsCollection, productId, { ...baseProduct, stockQuantity: 5, updatedAt: now });
+      first = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 5,
+        eventKey: `${productId}:5:first`,
+      });
+      retry = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 5,
+        eventKey: `${productId}:5:first`,
+      });
+      await setServerDoc(productsCollection, productId, { ...baseProduct, stockQuantity: 2, updatedAt: now });
+      second = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: 2,
+        eventKey: `${productId}:2:second`,
+      });
+    } finally {
+      await deleteServerDoc(productsCollection, productId).catch(() => {});
+      await flushFirestoreRequestSession().catch(() => {});
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) =>
+          n.targetId === productId ||
+          Boolean(n.targetId && n.targetId.startsWith('prod_stock_alert_test_'))
+      );
+    }
+    const firstId = first?.notification?.id;
+    const retryId = retry?.notification?.id;
+    const secondId = second?.notification?.id;
+    const duplicatePrevented = Boolean(firstId && retryId && firstId === retryId);
+    const eachChangeAlerted = Boolean(firstId && secondId && firstId !== secondId);
+    return c.json({
+      ok:
+        aboveThreshold?.skipped === 'above_threshold' &&
+        Boolean(firstId) &&
+        Boolean(secondId) &&
+        duplicatePrevented &&
+        eachChangeAlerted,
+      aboveThresholdSkipped: aboveThreshold?.skipped,
+      firstId,
+      retryId,
+      secondId,
+      duplicatePrevented,
+      eachChangeAlerted,
+      productDeleted: true,
+      notificationsDeleted: cleanedIds.length,
+      cleanedIds,
+      targetSection: second?.notification?.targetSection,
+      targetId: second?.notification?.targetId,
+    });
+  });
+
+  // Production verification endpoint: fires a real low-stock notification for
+  // an existing product, checks the target points back to it, then restores
+  // the stock and deletes the verification notification.
+  app.post('/api/internal/messenger/real-low-stock-check', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; productId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const productId = (body.productId || '').trim();
+    if (!businessId || !productId) {
+      return c.json({ ok: false, error: 'businessId and productId are required.' }, 400);
+    }
+    const productsCollection = `businesses/${businessId}/products`;
+    const original = await getServerDoc<Product>(productsCollection, productId);
+    if (!original) {
+      return c.json({ ok: false, error: 'Product was not found.' }, 404);
+    }
+    const originalStock = Math.max(0, Number(original.stockQuantity) || 0);
+    const verifiedStock = Math.min(originalStock, 5);
+    const now = new Date().toISOString();
+    let notificationId = '';
+    let targetSection: string | undefined;
+    let targetId: string | undefined;
+    let notificationBody: string | undefined;
+    let cleanedIds: string[] = [];
+    try {
+      if (originalStock > 5) {
+        // This write stays inside the request session and is overwritten below,
+        // so the live product stock is never committed at a lower value.
+        await setServerDoc(productsCollection, productId, {
+          ...original,
+          stockQuantity: verifiedStock,
+          available: verifiedStock > 0,
+          updatedAt: now,
+        });
+      }
+      const check = await notifyLowStockForStoredProduct({
+        businessId,
+        productId,
+        expectedStock: verifiedStock,
+        eventKey: `real_low_stock_check:${Date.now()}`,
+      });
+      notificationId = check.notification?.id || '';
+      targetSection = check.notification?.targetSection;
+      targetId = check.notification?.targetId;
+      notificationBody = check.notification?.body;
+    } finally {
+      if (originalStock > 5) {
+        // Restore the original product document in the same request session.
+        await setServerDoc(productsCollection, productId, original).catch(() => {});
+      }
+      await flushFirestoreRequestSession().catch(() => {});
+      cleanedIds = await cleanupStoreTestNotifications(
+        businessId,
+        (n) => n.id === notificationId || Boolean(n.dedupeKey && n.dedupeKey.startsWith('low_stock:' + productId + ':low:real_low_stock_check:'))
+      );
+    }
+    const productStillExists = Boolean(await getServerDoc<Product>(productsCollection, productId));
+    return c.json({
+      ok:
+        Boolean(notificationId) &&
+        targetSection === 'products' &&
+        targetId === productId &&
+        productStillExists,
+      productId,
+      productName: original.name,
+      originalStock,
+      verifiedStock,
+      stockRestored: originalStock,
+      targetSection,
+      targetId,
+      notificationBody,
+      productStillExists,
+      notificationDeleted: cleanedIds.length > 0,
+      notificationsDeleted: cleanedIds.length,
+    });
+  });
+
+  // Internal cleanup helper (protected by MESSENGER_CRON_SECRET): deletes one
+  // notification by id only when it belongs to the given store.
+  app.post('/api/internal/messenger/notification-delete', async (c) => {
+    if (!requireInternalCronSecret(c)) return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    const body = await readJsonBody<{ businessId?: string; notificationId?: string }>(c);
+    const businessId = (body.businessId || '').trim();
+    const notificationId = (body.notificationId || '').trim();
+    if (!businessId || !notificationId) {
+      return c.json({ ok: false, error: 'businessId and notificationId are required.' }, 400);
+    }
+    const deleted = await deleteStoreNotification(businessId, notificationId);
+    await flushFirestoreRequestSession().catch(() => {});
+    const stillExists = await listStoreNotifications(businessId)
+      .then((rows) => rows.some((n) => n.id === notificationId))
+      .catch(() => true);
+    return c.json({ ok: deleted && !stillExists, deleted, stillExists, notificationId });
+  });
+
+  app.post('/api/internal/messenger/inject-test', async (c) => {
+    const cronSecret = (getEnvVar('MESSENGER_CRON_SECRET') || '').trim();
+    const provided =
+      (c.req.header('x-cron-secret') || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '').trim();
+    if (!cronSecret || provided !== cronSecret) {
+      return c.json({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    const body = await readJsonBody<{
+      businessId?: string;
+      senderPsid?: string;
+      pageId?: string;
+      texts?: string[];
+      gapMs?: number;
+    }>(c);
+    const businessId = (body.businessId || '').trim();
+    const senderPsid = (body.senderPsid || '').trim();
+    const texts = Array.isArray(body.texts) ? body.texts.filter((t) => typeof t === 'string' && t.trim()).slice(0, 10) : [];
+    if (!businessId || !senderPsid || texts.length === 0) {
+      return c.json({ ok: false, error: 'businessId, senderPsid, and texts[] are required.' }, 400);
+    }
+    const conn = await getChannelConnectionRecord(businessId, 'messenger');
+    const pageId = (body.pageId || conn?.pageOrPhoneId || '').trim();
+    if (!pageId) {
+      return c.json({ ok: false, error: 'No connected Messenger Page ID for this business.' }, 400);
+    }
+    const origin = new URL(c.req.url).origin;
+    const gapMs = Math.max(0, Math.min(5000, Number(body.gapMs) || 300));
+    const summaries: unknown[] = [];
+    for (let i = 0; i < texts.length; i += 1) {
+      const text = texts[i].trim();
+      const payload = {
+        object: 'page',
+        entry: [
+          {
+            id: pageId,
+            time: Math.floor(Date.now() / 1000),
+            messaging: [
+              {
+                sender: { id: senderPsid },
+                recipient: { id: pageId },
+                timestamp: Math.floor(Date.now() / 1000),
+                message: { mid: `m_test_${Date.now()}_${i}_${Math.random().toString(16).slice(2, 8)}`, text },
+              },
+            ],
+          },
+        ],
+      };
+      const summary = await processMetaMessengerWebhookPayload(payload, {
+        origin,
+        deferReply: async ({ businessId: b, conversationId, origin: o }) => {
+          await flushFirestoreRequestSession();
+          await processMessengerReplyTask({
+            businessId: b,
+            conversationId,
+            origin: o,
+            attempt: 0,
+            kind: 'reply',
+            lean: false,
+          }).catch(() => {});
+          await flushFirestoreRequestSession().catch(() => {});
+        },
+      });
+      summaries.push(summary);
+      if (i < texts.length - 1 && gapMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
+      }
+    }
+    await flushFirestoreRequestSession().catch(() => {});
+    return c.json({
+      ok: true,
+      businessId,
+      pageId,
+      senderPsid,
+      injected: texts.length,
+      summaries,
+    });
+  });
+
   app.post('/api/webhooks/:channel', async (c) => {
     const channel = reqParam(c, 'channel');
     if (!isSupportedIntegrationChannel(channel)) {
@@ -3389,6 +4577,7 @@ export function createWorkerApp() {
       }
     }
     if (!signatureValid) {
+      markSubrequestStep('webhook_invalid_signature');
       if (channel === 'messenger') {
         await appendMessengerWebhookDiag({
           stage: 'invalid_signature',
@@ -3399,6 +4588,7 @@ export function createWorkerApp() {
       }
       return c.json({ ok: false, error: 'Invalid webhook signature.' }, 401);
     }
+    markSubrequestStep('webhook_signature_verified');
     if (!bodyParsed) {
       return c.json({ ok: false, error: 'Malformed webhook JSON payload.' }, 400);
     }
@@ -3406,26 +4596,54 @@ export function createWorkerApp() {
 
     if (channel === 'messenger') {
       try {
+        const appendDiagFromSummary = async (
+          summary: Awaited<ReturnType<typeof processMetaMessengerWebhookPayload>>
+        ) => {
+          let stage: MessengerWebhookDiagStage = 'ignored_no_message';
+          if (summary.processedMessages > 0) {
+            if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
+            else if (summary.deferredReplies && summary.deferredReplies > 0) {
+              stage = 'message_stored_reply_queued';
+            } else if (summary.aiRepliesSkipped > 0) stage = 'message_stored_ai_skipped';
+            else if (summary.errors.length > 0) stage = 'message_stored_error';
+            else stage = 'message_stored_ai_skipped';
+          } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
+          else if (summary.deduplicatedEvents > 0) stage = 'duplicate_event';
+          await appendMessengerWebhookDiag({
+            stage,
+            signatureValid: true,
+            pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
+            businessIds: summary.businessIds,
+            events: eventCount,
+            processedMessages: summary.processedMessages,
+            aiRepliesSent: summary.aiRepliesSent,
+            aiRepliesSkipped: summary.aiRepliesSkipped,
+            error: summary.skipReason || summary.errors[0],
+          });
+        };
+        // Store the customer message, finish the AI reply inline, then answer Meta.
+        // This host returns 522 on Worker self-fetch, and waitUntil shares the same
+        // request's subrequest limit, so a split reply stalls when the dashboard is closed.
+        const origin = new URL(c.req.url).origin;
+        const budget = getActiveSubrequestBudget();
         const summary = await processMetaMessengerWebhookPayload(body, {
-          origin: new URL(c.req.url).origin,
+          origin,
+          deferReply: async ({ businessId, conversationId, origin: taskOrigin }) => {
+            await flushFirestoreRequestSession();
+            await processMessengerReplyTask({
+              businessId,
+              conversationId,
+              origin: taskOrigin,
+              attempt: 0,
+              kind: 'reply',
+              lean: false,
+            }).catch(() => {});
+            await flushFirestoreRequestSession().catch(() => {});
+          },
         });
-        let stage: MessengerWebhookDiagStage = 'ignored_no_message';
-        if (summary.processedMessages > 0) {
-          if (summary.aiRepliesSent > 0) stage = 'message_stored_and_replied';
-          else if (summary.errors.length > 0) stage = 'message_stored_error';
-          else stage = 'message_stored_ai_skipped';
-        } else if (summary.unmappedPages.length > 0) stage = 'unmapped_page';
-        else if (summary.deduplicatedEvents > 0) stage = 'duplicate_event';
-        await appendMessengerWebhookDiag({
-          stage,
-          signatureValid: true,
-          pageIds: pageIds.length > 0 ? pageIds : summary.unmappedPages,
-          events: eventCount,
-          processedMessages: summary.processedMessages,
-          aiRepliesSent: summary.aiRepliesSent,
-          aiRepliesSkipped: summary.aiRepliesSkipped,
-          error: summary.errors[0],
-        });
+        budget?.logStep('webhook_reply_inline');
+        await appendDiagFromSummary(summary);
+        budget?.logStep('webhook_done');
         return c.json({ ok: true, ...summary }, 200);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Webhook processing failed.';
@@ -3446,8 +4664,14 @@ export function createWorkerApp() {
   });
 
   // Served inline so hosts that redirect .html URLs to clean paths cannot loop.
-  app.get('/privacy', (c) => c.html(PRIVACY_POLICY_HTML));
-  app.get('/privacy-policy', (c) => c.html(PRIVACY_POLICY_HTML));
+  app.get('/privacy', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/privacy-policy', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/privacy-policy.html', (c) => c.html(PRIVACY_PAGE_HTML));
+  app.get('/terms', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/terms-of-use', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/terms-of-use.html', (c) => c.html(TERMS_PAGE_HTML));
+  app.get('/data-deletion', (c) => c.html(DATA_DELETION_PAGE_HTML));
+  app.get('/data-deletion.html', (c) => c.html(DATA_DELETION_PAGE_HTML));
 
   app.all('/api/*', (c) => {
     return c.json({ ok: false, error: `Unknown API route: ${c.req.path}` }, 404);

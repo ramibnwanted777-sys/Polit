@@ -72,6 +72,10 @@ import type {
   UserAccountSummary,
 } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
+import {
+  applyPaymentReviewToState,
+  isPendingPaymentStatus,
+} from '../shared/adminDashboardState';
 import { AdminAiControlPage } from './AdminAiControlPage';
 import {
   checkCurrentUserAdminStatusInFirestore,
@@ -200,6 +204,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   // Meta & Facebook API Settings (Super Admin only)
   const [metaConfig, setMetaConfig] = useState<MetaPlatformConfigStatus | null>(null);
   const [metaAppIdInput, setMetaAppIdInput] = useState('');
+  const [metaConfigurationIdInput, setMetaConfigurationIdInput] = useState('');
   const [metaAppSecretInput, setMetaAppSecretInput] = useState('');
   const [metaVerifyTokenInput, setMetaVerifyTokenInput] = useState('');
   const [metaGraphVersionInput, setMetaGraphVersionInput] = useState('v21.0');
@@ -209,6 +214,39 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [metaTesting, setMetaTesting] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaSuccess, setMetaSuccess] = useState<string | null>(null);
+  const [metaChecklist, setMetaChecklist] = useState<{
+    liveMode: boolean;
+    appDomains: boolean;
+    appReview: boolean;
+    advancedAccess: boolean;
+    webhookFields: boolean;
+  }>(() => {
+    const defaults = {
+      liveMode: false,
+      appDomains: false,
+      appReview: false,
+      advancedAccess: false,
+      webhookFields: false,
+    };
+    try {
+      const raw = localStorage.getItem('op_meta_setup_checklist');
+      return raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+    } catch {
+      return defaults;
+    }
+  });
+
+  const toggleMetaChecklist = (key: keyof typeof metaChecklist) => {
+    setMetaChecklist((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem('op_meta_setup_checklist', JSON.stringify(next));
+      } catch {
+        // Checklist persistence is optional.
+      }
+      return next;
+    });
+  };
 
   // Payment Instructions & Trial Policy
   const [paymentInstructions, setPaymentInstructions] = useState<PaymentInstructionsConfig>({
@@ -281,6 +319,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       if (res.ok && data.ok && data.config) {
         setMetaConfig(data.config);
         setMetaAppIdInput(data.config.appId || '');
+        setMetaConfigurationIdInput(data.config.configurationId || '');
         setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
         setMetaError(null);
       } else if (data.error) {
@@ -694,11 +733,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             : 'Server unreachable. Payment was not approved.',
           'error'
         );
+        void refreshDashboard();
         return;
       }
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        request?: PaymentRequest;
+        subscription?: BusinessSubscriptionRecord;
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(
@@ -706,8 +748,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             (language === 'ar' ? 'رفض الخادم اعتماد طلب الدفع.' : 'Server rejected payment approval.'),
           'error'
         );
+        void refreshDashboard();
         return;
       }
+
+      // Update local state immediately from the server response (no reload).
+      const approvedRequest = reviewData.request || {
+        ...approvalModalRequest,
+        status: 'APPROVED' as PaymentRequest['status'],
+        adminNotes: notes,
+        reviewedBy: adminProfile?.email || 'admin',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextState = applyPaymentReviewToState(
+        { paymentRequests, subscriptions, businesses, stats },
+        approvedRequest,
+        reviewData.subscription
+      );
+      setPaymentRequests(nextState.paymentRequests);
+      setSubscriptions(nextState.subscriptions);
+      setBusinesses(nextState.businesses);
+      setStats(nextState.stats);
 
       // Server is authoritative. Do not mirror to Firestore or report success on failure.
       onToast(
@@ -718,12 +780,12 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       );
       setApprovalModalRequest(null);
       setApprovalNotes('');
-      void refreshDashboard();
     } catch {
       onToast(
         language === 'ar' ? 'تعذر تأكيد الدفع وتحديث الاشتراك.' : 'Error approving payment request.',
         'error'
       );
+      void refreshDashboard();
     } finally {
       setActionBusy(false);
     }
@@ -755,23 +817,44 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             : 'Server unreachable. Payment request was not rejected.',
           'error'
         );
+        void refreshDashboard();
         return;
       }
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        request?: PaymentRequest;
+        subscription?: BusinessSubscriptionRecord;
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(reviewData.error || 'Failed to reject payment request.', 'error');
+        void refreshDashboard();
         return;
       }
+      const rejectedRequest = reviewData.request || {
+        ...rejectionModalRequest,
+        status: 'REJECTED' as PaymentRequest['status'],
+        adminNotes: rejectionNotes.trim(),
+        reviewedBy: adminProfile?.email || 'admin',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextState = applyPaymentReviewToState(
+        { paymentRequests, subscriptions, businesses, stats },
+        rejectedRequest,
+        reviewData.subscription
+      );
+      setPaymentRequests(nextState.paymentRequests);
+      setSubscriptions(nextState.subscriptions);
+      setBusinesses(nextState.businesses);
+      setStats(nextState.stats);
 
       onToast(language === 'ar' ? 'تم رفض طلب الدفع مع تسجيل السبب.' : 'Payment request rejected.', 'info');
       setRejectionModalRequest(null);
       setRejectionNotes('');
-      void refreshDashboard();
     } catch {
       onToast('Error updating payment status.', 'error');
+      void refreshDashboard();
     } finally {
       setActionBusy(false);
     }
@@ -1010,6 +1093,35 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const handleQuickActivateBusiness = async (biz: { id: string; name: string }) => {
+    setActionBusy(true);
+    try {
+      const res = await authFetch('/api/admin/subscriptions/assign', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessId: biz.id,
+          businessName: biz.name,
+          planId: 'pro',
+          billingCycle: 'monthly',
+          durationDays: 30,
+          notes: 'Quick activation from Businesses directory.',
+        }),
+      });
+      await assertServerOk(res);
+      onToast(
+        language === 'ar'
+          ? `تم تفعيل متجر «${biz.name}» بخطة Pro لمدة 30 يوماً. الردود التلقائية تعمل الآن.`
+          : `Store "${biz.name}" activated on Pro for 30 days. AI replies now work.`,
+        'success'
+      );
+      void refreshDashboard();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error activating business.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleExtendSubscription = async () => {
     if (!extendSubModal) return;
     setActionBusy(true);
@@ -1130,6 +1242,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         method: 'POST',
         body: JSON.stringify({
           appId: metaAppIdInput.trim(),
+          configurationId: metaConfigurationIdInput.trim(),
           appSecret: metaAppSecretInput.trim() || undefined,
           webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
           graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
@@ -1148,6 +1261,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       }
       setMetaConfig(data.config);
       setMetaAppIdInput(data.config.appId || '');
+      setMetaConfigurationIdInput(data.config.configurationId || '');
       setMetaGraphVersionInput(data.config.graphApiVersion || 'v21.0');
       setMetaAppSecretInput('');
       setMetaVerifyTokenInput('');
@@ -1213,12 +1327,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         metaVerifyTokenInput.trim() ||
         (metaConfig &&
           (metaAppIdInput.trim() !== metaConfig.appId ||
+            metaConfigurationIdInput.trim() !== (metaConfig.configurationId || '') ||
             metaGraphVersionInput.trim() !== metaConfig.graphApiVersion))
       ) {
         const saveRes = await authFetch('/api/admin/meta/config', {
           method: 'POST',
           body: JSON.stringify({
             appId: metaAppIdInput.trim(),
+            configurationId: metaConfigurationIdInput.trim(),
             appSecret: metaAppSecretInput.trim() || undefined,
             webhookVerifyToken: metaVerifyTokenInput.trim() || undefined,
             graphApiVersion: metaGraphVersionInput.trim() || 'v21.0',
@@ -1284,7 +1400,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <div className="w-12 h-12 rounded-full bg-[#E5484D]/10 text-[#E5484D] flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
           </div>
-          <h2 className="text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-lg font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar' ? 'منطقة المشرف العام محمية' : 'Super Admin Area Protected'}
           </h2>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
@@ -1320,9 +1436,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     return s.status === subFilter;
   });
 
-  const isPendingPaymentStatus = (status: PaymentRequest['status']) =>
-    status === 'PENDING' || status === 'PAYMENT_SUBMITTED' || status === 'UNDER_REVIEW';
-
   const pendingPaymentCount = paymentRequests.filter((r) => isPendingPaymentStatus(r.status)).length;
 
   const filteredRequests = paymentRequests.filter((r) => {
@@ -1338,11 +1451,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Banner & Context Switcher */}
-      <div className="bg-gradient-to-r from-[#101828] via-[#172033] to-[#1F2937] text-white rounded-2xl p-5 md:p-6 shadow-sm border border-[#263247]">
+      <div className="bg-gradient-to-r from-[#121A2D] via-[#121A2D] to-[#1F2937] text-white rounded-2xl p-5 md:p-6 shadow-sm border border-[#263247]">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#7C3AED] text-white">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#214FD8] text-white">
                 SUPER ADMIN
               </span>
               <span className="text-xs text-white/70 font-mono-num">
@@ -1443,7 +1556,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 onClick={() => setActiveTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                   active
-                    ? 'bg-[#7C3AED] text-white shadow-xs'
+                    ? 'bg-[#214FD8] text-white shadow-xs'
                     : 'text-white/80 hover:bg-white/10 hover:text-white'
                 }`}
               >
@@ -1470,9 +1583,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <Card padding="md" className="space-y-1">
               <div className="flex items-center justify-between text-[#667085] dark:text-[#A8B3C7]">
                 <span className="text-xs font-medium">{language === 'ar' ? 'إجمالي المستخدمين' : 'Total Users'}</span>
-                <Users className="w-4 h-4 text-[#3485E4]" />
+                <Users className="w-4 h-4 text-[#214FD8]" />
               </div>
-              <div className="text-2xl font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-2xl font-bold font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                 {stats?.totalUsers ?? users.length}
               </div>
               <div className="text-[11px] text-[#16A36A] flex items-center gap-1">
@@ -1484,9 +1597,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <Card padding="md" className="space-y-1">
               <div className="flex items-center justify-between text-[#667085] dark:text-[#A8B3C7]">
                 <span className="text-xs font-medium">{language === 'ar' ? 'المتاجر النشطة' : 'Active Stores'}</span>
-                <Building2 className="w-4 h-4 text-[#7C3AED]" />
+                <Building2 className="w-4 h-4 text-[#214FD8]" />
               </div>
-              <div className="text-2xl font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-2xl font-bold font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                 {stats?.activeBusinesses ?? 1}
               </div>
               <div className="text-[11px] text-[#667085]">
@@ -1499,7 +1612,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 <span className="text-xs font-medium">{language === 'ar' ? 'الاشتراكات النشطة' : 'Active Subscriptions'}</span>
                 <CreditCard className="w-4 h-4 text-[#16A36A]" />
               </div>
-              <div className="text-2xl font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-2xl font-bold font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                 {stats?.activeSubscriptions ?? 0}
               </div>
               <div className="text-[11px] text-[#F5A623]">
@@ -1551,7 +1664,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <Card padding="lg" className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'حالة مجمع الذكاء الاصطناعي (Platform AI Pool)' : 'Platform AI Fleet Status'}
                 </h3>
                 <StatusLabel
@@ -1576,7 +1689,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
             <Card padding="lg" className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'باقات الاشتراك المتاحة للعملاء' : 'Active Subscription Plans'}
                 </h3>
                 <span className="text-xs font-mono-num text-[#667085]">{plans.length} plans</span>
@@ -1585,7 +1698,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {plans.map((p) => (
                   <div key={p.id} className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between text-xs">
                     <div>
-                      <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</span>
+                      <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">{p.name}</span>
                       <span className="text-[#667085] ms-2 font-mono-num">{p.priceMonthly} {p.currency} / mo</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1614,7 +1727,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'طلبات تفعيل المتاجر والمراجعة الإدارية' : 'Store Activation & Verification Requests'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1631,8 +1744,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   onClick={() => setActivationFilter(st)}
                   className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg cursor-pointer transition-colors ${
                     activationFilter === st
-                      ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
-                      : 'text-[#667085] hover:text-[#172033] dark:hover:text-[#F8FAFC]'
+                      ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
+                      : 'text-[#667085] hover:text-[#121A2D] dark:hover:text-[#F8FAFC]'
                   }`}
                 >
                   {st}
@@ -1663,7 +1776,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     return (
                       <tr key={req.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#162032]/50">
                         <td className="p-3">
-                          <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                          <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                             {req.stores?.name || `Store #${req.store_id.slice(0, 8)}`}
                           </div>
                           <div className="text-[11px] text-[#667085]">
@@ -1671,7 +1784,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           </div>
                         </td>
                         <td className="p-3">
-                          <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                          <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                             {req.profiles?.full_name || req.profiles?.email || 'Owner'}
                           </div>
                           <div className="text-[11px] text-[#667085]">{req.profiles?.email}</div>
@@ -1688,7 +1801,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                                 href={req.store_url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="text-[#3485E4] hover:underline truncate block max-w-[200px]"
+                                className="text-[#214FD8] hover:underline truncate block max-w-[200px]"
                               >
                                 {req.store_url}
                               </a>
@@ -1737,7 +1850,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'إدارة المستخدمين والحسابات' : 'User Account Directory'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1788,7 +1901,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   filteredUsers.map((u) => (
                     <tr key={u.uid} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02]">
                       <td className="p-3">
-                        <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">{u.displayName}</div>
+                        <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">{u.displayName}</div>
                         <div className="text-[11px] text-[#667085] font-mono-num">{u.email}</div>
                       </td>
                       <td className="p-3">
@@ -1798,7 +1911,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           <div className="space-y-1">
                             {u.businesses.map((b) => (
                               <div key={b.id} className="flex items-center gap-1.5">
-                                <span className="font-medium text-[#172033] dark:text-[#F8FAFC]">{b.name}</span>
+                                <span className="font-medium text-[#121A2D] dark:text-[#F8FAFC]">{b.name}</span>
                                 {b.suspended && <span className="text-[10px] text-[#E5484D] font-bold">(Suspended)</span>}
                               </div>
                             ))}
@@ -1817,7 +1930,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         </span>
                       </td>
                       <td className="p-3">
-                        <span className="font-medium text-[#7C3AED]">
+                        <span className="font-medium text-[#214FD8]">
                           {u.activeSubscription?.planName || (language === 'ar' ? 'لا يوجد اشتراك' : 'No subscription')}
                         </span>
                       </td>
@@ -1861,7 +1974,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'دليل المتاجر والمستأجرين' : 'Tenant Businesses'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -1885,7 +1998,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 return (
                   <Card key={biz.id} padding="md" className="space-y-3 border">
                     <div className="flex items-center justify-between">
-                      <div className="font-bold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                      <div className="font-bold text-sm text-[#121A2D] dark:text-[#F8FAFC]">
                         {biz.name}
                       </div>
                       <span
@@ -1904,7 +2017,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     <div className="text-xs space-y-1 text-[#667085] dark:text-[#A8B3C7]">
                       <div>
                         {language === 'ar' ? 'الخطة:' : 'Plan:'}{' '}
-                        <strong className="text-[#7C3AED]">
+                        <strong className="text-[#214FD8]">
                           {sub?.planName || (language === 'ar' ? 'لا يوجد اشتراك' : 'No subscription')}
                         </strong>
                       </div>
@@ -1924,15 +2037,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       )}
                     </div>
 
-                    <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex items-center justify-between gap-2">
+                    <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] flex flex-wrap items-center justify-between gap-2">
                       {adminProfile?.isSuperAdmin ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setAssignSubModal({ businessId: biz.id, businessName: biz.name })}
-                        >
-                          {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sub?.status !== 'active' && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={actionBusy}
+                              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                              onClick={() => void handleQuickActivateBusiness({ id: biz.id, name: biz.name })}
+                            >
+                              {language === 'ar' ? 'تفعيل المتجر الآن (Pro 30 يوم)' : 'Activate now (Pro 30 days)'}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setAssignSubModal({ businessId: biz.id, businessName: biz.name })}
+                          >
+                            {language === 'ar' ? 'تغيير الخطة' : 'Assign Plan'}
+                          </Button>
+                        </div>
                       ) : (
                         <span className="text-[10px] text-[#667085]">Super Admin only</span>
                       )}
@@ -1985,7 +2111,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'إدارة الاشتراكات والتراخيص' : 'Subscription Licenses'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -2024,8 +2150,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
                 {filteredSubs.map((s) => (
                   <tr key={s.id} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02]">
-                    <td className="p-3 font-bold text-[#172033] dark:text-[#F8FAFC]">{s.businessName}</td>
-                    <td className="p-3 font-medium text-[#7C3AED]">{s.planName}</td>
+                    <td className="p-3 font-bold text-[#121A2D] dark:text-[#F8FAFC]">{s.businessName}</td>
+                    <td className="p-3 font-medium text-[#214FD8]">{s.planName}</td>
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         s.status === 'active' ? 'bg-[#16A36A]/10 text-[#16A36A]' : 'bg-[#E5484D]/10 text-[#E5484D]'
@@ -2065,7 +2191,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'خطط وباقات الاشتراك (Plans Management)' : 'Subscription Plans Management'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -2113,13 +2239,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <Card key={p.id} padding="md" className="flex flex-col justify-between space-y-4 border">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-sm text-[#172033] dark:text-[#F8FAFC]">{p.name}</span>
+                    <span className="font-bold text-sm text-[#121A2D] dark:text-[#F8FAFC]">{p.name}</span>
                     <span className={`text-[10px] font-bold ${p.enabled ? 'text-[#16A36A]' : 'text-[#E5484D]'}`}>
                       {p.enabled ? 'Active' : 'Disabled'}
                     </span>
                   </div>
 
-                  <div className="text-2xl font-bold font-mono-num text-[#7C3AED]">
+                  <div className="text-2xl font-bold font-mono-num text-[#214FD8]">
                     {p.priceMonthly} <span className="text-xs font-normal text-[#667085]">{p.currency} / mo</span>
                   </div>
                   <div className="text-xs text-[#667085] font-mono-num">
@@ -2133,25 +2259,25 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#263247] space-y-1.5 text-xs text-[#667085] dark:text-[#A8B3C7]">
                     <div className="flex justify-between">
                       <span>Monthly AI:</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.aiLimits.messagesPerMonth === -1 ? 'Unlimited' : `${p.aiLimits.messagesPerMonth} msgs`}
                       </strong>
                     </div>
                     <div className="flex justify-between">
                       <span>Daily AI Limit:</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.aiLimits.dailyUsageLimit} msgs/day
                       </strong>
                     </div>
                     <div className="flex justify-between">
                       <span>Max Products:</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.productLimit === -1 ? 'Unlimited' : p.productLimit}
                       </strong>
                     </div>
                     <div className="flex justify-between">
                       <span>Team Members:</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.teamMemberLimit === -1 ? 'Unlimited' : p.teamMemberLimit}
                       </strong>
                     </div>
@@ -2196,7 +2322,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'طلبات الدفع والترقية البنكية' : 'Payment Verification Requests'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -2213,7 +2339,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   onClick={() => setPaymentFilter(status)}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
                     paymentFilter === status
-                      ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                      ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                       : 'text-[#667085]'
                   }`}
                 >
@@ -2247,14 +2373,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   filteredRequests.map((r) => (
                     <tr key={r.id} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02]">
                       <td className="p-3">
-                        <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">{r.businessName}</div>
+                        <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">{r.businessName}</div>
                         <div className="text-[11px] text-[#667085] font-mono-num">{r.ownerEmail}</div>
                       </td>
                       <td className="p-3">
-                        <div className="font-bold text-[#7C3AED]">{r.planName}</div>
+                        <div className="font-bold text-[#214FD8]">{r.planName}</div>
                         <div className="text-[11px] text-[#667085]">{r.billingCycle}</div>
                       </td>
-                      <td className="p-3 font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
+                      <td className="p-3 font-mono-num font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                         {r.amount.toLocaleString()} {r.currency}
                       </td>
                       <td className="p-3">
@@ -2334,7 +2460,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
               <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'إعدادات الحسابات البنكية و BaridiMob / CCP للدفع اليدوي'
                     : 'Official Manual Payment Instructions (CCP / BaridiMob / Bank)'}
@@ -2425,7 +2551,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                  <label className="block text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] mb-1">
                     {language === 'ar' ? 'تعليمات التحويل (بالعربية)' : 'Transfer Instructions (Arabic)'}
                   </label>
                   <textarea
@@ -2439,7 +2565,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                    <label className="block text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] mb-1">
                       Instructions (French)
                     </label>
                     <textarea
@@ -2452,7 +2578,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#172033] dark:text-[#F8FAFC] mb-1">
+                    <label className="block text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC] mb-1">
                       Instructions (English)
                     </label>
                     <textarea
@@ -2483,7 +2609,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <Card padding="md" className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'محادثات وتذاكر الدعم' : 'Support Tickets'}
               </h2>
               <div className="flex gap-1">
@@ -2494,7 +2620,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     onClick={() => setSupportFilter(f)}
                     className={`px-2 py-1 text-[10px] font-bold rounded-lg cursor-pointer ${
                       supportFilter === f
-                        ? 'bg-[#7C3AED] text-white'
+                        ? 'bg-[#214FD8] text-white'
                         : 'bg-[#F1F5F9] dark:bg-[#162032] text-[#667085]'
                     }`}
                   >
@@ -2520,16 +2646,16 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       onClick={() => void openSupportConversation(conv)}
                       className={`w-full text-start p-3 rounded-xl transition-colors cursor-pointer ${
                         selected
-                          ? 'bg-[#F5F3FF] dark:bg-[#7C3AED]/15'
+                          ? 'bg-[#EEF3FF] dark:bg-[#214FD8]/15'
                           : 'hover:bg-[#F8FAFC] dark:hover:bg-[#162032]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-xs text-[#172033] dark:text-[#F8FAFC] truncate">
+                        <span className="font-bold text-xs text-[#121A2D] dark:text-[#F8FAFC] truncate">
                           {conv.subject}
                         </span>
                         {conv.unreadByAdmin > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-[#7C3AED] text-white text-[10px] font-mono-num">
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#214FD8] text-white text-[10px] font-mono-num">
                             {conv.unreadByAdmin}
                           </span>
                         )}
@@ -2562,7 +2688,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
                   <div>
-                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {selectedSupportConv.subject}
                     </h3>
                     <div className="text-xs text-[#667085]">
@@ -2596,8 +2722,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           key={msg.id}
                           className={`p-3 rounded-xl text-xs max-w-[85%] ${
                             isAdmin
-                              ? 'ms-auto bg-[#7C3AED]/10 border border-[#7C3AED]/30 text-[#172033] dark:text-[#F8FAFC]'
-                              : 'me-auto bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] text-[#172033] dark:text-[#F8FAFC]'
+                              ? 'ms-auto bg-[#214FD8]/10 border border-[#214FD8]/30 text-[#121A2D] dark:text-[#F8FAFC]'
+                              : 'me-auto bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] text-[#121A2D] dark:text-[#F8FAFC]'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3 text-[10px] text-[#667085] mb-1">
@@ -2648,11 +2774,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       {/* ── TAB 7: AI PROVIDERS (UPGRADED EXISTING AI CONTROL CENTER) ──────────── */}
       {activeTab === 'ai_providers' && (
         <div className="space-y-4">
-          <Card padding="md" className="bg-[#F5F3FF]/40 dark:bg-[#7C3AED]/5 border-[#7C3AED]/30">
+          <Card padding="md" className="bg-[#EEF3FF]/40 dark:bg-[#214FD8]/5 border-[#214FD8]/30">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-[#7C3AED]" />
+              <Sparkles className="w-5 h-5 text-[#214FD8]" />
               <div>
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'مركز التحكم الموحد بمزودي الذكاء الاصطناعي (AI Providers)'
                     : 'Unified AI Providers & Central Platform Engine'}
@@ -2683,7 +2809,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Facebook className="w-5 h-5 text-[#1877F2]" />
-                  <h2 className="text-base md:text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <h2 className="text-base md:text-lg font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     Meta & Facebook API Settings
                   </h2>
                   <StatusLabel
@@ -2792,14 +2918,157 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             )}
           </Card>
 
+          {/* One-page numbered setup guide for Super Admin */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
+                  {language === 'ar' ? 'خطوات إعداد Facebook في صفحة واحدة' : 'One-page Facebook setup steps'}
+                </h3>
+                <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5">
+                  {language === 'ar'
+                    ? 'نفّذ الخطوات بالترتيب. أصحاب المتاجر يرون فقط زر «ربط فيسبوك» ولا يرون أي أسرار.'
+                    : 'Follow the steps in order. Merchants only see “Connect Facebook” and never see secrets.'}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={metaTesting}
+                icon={<Activity className="w-3.5 h-3.5" />}
+                onClick={() => void handleTestMetaConnection()}
+              >
+                {language === 'ar' ? 'اختبار الإعداد' : 'Test setup'}
+              </Button>
+            </div>
+
+            <ol className="space-y-3 text-xs text-[#344054] dark:text-[#CBD5E1] leading-relaxed">
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#214FD8] text-white text-[11px] font-bold flex items-center justify-center">1</span>
+                <div>
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'App ID و App Secret:' : 'App ID and App Secret:'}
+                  </strong>{' '}
+                  {language === 'ar'
+                    ? 'من Meta for Developers ← تطبيقك ← App Settings ← Basic، انسخ App ID وApp Secret (اضغط Show). ومن Facebook Login for Business ← Configurations انسخ Configuration ID. ضع الثلاثة في الحقول أدناه ثم احفظ.'
+                    : 'From Meta for Developers → your App → App Settings → Basic, copy App ID and App Secret (click Show). From Facebook Login for Business → Configurations copy Configuration ID. Paste all three below and save.'}
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#214FD8] text-white text-[11px] font-bold flex items-center justify-center">2</span>
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
+                      {language === 'ar' ? 'رابط OAuth Redirect URI:' : 'OAuth Redirect URI:'}
+                    </strong>{' '}
+                    {language === 'ar'
+                      ? 'أضفه في Facebook Login ← Settings ← Valid OAuth Redirect URIs.'
+                      : 'Add it in Facebook Login → Settings → Valid OAuth Redirect URIs.'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <code className="font-mono-num text-[11px] break-all p-1.5 rounded bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+                      {metaConfig?.oauthRedirectUri || `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={() =>
+                        void handleCopyMetaUrl(
+                          metaConfig?.oauthRedirectUri || `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`
+                        )
+                      }
+                    >
+                      {language === 'ar' ? 'نسخ' : 'Copy'}
+                    </Button>
+                  </div>
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#214FD8] text-white text-[11px] font-bold flex items-center justify-center">3</span>
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
+                      {language === 'ar' ? 'Webhook URL و Verify Token:' : 'Webhook URL and Verify Token:'}
+                    </strong>{' '}
+                    {language === 'ar'
+                      ? 'في Webhooks ← Messenger الصق الرابط ورمز التحقق (انسخه من الحقل أدناه أو ولّده) ثم Verify and Save واشترك في messages و messaging_postbacks.'
+                      : 'In Webhooks → Messenger paste the URL and verify token (copy or generate below), click Verify and Save, then subscribe to messages and messaging_postbacks.'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <code className="font-mono-num text-[11px] break-all p-1.5 rounded bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
+                      {metaConfig?.webhookCallbackUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/messenger`}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={() =>
+                        void handleCopyMetaUrl(
+                          metaConfig?.webhookCallbackUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/messenger`
+                        )
+                      }
+                    >
+                      {language === 'ar' ? 'نسخ' : 'Copy'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Copy className="w-3 h-3" />}
+                      onClick={handleGenerateVerifyToken}
+                    >
+                      {language === 'ar' ? 'توليد رمز التحقق' : 'Generate verify token'}
+                    </Button>
+                  </div>
+                </div>
+              </li>
+              <li className="flex gap-2">
+                <span className="w-5 h-5 shrink-0 rounded-full bg-[#214FD8] text-white text-[11px] font-bold flex items-center justify-center">4</span>
+                <div>
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
+                    {language === 'ar' ? 'اضغط «اختبار الإعداد»:' : 'Click “Test setup”:'}
+                  </strong>{' '}
+                  {language === 'ar'
+                    ? 'يتحقق الخادم من App ID وApp Secret مباشرة مع Meta Graph API ويعرض اسم التطبيق عند النجاح.'
+                    : 'The server verifies App ID and App Secret live against Meta Graph API and shows the app name on success.'}
+                </div>
+              </li>
+            </ol>
+
+            <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-2">
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
+                {language === 'ar' ? 'قائمة تحقق قبل الاستخدام الحقيقي' : 'Go-live checklist'}
+              </div>
+              {(
+                [
+                  ['liveMode', 'التطبيق في وضع Live (App Mode = Live) في Meta for Developers.', 'App is in Live mode in Meta for Developers.'],
+                  ['appDomains', 'الدومين مضاف في App Settings ← Basic ← App Domains.', 'Domain is added in App Settings → Basic → App Domains.'],
+                  ['webhookFields', 'Webhook مشترك في messages و messaging_postbacks والصفحة مشتركة مع التطبيق.', 'Webhook is subscribed to messages and messaging_postbacks and the Page is subscribed to the app.'],
+                  ['appReview', 'Meta App Review تمت الموافقة عليه لصلاحيات pages_show_list و pages_messaging و pages_manage_metadata و pages_read_engagement.', 'Meta App Review approved for pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement.'],
+                  ['advancedAccess', 'Advanced Access مفعّل لهذه الصلاحيات (بدونه يعمل الربط فقط لحسابات المختبرين).', 'Advanced Access granted for these permissions (otherwise only tester accounts can connect).'],
+                ] as Array<[keyof typeof metaChecklist, string, string]>
+              ).map(([key, arText, enText]) => (
+                <label key={key} className="flex items-start gap-2 text-xs text-[#344054] dark:text-[#CBD5E1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={metaChecklist[key]}
+                    onChange={() => toggleMetaChecklist(key)}
+                    className="mt-0.5 accent-[#16A36A]"
+                  />
+                  <span>{language === 'ar' ? arText : enText}</span>
+                </label>
+              ))}
+            </div>
+          </Card>
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Configuration Form */}
             <Card padding="lg" className="lg:col-span-2 space-y-4">
               <form onSubmit={handleSaveMetaConfig} className="space-y-4">
                 <div className="flex items-center justify-between border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
                   <div className="flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-[#7C3AED]" />
-                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <KeyRound className="w-4 h-4 text-[#214FD8]" />
+                    <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {language === 'ar' ? 'بيانات اعتماد تطبيق Meta' : 'Meta App Credentials'}
                     </h3>
                   </div>
@@ -2813,7 +3082,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {/* Meta App ID */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       Meta App ID
                     </label>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[#667085] dark:text-[#A8B3C7] font-mono-num">
@@ -2824,18 +3093,75 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                         : 'Not Set'}
                     </span>
                   </div>
-                  <InputField
-                    placeholder="e.g. 1234567890123456"
-                    value={metaAppIdInput}
-                    onChange={(e) => setMetaAppIdInput(e.target.value)}
-                    dir="ltr"
-                  />
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <InputField
+                        placeholder="e.g. 1234567890123456"
+                        value={metaAppIdInput}
+                        onChange={(e) => setMetaAppIdInput(e.target.value)}
+                        dir="ltr"
+                      />
+                    </div>
+                    {metaAppIdInput.trim() && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        icon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => void handleCopyMetaUrl(metaAppIdInput.trim())}
+                      >
+                        {language === 'ar' ? 'نسخ' : 'Copy'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Facebook Login for Business Configuration ID */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
+                      Facebook Login for Business Configuration ID
+                    </label>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[#667085] dark:text-[#A8B3C7] font-mono-num">
+                      {metaConfig?.configurationIdSource === 'vault'
+                        ? 'Encrypted Vault'
+                        : metaConfig?.configurationIdSource === 'env'
+                        ? 'Env (META_CONFIGURATION_ID)'
+                        : 'Not Set'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <InputField
+                        placeholder="e.g. 1234567890123456"
+                        value={metaConfigurationIdInput}
+                        onChange={(e) => setMetaConfigurationIdInput(e.target.value)}
+                        dir="ltr"
+                      />
+                    </div>
+                    {metaConfigurationIdInput.trim() && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        icon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => void handleCopyMetaUrl(metaConfigurationIdInput.trim())}
+                      >
+                        {language === 'ar' ? 'نسخ' : 'Copy'}
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+                    {language === 'ar'
+                      ? 'أنشئ Configuration في Facebook Login for Business ← Configurations، وفعّل الصلاحيات: pages_show_list، pages_messaging، pages_manage_metadata، pages_read_engagement، business_management. زر «ربط صفحتي» يستخدم هذا المعرّف تلقائياً.'
+                      : 'Create a Configuration in Facebook Login for Business → Configurations and enable: pages_show_list, pages_messaging, pages_manage_metadata, pages_read_engagement, business_management. The “Connect my Page” button uses this ID automatically.'}
+                  </p>
                 </div>
 
                 {/* Meta App Secret */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       Meta App Secret
                     </label>
                     <div className="flex items-center gap-2">
@@ -2868,13 +3194,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           ? 'Leave blank to keep stored App Secret, or enter new secret to rotate'
                           : 'Enter Meta App Secret from App Settings > Basic'
                       }
-                      className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                      className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                     />
                     <button
                       type="button"
                       onClick={() => setShowMetaAppSecret((v) => !v)}
                       aria-label={showMetaAppSecret ? 'Hide Meta App Secret' : 'Show Meta App Secret'}
-                      className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#172033] dark:hover:text-white cursor-pointer"
+                      className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#121A2D] dark:hover:text-white cursor-pointer"
                     >
                       {showMetaAppSecret ? (
                         <EyeOff className="w-4 h-4" />
@@ -2888,7 +3214,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {/* Meta Webhook Verify Token */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       Meta Webhook Verify Token
                     </label>
                     <div className="flex items-center gap-2">
@@ -2910,7 +3236,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       <button
                         type="button"
                         onClick={handleGenerateVerifyToken}
-                        className="text-[11px] font-semibold text-[#7C3AED] hover:underline cursor-pointer"
+                        className="text-[11px] font-semibold text-[#214FD8] hover:underline cursor-pointer"
                       >
                         {language === 'ar' ? 'توليد رمز عشوائي' : 'Generate Token'}
                       </button>
@@ -2929,7 +3255,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                             ? 'Leave blank to keep stored Verify Token, or enter new token'
                             : 'Enter or generate a secret Verify Token to paste into Meta Webhooks'
                         }
-                        className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#172033] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                        className="w-full h-10 ps-3.5 pe-11 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm text-[#121A2D] dark:text-[#F8FAFC] placeholder:text-[#98A2B3] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                       />
                       <button
                         type="button"
@@ -2939,7 +3265,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                             ? 'Hide Meta Webhook Verify Token'
                             : 'Show Meta Webhook Verify Token'
                         }
-                        className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#172033] dark:hover:text-white cursor-pointer"
+                        className="absolute end-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#667085] hover:text-[#121A2D] dark:hover:text-white cursor-pointer"
                       >
                         {showMetaVerifyToken ? (
                           <EyeOff className="w-4 h-4" />
@@ -2964,7 +3290,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {/* Meta Graph API Version */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       Meta Graph API Version
                     </label>
                     <input
@@ -2973,7 +3299,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       onChange={(e) => setMetaGraphVersionInput(e.target.value)}
                       dir="ltr"
                       placeholder="v21.0"
-                      className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#172033] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                      className="w-full h-10 px-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] text-sm font-mono-num text-[#121A2D] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                     />
                     <datalist id="meta-graph-versions">
                       <option value="v27.0" />
@@ -2988,7 +3314,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] flex flex-col justify-center text-[11px] text-[#667085] dark:text-[#A8B3C7]">
                     <div>
                       <strong>{language === 'ar' ? 'الإصدار النشط:' : 'Active Version:'}</strong>{' '}
-                      <code className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <code className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {metaConfig?.graphApiVersion || 'v21.0'}
                       </code>
                     </div>
@@ -3017,7 +3343,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     icon={<Activity className="w-4 h-4" />}
                     onClick={() => void handleTestMetaConnection()}
                   >
-                    {language === 'ar' ? 'اختبار اتصال Meta API' : 'Test Meta API Connection'}
+                    {language === 'ar' ? 'اختبار الإعداد' : 'Test setup'}
                   </Button>
                   <Button
                     type="submit"
@@ -3036,7 +3362,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <Card padding="lg" className="space-y-4">
               <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-[#263247] pb-3">
                 <HelpCircle className="w-4 h-4 text-[#1877F2]" />
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'دليل استخراج إعدادات Meta Developers'
                     : 'Where to Obtain Meta Credentials'}
@@ -3045,7 +3371,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
               <ol className="space-y-3 text-xs text-[#667085] dark:text-[#A8B3C7] list-decimal list-inside leading-relaxed">
                 <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                     Meta App ID & App Secret:
                   </strong>{' '}
                   {language === 'ar'
@@ -3053,7 +3379,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     : 'Open your app in developers.facebook.com > App Settings > Basic and copy App ID and App Secret.'}
                 </li>
                 <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                     Valid OAuth Redirect URIs:
                   </strong>{' '}
                   {language === 'ar'
@@ -3061,7 +3387,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     : 'Under Facebook Login for Business > Settings, add the OAuth Redirect URI shown on the left to Valid OAuth Redirect URIs.'}
                 </li>
                 <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                     Messenger Webhooks:
                   </strong>{' '}
                   {language === 'ar'
@@ -3069,7 +3395,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     : 'In Messenger > Messenger API Settings > Webhooks, enter the Webhook Callback URL and the exact Webhook Verify Token saved here, then subscribe to messages and messaging_postbacks.'}
                 </li>
                 <li>
-                  <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                  <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                     {language === 'ar' ? 'وضع الاختبار مقابل النشر العام:' : 'Dev Testers vs App Review:'}
                   </strong>{' '}
                   {language === 'ar'
@@ -3095,7 +3421,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       {/* ── TAB 8: USAGE & LIMITS ────────────────────────────────────────────── */}
       {activeTab === 'usage_limits' && (
         <Card padding="lg" className="space-y-4">
-          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar' ? 'حدود واستهلاك الذكاء الاصطناعي للمتاجر' : 'AI Quota Usage & Plan Enforcement'}
           </h2>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -3107,17 +3433,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
             <Card padding="md" className="space-y-2 border">
               <div className="text-xs font-bold text-[#667085]">Free Plan Limits</div>
-              <div className="text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">100 msgs / mo</div>
+              <div className="text-lg font-bold text-[#121A2D] dark:text-[#F8FAFC]">100 msgs / mo</div>
               <div className="text-xs text-[#667085]">Daily cap: 15 msgs/day · 25 active chats</div>
             </Card>
             <Card padding="md" className="space-y-2 border">
               <div className="text-xs font-bold text-[#667085]">Starter Plan Limits</div>
-              <div className="text-lg font-bold text-[#172033] dark:text-[#F8FAFC]">1,000 msgs / mo</div>
+              <div className="text-lg font-bold text-[#121A2D] dark:text-[#F8FAFC]">1,000 msgs / mo</div>
               <div className="text-xs text-[#667085]">Daily cap: 50 msgs/day · 100 active chats</div>
             </Card>
             <Card padding="md" className="space-y-2 border">
               <div className="text-xs font-bold text-[#667085]">Pro / Business Limits</div>
-              <div className="text-lg font-bold text-[#7C3AED]">5,000+ msgs / mo</div>
+              <div className="text-lg font-bold text-[#214FD8]">5,000+ msgs / mo</div>
               <div className="text-xs text-[#667085]">Daily cap: 200 - 1,000 msgs/day · Advanced AI enabled</div>
             </Card>
           </div>
@@ -3138,7 +3464,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'تشخيص النظام الحقيقي (8 مجالات تشغيلية)'
                     : 'Live Platform & Infrastructure Health (8 Domains)'}
@@ -3267,7 +3593,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       className="p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#162032] space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                        <span className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                           {item.title}
                         </span>
                         <StatusLabel
@@ -3287,8 +3613,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             {systemHealth && (
               <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#263247] space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#214FD8]" />
                     {language === 'ar'
                       ? 'حالة متغيرات وأسرار الخادم (بدون عرض القيم)'
                       : 'Worker Environment Variables & Secrets Checklist (Values Never Exposed)'}
@@ -3301,7 +3627,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#263247] flex items-start justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="font-mono text-[11px] font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                        <div className="font-mono text-[11px] font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                           {v.name}
                         </div>
                         <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
@@ -3338,7 +3664,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'قائمة التحقق من الإعدادات (مُهيأ ≠ مُختبر)'
                     : 'Configuration Checklist (Configured ≠ Tested)'}
@@ -3396,7 +3722,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">{check.label}</div>
+                          <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">{check.label}</div>
                           <div className="text-[10px] text-[#667085] dark:text-[#A8B3C7]">
                             {check.category.replace(/_/g, ' ')}
                             {check.envVars.length > 0 ? ` · ${check.envVars.join(', ')}` : ''}
@@ -3442,7 +3768,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           {/* AI Provider Latency & Error Summary */}
           <Card padding="lg" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'زمن استجابة مزودي الذكاء الاصطناعي' : 'AI Provider Latency & Reliability'}
               </h3>
               <span className="text-xs text-[#667085] font-mono-num">
@@ -3452,13 +3778,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">Avg Latency</div>
-                <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                <div className="text-lg font-bold font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                   {aiLatencyStats && aiLatencyStats.totalRecorded > 0 ? `${aiLatencyStats.avgLatencyMs} ms` : 'N/A'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">P95 Latency</div>
-                <div className="text-lg font-bold font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                <div className="text-lg font-bold font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                   {aiLatencyStats && aiLatencyStats.totalRecorded > 0 ? `${aiLatencyStats.p95LatencyMs} ms` : 'N/A'}
                 </div>
               </div>
@@ -3470,7 +3796,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </div>
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032]">
                 <div className="text-[#667085]">24h Requests</div>
-                <div className="text-lg font-bold font-mono-num text-[#7C3AED]">
+                <div className="text-lg font-bold font-mono-num text-[#214FD8]">
                   {stats?.totalAiRequests24h ?? 0}
                 </div>
               </div>
@@ -3481,7 +3807,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           {adminProfile?.isSuperAdmin && (
             <Card padding="lg" className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? 'صفحات فيسبوك المتصلة وحالة Messenger'
                     : 'Connected Facebook Pages & Messenger Status'}
@@ -3514,7 +3840,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     ) : (
                       messengerStores.map((ms) => (
                         <tr key={`${ms.businessId}_${ms.pageId}`}>
-                          <td className="p-3 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                          <td className="p-3 font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                             {ms.accountName}
                             <div className="text-[10px] text-[#667085] font-mono-num">ID: {ms.pageId}</div>
                           </td>
@@ -3551,7 +3877,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         <Card padding="lg" className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'سجلات تدقيق المشرفين (Immutable Audit Logs)' : 'Administrator Audit Trail'}
               </h2>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -3586,18 +3912,18 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       <td className="p-3 font-mono-num text-[#667085]">
                         {new Date(l.timestamp).toLocaleString()}
                       </td>
-                      <td className="p-3 font-medium text-[#172033] dark:text-[#F8FAFC]">
+                      <td className="p-3 font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                         {l.adminEmail}
                       </td>
                       <td className="p-3">
-                        <span className="font-mono-num px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] font-bold text-[#7C3AED]">
+                        <span className="font-mono-num px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] font-bold text-[#214FD8]">
                           {l.action}
                         </span>
                       </td>
                       <td className="p-3 text-[#667085]">
                         {l.targetType}: {l.targetName || l.targetId}
                       </td>
-                      <td className="p-3 text-[#172033] dark:text-[#F8FAFC]">
+                      <td className="p-3 text-[#121A2D] dark:text-[#F8FAFC]">
                         {l.details}
                       </td>
                     </tr>
@@ -3615,7 +3941,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <Card padding="lg" className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'فريق المشرفين المصرح لهم' : 'Authorized Platform Administrators'}
                 </h2>
                 <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -3638,7 +3964,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               {adminRoles.map((admin) => (
                 <div key={admin.uid} className="py-3 flex items-center justify-between">
                   <div>
-                    <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">{admin.email}</div>
+                    <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">{admin.email}</div>
                     <div className="text-[11px] text-[#667085]">
                       Role: <strong>{admin.role}</strong> · Granted: {new Date(admin.grantedAt).toLocaleDateString()}
                     </div>
@@ -3659,7 +3985,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           </Card>
 
           <Card padding="lg" className="space-y-4">
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'إعدادات الأمان وبيئة الخادم' : 'Security & Bootstrap Secret'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
@@ -3668,7 +3994,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 : 'Super Admin privileges are secured by server-side verification using SUPER_ADMIN_EMAIL and bootstrap secrets.'}
             </p>
             <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] space-y-1.5 text-xs">
-              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 Environment Variables Status (Live Backend Check):
               </div>
               {(['SUPER_ADMIN_EMAIL', 'ADMIN_EMAILS', 'FIRESTORE_GCP', 'API_KEY_ENCRYPTION_SECRET'] as const).map(
@@ -3734,7 +4060,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </div>
               <div>
                 <span className="text-[#667085]">Plan:</span>{' '}
-                <strong className="text-[#7C3AED]">{proofModalRequest.planName}</strong>
+                <strong className="text-[#214FD8]">{proofModalRequest.planName}</strong>
               </div>
               <div>
                 <span className="text-[#667085]">Amount:</span>{' '}
@@ -3898,7 +4224,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
 
             <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] space-y-3">
-              <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">AI & Catalog Limits</div>
+              <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">AI & Catalog Limits</div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <InputField
                   label="Monthly AI Msgs (-1 for unlimited)"
@@ -4165,16 +4491,16 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           <div className="space-y-4 text-xs">
             <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#162032] border border-[#E5E7EB] dark:border-[#263247] space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                <span className="font-bold text-sm text-[#121A2D] dark:text-[#F8FAFC]">
                   {reviewingActivation.stores?.name || `Store #${reviewingActivation.store_id.slice(0, 8)}`}
                 </span>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#7C3AED]/10 text-[#7C3AED]">
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#214FD8]/10 text-[#214FD8]">
                   {reviewingActivation.status}
                 </span>
               </div>
               <div className="text-[#667085]">
                 {language === 'ar' ? 'المالك:' : 'Owner:'}{' '}
-                <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                   {reviewingActivation.profiles?.full_name || reviewingActivation.profiles?.email}
                 </strong>{' '}
                 ({reviewingActivation.profiles?.email})
@@ -4205,13 +4531,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
 
             <div>
-              <label className="block font-semibold mb-1 text-[#172033] dark:text-[#F8FAFC]">
+              <label className="block font-semibold mb-1 text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'القرار الإداري' : 'Administrative Decision'}
               </label>
               <select
                 value={reviewActivationStatus}
                 onChange={(e) => setReviewActivationStatus(e.target.value as any)}
-                className="w-full text-xs p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC]"
+                className="w-full text-xs p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] text-[#121A2D] dark:text-[#F8FAFC]"
               >
                 <option value="APPROVED">{language === 'ar' ? 'اعتماد وتفعيل المتجر (APPROVED)' : 'Approve & Activate Store'}</option>
                 <option value="UNDER_REVIEW">{language === 'ar' ? 'قيد المراجعة والتدقيق (UNDER_REVIEW)' : 'Mark Under Review'}</option>
@@ -4250,7 +4576,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             )}
 
             <div>
-              <label className="block font-semibold mb-1 text-[#172033] dark:text-[#F8FAFC]">
+              <label className="block font-semibold mb-1 text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'ملاحظات الإدارة الخاصة (Private Admin Notes)' : 'Private Admin Notes'}
               </label>
               <textarea
@@ -4262,7 +4588,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     : 'Notes visible to merchant or audit log...'
                 }
                 rows={3}
-                className="w-full text-xs p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC]"
+                className="w-full text-xs p-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] text-[#121A2D] dark:text-[#F8FAFC]"
               />
             </div>
 

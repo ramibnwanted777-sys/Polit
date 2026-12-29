@@ -1,6 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" fill="none">
-  <!-- Matches the current MOZAIK / OrderPilot AI brand icon (Logo.tsx, violet #7C3AED). -->
-  <rect width="40" height="40" rx="10" fill="#101828"/>
-  <path d="M20 7.5C13.1 7.5 7.5 13.1 7.5 20C7.5 22.9 8.5 25.6 10.2 27.7L8.4 32.2L13.2 30.5C15.2 31.8 17.5 32.5 20 32.5C26.9 32.5 32.5 26.9 32.5 20C32.5 13.1 26.9 7.5 20 7.5Z" stroke="#7C3AED" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M15.5 20H24.5M24.5 20L20.8 16.3M24.5 20L20.8 23.7" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#121A2D"/>
+  <g transform="translate(8 15) scale(0.365)"><g fill="none" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="34" cy="40" r="22"/>
+    <circle cx="78" cy="40" r="22"/>
+    <path d="M78 62 V 86"/>
+  </g>
+  <g fill="#FFFFFF">
+    <path d="M95 29 L66 40.5 L77 45 Z"/>
+    <path d="M95 29 L78 47 L82 57.5 Z"/>
+  </g></g>
 </svg>

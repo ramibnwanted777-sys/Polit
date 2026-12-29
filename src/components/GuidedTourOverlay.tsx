@@ -73,6 +73,22 @@ export const SECTION_TOURS: Record<NavSectionId, TourStep[]> = {
       },
     },
   ],
+  order_drafts: [
+    {
+      targetSection: 'order_drafts',
+      targetSelector: '[data-tour-id="order-drafts-list"]',
+      title: {
+        ar: 'مسودات الطلبات',
+        fr: 'Brouillons de commandes',
+        en: 'Order Drafts',
+      },
+      body: {
+        ar: 'راجع المسودات القادمة من المحادثات، عدّل النواقص، ثم أكد الطلب لينتقل إلى الطلبات ويُخصم المخزون مرة واحدة.',
+        fr: 'Vérifiez les brouillons issus des conversations, corrigez les champs manquants, puis confirmez : la commande passe dans Commandes et le stock est déduit une seule fois.',
+        en: 'Review drafts from conversations, fix missing fields, then confirm: the order moves to Orders and stock is reduced once.',
+      },
+    },
+  ],
   orders: [
     {
       targetSection: 'orders',
@@ -396,7 +412,7 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#101828]/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-4"
+      className="fixed inset-0 z-50 min-h-[100dvh] w-full bg-[#121A2D]/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Guided Tour"
@@ -404,7 +420,7 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
       {spotlightRect && (
         <div
           aria-hidden="true"
-          className="fixed pointer-events-none rounded-2xl border-2 border-[#7C3AED] shadow-[0_0_0_9999px_rgba(16,24,40,0.35)] transition-all duration-200"
+          className="fixed pointer-events-none rounded-2xl border-2 border-[#214FD8] shadow-[0_0_0_9999px_rgba(16,24,40,0.35)] transition-all duration-200"
           style={{
             top: `${spotlightRect.top}px`,
             left: `${spotlightRect.left}px`,
@@ -414,9 +430,9 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
         />
       )}
 
-      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#7C3AED] rounded-[18px] p-5 shadow-2xl space-y-4">
+      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#111C2E] border-2 border-[#214FD8] rounded-[18px] p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
-          <span className="font-mono-num text-xs font-bold text-[#7C3AED]">
+          <span className="font-mono-num text-xs font-bold text-[#214FD8]">
             {language === 'ar'
               ? `الخطوة ${stepIdx + 1} من ${steps.length}`
               : `Step ${stepIdx + 1} of ${steps.length}`}
@@ -433,13 +449,13 @@ export const GuidedTourOverlay: React.FC<GuidedTourOverlayProps> = ({
 
         <div className="h-1.5 w-full rounded-full bg-[#F1F5F9] dark:bg-[#0B1220] overflow-hidden">
           <div
-            className="h-full bg-[#7C3AED] transition-all"
+            className="h-full bg-[#214FD8] transition-all"
             style={{ width: `${Math.round(((stepIdx + 1) / steps.length) * 100)}%` }}
           />
         </div>
 
         <div>
-          <h3 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h3 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {current.title[language]}
           </h3>
           <p className="text-sm text-[#667085] dark:text-[#A8B3C7] mt-1.5 leading-relaxed">

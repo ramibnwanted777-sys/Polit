@@ -62,7 +62,7 @@ const CHANNEL_CONNECTIONS_COLLECTION = 'channelConnections';
 const WEBHOOK_EVENTS_COLLECTION = 'webhookEvents';
 const WEBHOOK_DIAG_COLLECTION = 'webhookDiagnostics';
 const MESSENGER_WEBHOOK_DIAG_DOC_ID = 'messenger';
-const WEBHOOK_DIAG_MAX_ENTRIES = 12;
+const WEBHOOK_DIAG_MAX_ENTRIES = 40;
 
 export type MessengerWebhookDiagStage =
   | 'verify_ok'
@@ -73,20 +73,28 @@ export type MessengerWebhookDiagStage =
   | 'duplicate_event'
   | 'ignored_no_message'
   | 'message_stored_and_replied'
+  | 'message_stored_reply_queued'
   | 'message_stored_ai_skipped'
   | 'message_stored_error'
-  | 'processing_exception';
+  | 'processing_exception'
+  | 'reply_task_done'
+  | 'reply_task_skipped'
+  | 'reply_task_error';
 
 export interface MessengerWebhookDiagEntry {
   at: string;
   stage: MessengerWebhookDiagStage;
   signatureValid: boolean;
   pageIds: string[];
+  businessIds?: string[];
   events?: number;
   processedMessages?: number;
   aiRepliesSent?: number;
   aiRepliesSkipped?: number;
   error?: string;
+  conversationId?: string;
+  note?: string;
+  provider?: string;
 }
 
 // Stores the last few webhook deliveries for the Messenger channel so a store
@@ -104,7 +112,11 @@ export async function appendMessengerWebhookDiag(
       ...entry,
       at: new Date().toISOString(),
       pageIds: Array.isArray(entry.pageIds) ? entry.pageIds.slice(0, 5) : [],
+      businessIds: Array.isArray(entry.businessIds) ? entry.businessIds.slice(0, 5) : undefined,
       error: entry.error ? entry.error.slice(0, 300) : undefined,
+      note: entry.note ? entry.note.slice(0, 300) : undefined,
+      conversationId: entry.conversationId ? entry.conversationId.slice(0, 160) : undefined,
+      provider: entry.provider ? entry.provider.slice(0, 80) : undefined,
     };
     const events = [next, ...(Array.isArray(existing?.events) ? existing!.events : [])].slice(
       0,
@@ -128,6 +140,44 @@ export async function getMessengerWebhookDiag(): Promise<MessengerWebhookDiagEnt
   }
 }
 
+// One diagnostics document is shared by every store, so each store must only
+// see events that belong to it: its own mapped deliveries (by businessId, or
+// legacy events by linked Page ID) plus app-level verification/signature logs
+// and unmapped-Page events (no store owns them).
+export function filterMessengerWebhookDiagForStore(
+  events: MessengerWebhookDiagEntry[],
+  businessId: string,
+  pageId: string
+): MessengerWebhookDiagEntry[] {
+  return events.filter((event) => {
+    if (Array.isArray(event.businessIds) && event.businessIds.length > 0) {
+      return event.businessIds.includes(businessId);
+    }
+    const ids = Array.isArray(event.pageIds)
+      ? event.pageIds.filter((id) => id && id !== '0')
+      : [];
+    if (ids.length === 0) return true;
+    if (pageId && ids.includes(pageId)) return true;
+    return event.stage === 'unmapped_page';
+  });
+}
+
+export async function pruneMessengerWebhookDiag(
+  shouldRemove: (entry: MessengerWebhookDiagEntry) => boolean
+): Promise<number> {
+  const existing = await getServerDoc<{ events?: MessengerWebhookDiagEntry[] }>(
+    WEBHOOK_DIAG_COLLECTION,
+    MESSENGER_WEBHOOK_DIAG_DOC_ID
+  );
+  const events = Array.isArray(existing?.events) ? existing!.events : [];
+  const kept = events.filter((entry) => !shouldRemove(entry));
+  const removed = events.length - kept.length;
+  if (removed > 0) {
+    await setServerDoc(WEBHOOK_DIAG_COLLECTION, MESSENGER_WEBHOOK_DIAG_DOC_ID, { events: kept });
+  }
+  return removed;
+}
+
 function connectionDocId(businessId: string, channel: ChannelType): string {
   return `${businessId.trim()}:${channel}`;
 }
@@ -138,6 +188,8 @@ async function getMetaGraphVersion(): Promise<string> {
 }
 
 export function resetChannelStoresForTest(): void {
+  channelConnectionCache.clear();
+  channelCredsCache.clear();
   resetInMemoryServerStoreForTest();
 }
 
@@ -244,6 +296,13 @@ export async function saveChannelCredentials(
   };
 
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), record);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  channelConnectionCache.set(`${gen}:${connectionDocId(businessId, channel)}`, { expiresAt: Date.now() + 60_000, data: record });
+  for (const k of channelCredsCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelCredsCache.delete(k);
+    }
+  }
   return record;
 }
 
@@ -252,20 +311,37 @@ export async function disconnectChannelCredentials(
   channel: ChannelType
 ): Promise<void> {
   await deleteServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel));
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
+  for (const k of channelCredsCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelCredsCache.delete(k);
+    }
+  }
 }
+
+const channelConnectionCache = new Map<string, { expiresAt: number; data: StoredChannelConnection | undefined }>();
+const CHANNEL_CONN_CACHE_TTL_MS = 60_000;
 
 export async function getChannelConnectionRecord(
   businessId: string,
   channel: ChannelType
 ): Promise<StoredChannelConnection | undefined> {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const key = `${gen}:${connectionDocId(businessId, channel)}`;
+  const cached = channelConnectionCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
   const record = await getServerDoc<StoredChannelConnection>(
     CHANNEL_CONNECTIONS_COLLECTION,
     connectionDocId(businessId, channel)
   );
-  if (!record || record.businessId !== businessId || record.channel !== channel) {
-    return undefined;
-  }
-  return record;
+  const data =
+    record && record.businessId === businessId && record.channel === channel ? record : undefined;
+  channelConnectionCache.set(key, { expiresAt: Date.now() + CHANNEL_CONN_CACHE_TTL_MS, data });
+  return data;
 }
 
 export async function findConnectionByPageId(
@@ -275,6 +351,18 @@ export async function findConnectionByPageId(
   const cleanId = pageOrPhoneId.trim();
   if (!cleanId) return undefined;
   const rows = await listServerCollection<StoredChannelConnection>(CHANNEL_CONNECTIONS_COLLECTION);
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  // Warm the per-connection cache from the list so the same request does not
+  // read the connection document again with a separate GET.
+  for (const row of rows) {
+    const conn = row.data;
+    if (conn?.businessId && conn?.channel) {
+      channelConnectionCache.set(`${gen}:${connectionDocId(conn.businessId, conn.channel)}`, {
+        expiresAt: Date.now() + CHANNEL_CONN_CACHE_TTL_MS,
+        data: conn,
+      });
+    }
+  }
   for (const row of rows) {
     const conn = row.data;
     if (conn.channel === channel && conn.pageOrPhoneId === cleanId) {
@@ -294,6 +382,11 @@ export async function setChannelAiAutoReply(
   conn.aiAutoReplyEnabled = enabled;
   conn.updatedAt = new Date().toISOString();
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), conn);
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
   return conn;
 }
 
@@ -316,6 +409,11 @@ export async function updateChannelHealth(
   conn.lastCheckedAt = new Date().toISOString();
   conn.updatedAt = conn.lastCheckedAt;
   await setServerDoc(CHANNEL_CONNECTIONS_COLLECTION, connectionDocId(businessId, channel), conn);
+  for (const k of channelConnectionCache.keys()) {
+    if (k.endsWith(':' + connectionDocId(businessId, channel)) || k === connectionDocId(businessId, channel)) {
+      channelConnectionCache.delete(k);
+    }
+  }
 }
 
 export async function getSanitizedChannelStatus(
@@ -364,23 +462,35 @@ export async function listSanitizedChannelStatuses(
   return Promise.all(channels.map((ch) => getSanitizedChannelStatus(businessId, ch)));
 }
 
+const channelCredsCache = new Map<string, { expiresAt: number; data: ChannelCredentialConfig | undefined }>();
+
 export async function getChannelCredentials(
   businessId: string,
   channel: ChannelType
 ): Promise<ChannelCredentialConfig | undefined> {
+  const gen = (globalThis as any).__opStoreGeneration || 0;
+  const key = `${gen}:${connectionDocId(businessId, channel)}`;
+  const cached = channelCredsCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
   const conn = await getChannelConnectionRecord(businessId, channel);
-  if (!conn) return undefined;
+  if (!conn) {
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data: undefined });
+    return undefined;
+  }
   try {
     const accessToken = await decryptSecret(conn.encryptedAccessToken);
     const appSecret = conn.encryptedAppSecret
       ? await decryptSecret(conn.encryptedAppSecret)
       : undefined;
-    return {
+    const data = {
       accessToken,
       pageOrPhoneId: conn.pageOrPhoneId,
       appSecret,
     };
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data });
+    return data;
   } catch {
+    channelCredsCache.set(key, { expiresAt: Date.now() + 60_000, data: undefined });
     return undefined;
   }
 }
@@ -914,6 +1024,7 @@ export async function sendMessengerImageMessage(params: {
             },
           },
         }),
+        signal: AbortSignal.timeout(15000),
       }
     );
     const data = (await res.json().catch(() => ({}))) as {
@@ -981,6 +1092,7 @@ export async function sendOfficialChannelMessage(params: {
         Authorization: `Bearer ${creds.accessToken.trim()}`,
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
 
     const data = (await res.json().catch(() => ({}))) as {

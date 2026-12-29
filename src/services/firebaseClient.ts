@@ -775,6 +775,9 @@ export async function loadBusinessWorkspaceExtrasFromFirestore(
       dailyMessageLimit: Number(data.dailyMessageLimit) || 100,
       maxTurns: Number(data.maxTurns) || 15,
       requireHumanApproval: data.requireHumanApproval !== false,
+      autoConfirmOrders: Boolean(data.autoConfirmOrders),
+      autoConfirmMaxQuantity: Number(data.autoConfirmMaxQuantity) || 10,
+      autoConfirmMaxTotal: Number(data.autoConfirmMaxTotal) || 50000,
       recommendProducts: data.recommendProducts !== false,
       maxRecommendations: Number(data.maxRecommendations) || 3,
       showProductPrices: data.showProductPrices !== false,
@@ -2589,7 +2592,7 @@ export async function loadGeminiChatsFromFirestore(
           id: String(data.id || d.id),
           userId: String(data.userId || uid),
           title: String(data.title || 'Conversation'),
-          model: String(data.model || 'gemini-4-hydrogen'),
+          model: String(data.model || 'gemini-2.5-flash'),
           roleId: String(data.roleId || 'ecommerce_assistant'),
           systemInstruction: String(data.systemInstruction || ''),
           messages: rawMessages.map((m) => ({

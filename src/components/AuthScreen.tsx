@@ -370,7 +370,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={() => onChangeLanguage(lng)}
                 className={`px-2 py-1 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                   language === lng
-                    ? 'bg-white dark:bg-[#0B1220] text-[#172033] dark:text-white shadow-xs'
+                    ? 'bg-white dark:bg-[#0B1220] text-[#121A2D] dark:text-white shadow-xs'
                     : 'text-[#667085] dark:text-[#A8B3C7]'
                 }`}
               >
@@ -382,7 +382,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             type="button"
             onClick={onToggleTheme}
             aria-label={t.topbar.theme}
-            className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -392,13 +392,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       {/* Main Split Grid */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         <div className="lg:col-span-6 space-y-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#7C3AED]/10 text-xs font-semibold text-[#7C3AED]">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#214FD8]/10 text-xs font-semibold text-[#214FD8]">
             <span>OrderPilot AI</span>
             <span>•</span>
             <span>{isAr ? 'مساعد التجارة الإلكترونية' : isFr ? 'Assistant E-commerce IA' : 'AI Commerce Workspace'}</span>
           </div>
 
-          <h1 className="text-3xl sm:text-4xl font-bold text-[#172033] dark:text-[#F8FAFC] leading-tight [text-wrap:balance]">
+          <h1 className="text-3xl sm:text-4xl font-bold text-[#121A2D] dark:text-[#F8FAFC] leading-tight [text-wrap:balance]">
             {t.auth.title}
           </h1>
           <p className="text-base text-[#667085] dark:text-[#A8B3C7] leading-relaxed">
@@ -407,8 +407,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
             <Card padding="sm">
-              <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
-                <MessageSquareText className="w-4 h-4 text-[#7C3AED] shrink-0" />
+              <div className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                <MessageSquareText className="w-4 h-4 text-[#214FD8] shrink-0" />
                 <span>{featureOneTitle}</span>
               </div>
               <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1.5 leading-relaxed">
@@ -417,7 +417,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </Card>
 
             <Card padding="sm">
-              <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
+              <div className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-[#00C48C] shrink-0" />
                 <span>{featureTwoTitle}</span>
               </div>
@@ -449,7 +449,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   }}
                   className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                     tab === item.id
-                      ? 'bg-white dark:bg-[#111C2E] text-[#172033] dark:text-[#F8FAFC] shadow-xs'
+                      ? 'bg-white dark:bg-[#111C2E] text-[#121A2D] dark:text-[#F8FAFC] shadow-xs'
                       : 'text-[#667085] dark:text-[#A8B3C7]'
                   }`}
                 >
@@ -465,18 +465,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 type="checkbox"
                 checked={agreedToPrivacy}
                 onChange={(e) => setAgreedToPrivacy(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#7C3AED] focus:ring-[#7C3AED] cursor-pointer"
+                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#214FD8] focus:ring-[#214FD8] cursor-pointer"
               />
               <label htmlFor="auth-privacy-agree" className="text-xs text-[#344054] dark:text-[#CBD5E1] leading-relaxed cursor-pointer">
                 {isAr ? 'أوافق على ' : isFr ? 'J’accepte ' : 'I agree to the '}
                 <a
-                  href="/privacy-policy.html"
+                  href="/privacy"
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => e.stopPropagation()}
-                  className="text-[#7C3AED] font-semibold underline"
+                  className="text-[#214FD8] font-semibold underline"
                 >
                   {isAr ? 'سياسة الخصوصية' : isFr ? 'la politique de confidentialité' : 'Privacy Policy'}
+                </a>
+                {isAr ? ' و' : isFr ? ' et les ' : ' and the '}
+                <a
+                  href="/terms"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-[#214FD8] font-semibold underline"
+                >
+                  {isAr ? 'شروط الاستخدام' : isFr ? 'conditions d’utilisation' : 'Terms of Use'}
                 </a>
                 {isAr ? ' قبل إنشاء الحساب أو تسجيل الدخول.' : isFr ? ' avant de créer un compte ou de vous connecter.' : ' before creating an account or signing in.'}
               </label>
@@ -558,7 +568,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   type="button"
                   onClick={() => void handleResendVerification()}
                   disabled={loading}
-                  className="text-xs text-[#7C3AED] hover:underline font-semibold cursor-pointer"
+                  className="text-xs text-[#214FD8] hover:underline font-semibold cursor-pointer"
                 >
                   {isAr
                     ? 'إعادة إرسال رابط التأكيد'

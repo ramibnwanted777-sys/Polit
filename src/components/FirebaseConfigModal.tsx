@@ -106,9 +106,9 @@ export const FirebaseConfigModal: React.FC<FirebaseConfigModalProps> = ({
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={handleSave} className="space-y-4">
-        <div className="p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#1E293B] text-xs space-y-1">
-          <div className="font-bold flex items-center gap-1.5 text-[#172033] dark:text-[#F8FAFC]">
-            <Flame className="w-4 h-4 text-[#7C3AED]" />
+        <div className="p-3 rounded-xl bg-[#EEF3FF] dark:bg-[#1E293B] text-xs space-y-1">
+          <div className="font-bold flex items-center gap-1.5 text-[#121A2D] dark:text-[#F8FAFC]">
+            <Flame className="w-4 h-4 text-[#214FD8]" />
             <span>
               {L('المشروع المعتمد:', 'Projet attendu :', 'Expected Project:')} {EXPECTED_FIREBASE_PROJECT_ID}
             </span>
@@ -137,7 +137,7 @@ export const FirebaseConfigModal: React.FC<FirebaseConfigModalProps> = ({
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+          <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
             {L(
               'لصق كود firebaseConfig من لوحة تحكم Firebase (اختياري)',
               'Coller l’extrait firebaseConfig de la console Firebase (optionnel)',

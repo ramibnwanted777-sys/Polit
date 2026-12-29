@@ -202,8 +202,8 @@ export const FirebaseDiagnosticsCard: React.FC<FirebaseDiagnosticsCardProps> = (
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Flame className="w-5 h-5 text-[#7C3AED]" />
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <Flame className="w-5 h-5 text-[#214FD8]" />
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {L(
                 'تشخيص مصادقة Firebase و Firestore على الخادم',
                 'Diagnostic Firebase Auth et Firestore côté serveur',

@@ -45,13 +45,13 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
     },
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420" width="800" height="420">
   <g id="layer_background" data-layer-name="الخلفية">
-    <rect x="0" y="0" width="800" height="420" rx="28" fill="#101828" />
+    <rect x="0" y="0" width="800" height="420" rx="28" fill="#121A2D" />
     <rect x="20" y="20" width="760" height="380" rx="20" fill="none" stroke="#263247" stroke-width="2" />
   </g>
   <g id="layer_accents" data-layer-name="الأشكال الزخرفية">
-    <circle cx="670" cy="110" r="95" fill="#2563EB" opacity="0.22" />
-    <circle cx="700" cy="310" r="65" fill="#3485E4" opacity="0.25" />
-    <rect x="64" y="280" width="210" height="54" rx="14" fill="#2563EB" />
+    <circle cx="670" cy="110" r="95" fill="#214FD8" opacity="0.22" />
+    <circle cx="700" cy="310" r="65" fill="#214FD8" opacity="0.25" />
+    <rect x="64" y="280" width="210" height="54" rx="14" fill="#214FD8" />
   </g>
   <g id="layer_badge" data-layer-name="شارة العرض">
     <rect x="64" y="64" width="168" height="38" rx="19" fill="#16A36A" />
@@ -78,7 +78,7 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
     },
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
   <g id="layer_base" data-layer-name="القاعدة الدائرية">
-    <circle cx="200" cy="200" r="176" fill="#2563EB" />
+    <circle cx="200" cy="200" r="176" fill="#214FD8" />
   </g>
   <g id="layer_ring" data-layer-name="الإطار الداخلي">
     <circle cx="200" cy="200" r="154" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-dasharray="14 10" />
@@ -107,15 +107,15 @@ export const STARTER_SVG_TEMPLATES: StarterSvgTemplate[] = [
     <rect x="16" y="16" width="468" height="468" rx="36" fill="#F8FAFC" stroke="#E5E7EB" stroke-width="4" />
   </g>
   <g id="layer_product_art" data-layer-name="رسم المنتج">
-    <rect x="125" y="96" width="250" height="210" rx="28" fill="#101828" />
-    <path d="M195 160 L250 132 L305 160 L305 246 L195 246 Z" fill="#3485E4" />
+    <rect x="125" y="96" width="250" height="210" rx="28" fill="#121A2D" />
+    <path d="M195 160 L250 132 L305 160 L305 246 L195 246 Z" fill="#214FD8" />
   </g>
   <g id="layer_price_pill" data-layer-name="بطاقة السعر">
     <rect x="150" y="330" width="200" height="46" rx="14" fill="#16A36A" />
     <text x="250" y="360" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700" fill="#FFFFFF">4,900 DZD</text>
   </g>
   <g id="layer_caption" data-layer-name="اسم المنتج">
-    <text x="250" y="425" text-anchor="middle" font-family="Cairo, sans-serif" font-size="28" font-weight="700" fill="#172033">حقيبة جلدية كلاسيكية</text>
+    <text x="250" y="425" text-anchor="middle" font-family="Cairo, sans-serif" font-size="28" font-weight="700" fill="#121A2D">حقيبة جلدية كلاسيكية</text>
   </g>
 </svg>`,
   },
@@ -230,8 +230,8 @@ function parseLayerXml(rawOuterXml: string, fallbackIndex: number): SvgLayerNode
     id,
     label,
     visible,
-    primaryFill: fillMatch && fillMatch[1] !== 'none' ? fillMatch[1] : '#2563EB',
-    primaryStroke: strokeMatch && strokeMatch[1] !== 'none' ? strokeMatch[1] : '#101828',
+    primaryFill: fillMatch && fillMatch[1] !== 'none' ? fillMatch[1] : '#214FD8',
+    primaryStroke: strokeMatch && strokeMatch[1] !== 'none' ? strokeMatch[1] : '#121A2D',
     texts,
     rawOuterXml,
   };

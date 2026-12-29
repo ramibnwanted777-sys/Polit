@@ -1,4 +1,4 @@
-import { isModelAllowedFree } from '../shared/aiRouter';
+import { isModelAllowedFree, type ProviderErrorClass } from '../shared/aiRouter';
 import type { AiProviderId } from '../shared/types';
 import { getBusinessProviderKey, saveBusinessProviderKey } from './cryptoVault';
 import { deleteServerDoc, getServerDoc, listServerCollection, setServerDoc } from './firestoreRest';
@@ -15,7 +15,7 @@ export type BusinessAiProviderId =
 
 export const BUSINESS_AI_DEFAULT_MODELS: Record<BusinessAiProviderId, string> = {
   openrouter: 'openrouter/free',
-  groq: 'llama-3.3-70b-versatile',
+  groq: 'openai/gpt-oss-120b',
   deepseek: 'deepseek-chat',
   nvidia: 'meta/llama-3.3-70b-instruct',
   custom: '',
@@ -183,6 +183,7 @@ export async function runAssignedBusinessAiChat(params: {
   model?: string;
   totalTokens?: number;
   error?: string;
+  errorClass?: ProviderErrorClass;
 }> {
   const assignment = await getBusinessAiAssignment(params.businessId).catch(() => undefined);
   if (!assignment || !assignment.enabled) {
@@ -226,5 +227,6 @@ export async function runAssignedBusinessAiChat(params: {
     providerId: assignment.providerId,
     model: result.model || assignment.model,
     error: result.errorMessage || 'Assigned account AI provider failed.',
+    errorClass: result.errorClass,
   };
 }

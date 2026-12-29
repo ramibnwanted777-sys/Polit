@@ -310,7 +310,7 @@ export function renderOAuthCallbackHtml(
   return `<!doctype html>
 <html>
   <head><meta charset="utf-8" /><title>Meta OAuth Callback</title></head>
-  <body style="font-family: system-ui, sans-serif; padding: 24px; color: #172033;">
+  <body style="font-family: system-ui, sans-serif; padding: 24px; color: #121A2D;">
     <script>
       (function () {
         var msg = ${safeJson};

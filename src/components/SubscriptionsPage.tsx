@@ -22,7 +22,7 @@ import type {
 } from '../shared/types';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import { getTranslations } from '../shared/i18n';
-import { evaluateResourceUsageThreshold } from '../shared/aiRouter';
+import { ADMIN_BYPASS_PLAN_ID, evaluateResourceUsageThreshold } from '../shared/aiRouter';
 import {
   auth,
   cancelBusinessSubscriptionInFirestore,
@@ -30,7 +30,6 @@ import {
   getDefaultSubscriptionPlans,
   getFirebaseAuthHeaders,
   loadBusinessPaymentRequestsFromFirestore,
-  loadBusinessSubscriptionFromFirestore,
   loadPlatformSubscriptionSettingsFromFirestore,
   loadSubscriptionHistoryFromFirestore,
   loadSubscriptionPlansFromFirestore,
@@ -170,23 +169,17 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         });
       }
       if (currentUser && isCloudAuth) {
-        const [subState, reqsList, fsHistory] = await Promise.all([
-          loadBusinessSubscriptionFromFirestore(workspace.business.id, {
-            ownerId: workspace.business.ownerId,
-            businessName: workspace.business.name,
-            ownerEmail: currentUser.email || workspace.subscription.billingEmail,
-          }).catch(() => null),
+        const [reqsList, fsHistory] = await Promise.all([
           loadBusinessPaymentRequestsFromFirestore(currentUser.uid, workspace.business.id).catch(
             () => []
           ),
           loadSubscriptionHistoryFromFirestore(workspace.business.id).catch(() => []),
         ]);
-        if (subState?.subscription) {
-          setLiveSub(subState.subscription);
-          setDaysRemaining(subState.daysRemaining);
-        } else if (apiSubRes?.subscription) {
-          setLiveSub(apiSubRes.subscription);
-          setDaysRemaining(apiSubRes.daysRemaining ?? null);
+        // Server is the only source of truth for subscription status.
+        const serverSub = (apiSubRes?.subscription as BusinessSubscriptionRecord | undefined) || null;
+        if (serverSub) {
+          setLiveSub(serverSub);
+          setDaysRemaining(apiSubRes?.daysRemaining ?? null);
         }
         setPaymentRequests(reqsList);
         const serverHist = Array.isArray(apiSubRes?.history)
@@ -481,6 +474,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const currentPlanId = liveSub?.planId || workspace.subscription.plan;
   const subStatus = (liveSub?.status || workspace.subscription.status || 'pending_payment').toLowerCase();
+  const isAdminPlan = (liveSub?.planId || '') === ADMIN_BYPASS_PLAN_ID;
   const isExpired = liveSub
     ? Date.now() > new Date(liveSub.expiresAt).getTime() ||
       subStatus === 'expired' ||
@@ -552,7 +546,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {t.nav.subscriptions}
             </h1>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -585,13 +579,29 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         </div>
       )}
 
+      {/* Admin No-Payment Notice */}
+      {isAdminPlan && (
+        <div className="p-4 rounded-2xl border border-[#16A36A]/40 bg-[#ECFDF5] dark:bg-[#0E2A22] text-xs">
+          <div className="font-bold text-[#166534] dark:text-[#86EFAC]">
+            {language === 'ar'
+              ? 'حساب إدارة: الاشتراك مجاني وبدون دفع'
+              : 'Admin account: subscription is free, no payment needed'}
+          </div>
+          <div className="text-[#166534]/80 dark:text-[#A7F3D0] mt-0.5">
+            {language === 'ar'
+              ? 'كل الميزات والحدود مفتوحة تلقائياً لحساب الإدارة. لا تحتاج إلى اختيار باقة أو إرسال إثبات دفع.'
+              : 'All features and quotas are unlocked automatically for admin accounts. You do not need to choose a plan or send payment proof.'}
+          </div>
+        </div>
+      )}
+
       {/* Pending Payment Notice */}
-      {subStatus === 'pending_payment' && (
-        <div className="p-4 rounded-2xl border border-[#3485E4]/40 bg-[#F5F3FF] dark:bg-[#12233B] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      {!isAdminPlan && subStatus === 'pending_payment' && (
+        <div className="p-4 rounded-2xl border border-[#214FD8]/40 bg-[#EEF3FF] dark:bg-[#12233B] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-3">
-            <Clock className="w-5 h-5 text-[#3485E4] shrink-0" />
+            <Clock className="w-5 h-5 text-[#214FD8] shrink-0" />
             <div>
-              <div className="font-bold text-[#6D28D9] dark:text-[#93C5FD]">
+              <div className="font-bold text-[#1B41B8] dark:text-[#93C5FD]">
                 {language === 'ar' ? 'الاشتراك بانتظار الدفع' : 'Subscription Pending Payment'}
               </div>
               <div className="text-[#1E40AF] dark:text-[#BFDBFE] mt-0.5">
@@ -608,13 +618,13 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       <Card padding="md" data-tour-id="subscription-status">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#7C3AED]/10 text-[#7C3AED] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#214FD8]/10 text-[#214FD8] flex items-center justify-center shrink-0">
               <CreditCard className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'الباقة الحالية:' : 'Current Plan:'}{' '}
-                <span className="text-[#7C3AED]">
+                <span className="text-[#214FD8]">
                   {liveSub?.planName || workspace.subscription.plan.toUpperCase()}
                 </span>
               </div>
@@ -682,7 +692,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 {language === 'ar' ? 'تواصل مع الدعم' : 'Support'}
               </Button>
             )}
-            {liveSub && subStatus !== 'cancelled' && subStatus !== 'pending_payment' && (
+            {!isAdminPlan && liveSub && subStatus !== 'cancelled' && subStatus !== 'pending_payment' && (
               <Button
                 size="sm"
                 variant="outline"
@@ -692,19 +702,21 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 {language === 'ar' ? 'إلغاء الاشتراك' : 'Cancel Plan'}
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                const defaultPlan =
-                  livePlans.find((p) => p.priceMonthly > 0) || livePlans[0] || null;
-                setSelectedPlanForPayment(defaultPlan);
-                setPaymentCycle(displayCycle);
-                setPaymentModalOpen(true);
-              }}
-            >
-              {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
-            </Button>
+            {!isAdminPlan && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const defaultPlan =
+                    livePlans.find((p) => p.priceMonthly > 0) || livePlans[0] || null;
+                  setSelectedPlanForPayment(defaultPlan);
+                  setPaymentCycle(displayCycle);
+                  setPaymentModalOpen(true);
+                }}
+              >
+                {language === 'ar' ? 'ترقية / تجديد الاشتراك' : 'Upgrade / Renew'}
+              </Button>
+            )}
           </div>
         </div>
       </Card>
@@ -713,7 +725,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       <Card padding="md" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'استهلاك موارد الباقة والحدود' : 'Plan Resource Usage & Quotas'}
             </h3>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -757,7 +769,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2"
             >
               <div className="flex items-center justify-between text-xs gap-1">
-                <span className="font-semibold text-[#172033] dark:text-[#F8FAFC] truncate">
+                <span className="font-semibold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                   {m.label}
                 </span>
                 <span className="font-mono-num font-bold text-[#667085] dark:text-[#A8B3C7] shrink-0">
@@ -770,7 +782,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     m.eval.level === 'critical_95'
                       ? 'bg-[#E5484D]'
                       : m.eval.level === 'high_85'
-                      ? 'bg-[#7C3AED]'
+                      ? 'bg-[#214FD8]'
                       : m.eval.level === 'warning_70'
                       ? 'bg-[#F5A623]'
                       : 'bg-[#16A36A]'
@@ -787,7 +799,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     : `${m.eval.percent}%`}
                 </span>
                 {m.eval.level !== 'ok' && (
-                  <span className="font-semibold text-[#7C3AED]">
+                  <span className="font-semibold text-[#214FD8]">
                     {m.eval.level === 'critical_95'
                       ? '≥95%'
                       : m.eval.level === 'high_85'
@@ -805,7 +817,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'باقات الاشتراك المتاحة' : 'Available Subscription Plans'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -821,7 +833,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               onClick={() => setDisplayCycle('monthly')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                 displayCycle === 'monthly'
-                  ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                  ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                   : 'text-[#667085] dark:text-[#A8B3C7]'
               }`}
             >
@@ -832,7 +844,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               onClick={() => setDisplayCycle('yearly')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                 displayCycle === 'yearly'
-                  ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                  ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                   : 'text-[#667085] dark:text-[#A8B3C7]'
               }`}
             >
@@ -859,23 +871,23 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 key={p.id}
                 padding="md"
                 className={`flex flex-col justify-between space-y-4 ${
-                  p.isPopular ? 'border-[#7C3AED]' : ''
+                  p.isPopular ? 'border-[#214FD8]' : ''
                 }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {p.name}
                     </span>
                     {p.isPopular && (
-                      <span className="text-[11px] font-bold text-[#7C3AED]">
+                      <span className="text-[11px] font-bold text-[#214FD8]">
                         {language === 'ar' ? 'الأكثر طلباً' : 'Popular'}
                       </span>
                     )}
                   </div>
 
                   <div>
-                    <div className="font-mono-num text-2xl font-bold text-[#7C3AED]">
+                    <div className="font-mono-num text-2xl font-bold text-[#214FD8]">
                       {amount.toLocaleString()}{' '}
                       <span className="text-xs font-semibold text-[#667085] dark:text-[#A8B3C7]">
                         {p.currency || 'DZD'} / {periodLabel}
@@ -890,7 +902,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   <div className="pt-2.5 border-t border-[#E5E7EB] dark:border-[#263247] space-y-1.5 text-xs text-[#667085] dark:text-[#A8B3C7]">
                     <div className="flex items-center justify-between">
                       <span>{language === 'ar' ? 'رسائل الذكاء/شهر:' : 'AI Msgs / mo:'}</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.aiLimits?.messagesPerMonth === -1
                           ? language === 'ar'
                             ? 'غير محدود'
@@ -900,7 +912,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     </div>
                     <div className="flex items-center justify-between">
                       <span>{language === 'ar' ? 'الحد اليومي:' : 'Daily Cap:'}</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.aiLimits?.dailyUsageLimit === -1
                           ? language === 'ar'
                             ? 'غير محدود'
@@ -910,7 +922,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     </div>
                     <div className="flex items-center justify-between">
                       <span>{language === 'ar' ? 'المنتجات:' : 'Products:'}</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.productLimit === -1
                           ? language === 'ar'
                             ? 'غير محدود'
@@ -920,7 +932,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     </div>
                     <div className="flex items-center justify-between">
                       <span>{language === 'ar' ? 'أعضاء الفريق:' : 'Team Seats:'}</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.teamMemberLimit === -1
                           ? language === 'ar'
                             ? 'غير محدود'
@@ -930,31 +942,33 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     </div>
                     <div className="flex items-center justify-between">
                       <span>{language === 'ar' ? 'القنوات:' : 'Channels:'}</span>
-                      <strong className="font-mono-num text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="font-mono-num text-[#121A2D] dark:text-[#F8FAFC]">
                         {p.channelLimit ?? 1}
                       </strong>
                     </div>
                   </div>
                 </div>
 
-                <Button
-                  size="sm"
-                  variant={isCurrent ? 'secondary' : p.isPopular ? 'primary' : 'outline'}
-                  disabled={isCurrent}
-                  onClick={() => {
-                    setSelectedPlanForPayment(p);
-                    setPaymentCycle(displayCycle);
-                    setPaymentModalOpen(true);
-                  }}
-                >
-                  {isCurrent
-                    ? language === 'ar'
-                      ? 'باقتك الحالية'
-                      : 'Current Plan'
-                    : language === 'ar'
-                    ? 'اختيار وتقديم الدفع'
-                    : 'Select & Subscribe'}
-                </Button>
+                {!isAdminPlan && (
+                  <Button
+                    size="sm"
+                    variant={isCurrent ? 'secondary' : p.isPopular ? 'primary' : 'outline'}
+                    disabled={isCurrent}
+                    onClick={() => {
+                      setSelectedPlanForPayment(p);
+                      setPaymentCycle(displayCycle);
+                      setPaymentModalOpen(true);
+                    }}
+                  >
+                    {isCurrent
+                      ? language === 'ar'
+                        ? 'باقتك الحالية'
+                        : 'Current Plan'
+                      : language === 'ar'
+                      ? 'اختيار وتقديم الدفع'
+                      : 'Select & Subscribe'}
+                  </Button>
+                )}
               </Card>
             );
           })}
@@ -963,7 +977,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
       {/* Payment Requests & Invoices History */}
       <div className="space-y-3">
-        <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+        <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
           {language === 'ar' ? 'سجل طلبات الدفع والتحويل' : 'Payment Requests & Invoices'}
         </h3>
         {paymentRequests.length === 0 ? (
@@ -981,10 +995,10 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               >
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {req.planName} ({req.billingCycle})
                     </span>
-                    <span className="font-mono-num text-[#7C3AED] font-bold">
+                    <span className="font-mono-num text-[#214FD8] font-bold">
                       {req.amount.toLocaleString()} {req.currency}
                     </span>
                   </div>
@@ -993,7 +1007,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                     {new Date(req.createdAt).toLocaleDateString()}
                   </div>
                   {req.adminNotes && (
-                    <div className="text-[11px] text-[#3485E4] font-medium">
+                    <div className="text-[11px] text-[#214FD8] font-medium">
                       {req.adminNotes}
                     </div>
                   )}
@@ -1020,7 +1034,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
       {/* Subscription History Ledger */}
       <div className="space-y-3">
-        <h3 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] flex items-center gap-1.5">
+        <h3 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] flex items-center gap-1.5">
           <History className="w-4 h-4 text-[#667085]" />
           <span>{language === 'ar' ? 'سجل تغييرات الاشتراك' : 'Subscription Activity History'}</span>
         </h3>
@@ -1038,9 +1052,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
                 <div>
-                  <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                     {item.planName} —{' '}
-                    <span className="uppercase text-[11px] text-[#7C3AED]">
+                    <span className="uppercase text-[11px] text-[#214FD8]">
                       {item.eventType.replace(/_/g, ' ')}
                     </span>
                   </div>
@@ -1052,7 +1066,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-[#667085] font-mono-num shrink-0">
                   {typeof item.amount === 'number' && item.amount > 0 && (
-                    <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {item.amount.toLocaleString()} {item.currency || 'DZD'}
                     </span>
                   )}
@@ -1150,7 +1164,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 <span className="text-[#667085] dark:text-[#A8B3C7]">
                   {language === 'ar' ? 'المبلغ المستحق للدفع:' : 'Total Payable Amount:'}
                 </span>
-                <div className="text-lg font-bold font-mono-num text-[#7C3AED]">
+                <div className="text-lg font-bold font-mono-num text-[#214FD8]">
                   {(paymentCycle === 'yearly'
                     ? selectedPlanForPayment?.priceYearly ?? 0
                     : selectedPlanForPayment?.priceMonthly ?? 0
@@ -1163,8 +1177,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
               </span>
             </div>
 
-            <div className="p-3.5 rounded-xl border border-[#3485E4]/30 bg-[#3485E4]/5 text-xs space-y-2 text-[#172033] dark:text-[#F8FAFC]">
-              <div className="font-bold flex items-center justify-between gap-2 text-[#3485E4]">
+            <div className="p-3.5 rounded-xl border border-[#214FD8]/30 bg-[#214FD8]/5 text-xs space-y-2 text-[#121A2D] dark:text-[#F8FAFC]">
+              <div className="font-bold flex items-center justify-between gap-2 text-[#214FD8]">
                 <span className="flex items-center gap-1.5">
                   <CreditCard className="w-4 h-4" />
                   <span>
@@ -1175,7 +1189,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                       : 'Official Admin Payment Instructions'}
                   </span>
                 </span>
-                <span className="text-[10px] font-mono-num px-2 py-0.5 rounded bg-[#3485E4]/15">
+                <span className="text-[10px] font-mono-num px-2 py-0.5 rounded bg-[#214FD8]/15">
                   {paymentInstructions?.reviewTimeNotice || '24-48h'}
                 </span>
               </div>
@@ -1185,7 +1199,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   {paymentInstructions.beneficiaryName && (
                     <div>
                       {language === 'ar' ? 'المستفيد:' : 'Beneficiary:'}{' '}
-                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                         {paymentInstructions.beneficiaryName}
                       </strong>
                     </div>
@@ -1193,7 +1207,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   {paymentInstructions.ripBaridiMob && (
                     <div className="font-mono-num">
                       RIP BaridiMob:{' '}
-                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                         {paymentInstructions.ripBaridiMob}
                       </strong>
                     </div>
@@ -1201,7 +1215,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                   {paymentInstructions.ccpAccount && (
                     <div className="font-mono-num">
                       CCP:{' '}
-                      <strong className="text-[#172033] dark:text-[#F8FAFC]">
+                      <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
                         {paymentInstructions.ccpAccount}
                         {paymentInstructions.ccpKey ? ` · Clé ${paymentInstructions.ccpKey}` : ''}
                       </strong>
@@ -1219,7 +1233,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                       {paymentInstructions.contactEmail}
                     </div>
                   )}
-                  <p className="pt-1 text-[11px] leading-relaxed text-[#172033] dark:text-[#F8FAFC]">
+                  <p className="pt-1 text-[11px] leading-relaxed text-[#121A2D] dark:text-[#F8FAFC]">
                     {language === 'ar'
                       ? paymentInstructions.instructionsAr
                       : language === 'fr'
@@ -1263,7 +1277,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
             />
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+              <label className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar'
                   ? 'إرفاق إثبات الدفع (صورة الوصل أو PDF)'
                   : 'Payment Receipt Proof (Image or PDF)'}
@@ -1278,7 +1292,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
                 />
                 <label htmlFor="sub-payment-proof-input" className="cursor-pointer space-y-1 block">
                   <Upload className="w-6 h-6 text-[#667085] mx-auto" />
-                  <div className="text-xs font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="text-xs font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {paymentProofFileName
                       ? paymentProofFileName
                       : language === 'ar'

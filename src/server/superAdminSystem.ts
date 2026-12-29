@@ -4,6 +4,7 @@ import type {
   AdminUserRecord,
   BusinessSubscriptionRecord,
   Currency,
+  Language,
   NotificationItem,
   PaymentInstructionsConfig,
   PaymentRequest,
@@ -27,10 +28,12 @@ import { getBusinessAiUsageCounters, getStorePlatformAiStatus } from './platform
 import { getAdminAiUsageSummary } from './merchantAiInsights';
 import { getEnvVar } from './runtimeEnv';
 import { getSupabaseAdmin } from './supabaseAdmin';
+import { ADMIN_BYPASS_PLAN_ID } from '../shared/aiRouter';
 
 const PLANS_COLLECTION = 'serverPlans';
 const SUBSCRIPTIONS_COLLECTION = 'serverSubscriptions';
 const PAYMENT_REQUESTS_COLLECTION = 'serverPaymentRequests';
+const CLIENT_PAYMENT_REQUESTS_COLLECTION = 'paymentRequests';
 const USERS_COLLECTION = 'serverUsers';
 const BUSINESSES_COLLECTION = 'serverBusinesses';
 const AUDIT_LOGS_COLLECTION = 'serverAuditLogs';
@@ -167,6 +170,105 @@ export function getDefaultPlans(): SubscriptionPlan[] {
   ];
 }
 
+// ── Admin No-Payment Plan ───────────────────────────────────────────────────
+// Stores owned by platform admins never pay a subscription. They get an
+// effective active plan with unlimited quotas, without changing stored billing.
+export const ADMIN_BYPASS_PLAN_NAME = 'Admin Unlimited — No Payment Required';
+const ADMIN_BYPASS_DURATION_DAYS = 36500;
+const DEFAULT_ADMIN_EMAILS = ['ramimc679@gmail.com', 'ramibusnes@gmail.com', 'islambosnaa1@gmail.com'];
+
+export function getAdminBypassPlan(): SubscriptionPlan {
+  const now = new Date().toISOString();
+  return {
+    id: ADMIN_BYPASS_PLAN_ID,
+    name: ADMIN_BYPASS_PLAN_NAME,
+    tier: 'admin',
+    description: 'Admin account: all store features are free and unlimited. No payment is needed.',
+    priceMonthly: 0,
+    priceYearly: 0,
+    currency: 'DZD',
+    durationDays: ADMIN_BYPASS_DURATION_DAYS,
+    aiLimits: {
+      messagesPerMonth: -1,
+      dailyUsageLimit: -1,
+      maxActiveConversations: -1,
+      allowedFeatures: ['auto_reply', 'suggested_reply', 'order_extraction', 'advanced_ai'],
+      advancedAiAccess: true,
+    },
+    productLimit: -1,
+    teamMemberLimit: -1,
+    channelLimit: -1,
+    enabled: true,
+    isPopular: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+async function isActiveAdminEmail(rawEmail: string | undefined): Promise<boolean> {
+  const clean = String(rawEmail || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (DEFAULT_ADMIN_EMAILS.includes(clean)) return true;
+  const superAdminEnv = getEnvVar('SUPER_ADMIN_EMAIL')?.trim().toLowerCase();
+  if (superAdminEnv && clean === superAdminEnv) return true;
+  const envRaw = getEnvVar('ADMIN_EMAILS');
+  if (envRaw && envRaw.trim()) {
+    const envList = envRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (envList.includes(clean)) return true;
+  }
+  const role = await getServerDoc<AdminUserRecord>(ADMIN_ROLES_COLLECTION, clean);
+  return Boolean(role && role.status === 'active' && role.email);
+}
+
+function isAdminUserRole(role: string | undefined): boolean {
+  const clean = String(role || '').trim().toLowerCase();
+  return clean === 'super_admin' || clean === 'platform_admin' || clean === 'admin';
+}
+
+/** True when the store owner is a platform admin and must not pay a subscription. */
+export async function isAdminOwnedBusiness(
+  business: { ownerId?: string; ownerEmail?: string } | undefined,
+  opts?: { ownerEmail?: string }
+): Promise<boolean> {
+  if (!business && !opts?.ownerEmail) return false;
+  const emailCandidates = [business?.ownerEmail, opts?.ownerEmail]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+  for (const email of emailCandidates) {
+    if (await isActiveAdminEmail(email)) return true;
+  }
+  const ownerId = String(business?.ownerId || '').trim();
+  if (ownerId) {
+    const user = await getServerDoc<UserAccountSummary>(USERS_COLLECTION, ownerId);
+    if (user) {
+      if (isAdminUserRole(user.role)) return true;
+      if (await isActiveAdminEmail(user.email)) return true;
+    }
+  }
+  return false;
+}
+
+function buildAdminBypassSubscription(base: BusinessSubscriptionRecord): BusinessSubscriptionRecord {
+  const isSuspended = base.status === 'suspended';
+  const now = Date.now();
+  return {
+    ...base,
+    planId: ADMIN_BYPASS_PLAN_ID,
+    planName: ADMIN_BYPASS_PLAN_NAME,
+    status: isSuspended ? 'suspended' : 'active',
+    billingCycle: base.billingCycle || 'monthly',
+    startDate: base.startDate || new Date(now).toISOString(),
+    expiresAt: new Date(now + ADMIN_BYPASS_DURATION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    pricePaid: 0,
+    autoRenew: false,
+    notes: 'Admin account: subscription fees are waived.',
+    cancelledAt: undefined,
+    cancelReason: undefined,
+    pendingPaymentRequestId: undefined,
+    suspendedReason: isSuspended ? base.suspendedReason : undefined,
+  };
+}
+
 // ── Plans API ───────────────────────────────────────────────────────────────
 export async function getAllPlans(): Promise<SubscriptionPlan[]> {
   const rows = await listServerCollection<SubscriptionPlan>(PLANS_COLLECTION);
@@ -179,6 +281,7 @@ export async function getAllPlans(): Promise<SubscriptionPlan[]> {
 }
 
 export async function getPlanById(planId: string): Promise<SubscriptionPlan | undefined> {
+  if (planId === ADMIN_BYPASS_PLAN_ID) return getAdminBypassPlan();
   const plans = await getAllPlans();
   return plans.find((p) => p.id === planId);
 }
@@ -366,20 +469,43 @@ export async function getBusinessSubscriptionHistory(
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
+function notificationDedupeId(businessId: string, dedupeKey: string): string {
+  const raw = `${businessId}:${dedupeKey}`;
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `notif_d_${(hash >>> 0).toString(36)}`;
+}
+
 export async function createStoreNotification(input: {
   businessId: string;
   category: NotificationItem['category'];
   title: string;
   body: string;
+  targetSection?: NotificationItem['targetSection'];
+  targetId?: string;
+  dedupeKey?: string;
 }): Promise<NotificationItem> {
+  const id = input.dedupeKey
+    ? notificationDedupeId(input.businessId, input.dedupeKey)
+    : `notif_${Date.now()}_${randomHex(4)}`;
+  if (input.dedupeKey) {
+    const existing = await getServerDoc<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION, id);
+    if (existing && existing.id) return existing;
+  }
   const item: NotificationItem = {
-    id: `notif_${Date.now()}_${randomHex(4)}`,
+    id,
     businessId: input.businessId,
     category: input.category,
     title: input.title,
     body: input.body,
     read: false,
     createdAt: new Date().toISOString(),
+    ...(input.targetSection ? { targetSection: input.targetSection } : {}),
+    ...(input.targetId ? { targetId: input.targetId } : {}),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   };
   await setServerDoc(STORE_NOTIFICATIONS_COLLECTION, item.id, item);
   return item;
@@ -414,6 +540,16 @@ export async function listStoreNotifications(businessId: string): Promise<Notifi
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
+/** Deletes one notification only when it belongs to the given store. */
+export async function deleteStoreNotification(businessId: string, id: string): Promise<boolean> {
+  const cleanId = id.trim();
+  if (!businessId || !cleanId) return false;
+  const existing = await getServerDoc<NotificationItem>(STORE_NOTIFICATIONS_COLLECTION, cleanId);
+  if (!existing || existing.businessId !== businessId) return false;
+  await deleteServerDoc(STORE_NOTIFICATIONS_COLLECTION, cleanId);
+  return true;
+}
+
 export function computeTrialExpiryStatus(sub: BusinessSubscriptionRecord): {
   trialExpiringSoon: boolean;
   hoursRemaining: number;
@@ -442,6 +578,9 @@ export async function getBusinessSubscription(
 ): Promise<BusinessSubscriptionRecord> {
   const found = await getServerDoc<BusinessSubscriptionRecord>(SUBSCRIPTIONS_COLLECTION, businessId);
   if (found) {
+    if (await isAdminOwnedBusiness({ ownerId: found.ownerId, ownerEmail: found.ownerEmail }, opts)) {
+      return buildAdminBypassSubscription(found);
+    }
     const nowMs = Date.now();
     const expiry = new Date(found.expiresAt).getTime();
     if ((found.status === 'active' || found.status === 'trialing') && nowMs > expiry) {
@@ -457,6 +596,26 @@ export async function getBusinessSubscription(
         notes: 'Subscription period ended; store data preserved safely.',
       });
     }
+    // Keep the client Firestore subscription record in sync with the server so
+    // the two stores never disagree (the server is the source of truth).
+    void (async () => {
+      try {
+        const clientRecord = await getServerDoc<BusinessSubscriptionRecord>(
+          'businessSubscriptions',
+          businessId
+        );
+        if (
+          clientRecord &&
+          (clientRecord.status !== found.status ||
+            clientRecord.expiresAt !== found.expiresAt ||
+            clientRecord.planId !== found.planId)
+        ) {
+          await setServerDoc('businessSubscriptions', businessId, found);
+        }
+      } catch {
+        // Best effort: never block subscription reads on client sync.
+      }
+    })();
     return found;
   }
 
@@ -501,6 +660,15 @@ export async function getBusinessSubscription(
     notes: starter.notes,
   });
 
+  if (
+    await isAdminOwnedBusiness(
+      { ownerId: resolvedOwnerId, ownerEmail: resolvedOwnerEmail },
+      opts
+    )
+  ) {
+    return buildAdminBypassSubscription(starter);
+  }
+
   return starter;
 }
 
@@ -522,6 +690,8 @@ export async function activateSubscriptionManual(params: {
   planId: string;
   durationDays?: number;
   billingCycle?: 'monthly' | 'yearly';
+  /** Set only for an explicit extension. Otherwise the new period starts now. */
+  explicitExtension?: boolean;
   adminEmail: string;
   adminUid: string;
   notes?: string;
@@ -538,8 +708,12 @@ export async function activateSubscriptionManual(params: {
     existing && (existing.status === 'active' || existing.status === 'expired' || existing.status === 'cancelled')
   );
   const existingExpiryMs = existing ? new Date(existing.expiresAt).getTime() : 0;
+  // Days stack only when the caller explicitly asks for an extension.
+  // Regular activation or renewal starts a fresh period from now.
   const startBaseMs =
-    existing?.status === 'active' && existingExpiryMs > now.getTime()
+    params.explicitExtension === true &&
+    existing?.status === 'active' &&
+    existingExpiryMs > now.getTime()
       ? existingExpiryMs
       : now.getTime();
   const expiresAt = new Date(startBaseMs + duration * 24 * 60 * 60 * 1000);
@@ -569,6 +743,8 @@ export async function activateSubscriptionManual(params: {
   };
 
   await updateSubscriptionRecord(subRecord);
+  // Keep the client Firestore record aligned with the authoritative server record.
+  await setServerDoc('businessSubscriptions', params.businessId, subRecord).catch(() => {});
 
   await recordSubscriptionHistory({
     businessId: params.businessId,
@@ -837,10 +1013,14 @@ export function validatePaymentProofData(proofData?: string): { ok: boolean; err
 }
 
 export async function getAllPaymentRequests(): Promise<PaymentRequest[]> {
-  const rows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
-  return rows
-    .map((r) => r.data)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const serverRows = await listServerCollection<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION);
+  const clientRows = await listServerCollection<PaymentRequest>(CLIENT_PAYMENT_REQUESTS_COLLECTION);
+  const merged = new Map<string, PaymentRequest>();
+  for (const row of serverRows) merged.set(row.data.id || row.id, row.data);
+  for (const row of clientRows) merged.set(row.data.id || row.id, row.data);
+  return Array.from(merged.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 export async function createPaymentRequest(params: {
@@ -952,7 +1132,16 @@ export async function reviewPaymentRequest(params: {
   subscription?: BusinessSubscriptionRecord;
   error?: string;
 }> {
-  const req = await getServerDoc<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION, params.requestId);
+  // A payment request can live in either the server-scoped collection
+  // (serverPaymentRequests) or the client-created Firestore collection
+  // (paymentRequests). The admin dashboard merges both, so review must look in
+  // both and update the collection where the request actually exists.
+  let sourceCollection = PAYMENT_REQUESTS_COLLECTION;
+  let req = await getServerDoc<PaymentRequest>(PAYMENT_REQUESTS_COLLECTION, params.requestId);
+  if (!req) {
+    req = await getServerDoc<PaymentRequest>(CLIENT_PAYMENT_REQUESTS_COLLECTION, params.requestId);
+    if (req) sourceCollection = CLIENT_PAYMENT_REQUESTS_COLLECTION;
+  }
   if (!req) {
     return { ok: false, error: 'Payment request not found.' };
   }
@@ -1010,13 +1199,37 @@ export async function reviewPaymentRequest(params: {
       notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${params.adminNotes || ''}`,
     });
     req.activatedSubscriptionId = activatedSub.id;
+    const regBizForLang = await getServerDoc<RegisteredBusinessRecord>(
+      BUSINESSES_COLLECTION,
+      req.businessId
+    ).catch(() => null);
+    const businessLang: Language =
+      regBizForLang?.language === 'fr' || regBizForLang?.language === 'en'
+        ? (regBizForLang.language as Language)
+        : 'ar';
+    const approvedTitle =
+      businessLang === 'ar'
+        ? 'تم تأكيد الدفع وتفعيل الاشتراك'
+        : businessLang === 'fr'
+        ? 'Paiement approuvé'
+        : 'Subscription Payment Approved';
+    const approvedBody =
+      businessLang === 'ar'
+        ? `تمت الموافقة على دفعك لباقة "${req.planName}" (${req.amount} ${req.currency}). الاشتراك فعال حتى ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`
+        : businessLang === 'fr'
+        ? `Votre paiement pour "${req.planName}" (${req.amount} ${req.currency}) a été approuvé. L'abonnement est actif jusqu'au ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`
+        : `Your payment for "${req.planName}" (${req.amount} ${req.currency}) was approved. Plan is active until ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`;
     await createStoreNotification({
       businessId: req.businessId,
       category: 'subscription',
-      title: 'Subscription Payment Approved',
-      body: `Your payment for "${req.planName}" (${req.amount} ${req.currency}) was approved. Plan is active until ${new Date(
-        activatedSub.expiresAt
-      ).toLocaleDateString()}.`,
+      title: approvedTitle,
+      body: approvedBody,
     });
   } else if (params.status === 'UNDER_REVIEW') {
     const sub = await getBusinessSubscription(req.businessId);
@@ -1026,6 +1239,7 @@ export async function reviewPaymentRequest(params: {
       await updateSubscriptionRecord(sub);
     }
     activatedSub = sub;
+      await setServerDoc('businessSubscriptions', req.businessId, sub).catch(() => {});
   } else if (params.status === 'REJECTED') {
     const sub = await getBusinessSubscription(req.businessId);
     if (sub.status === 'payment_submitted' || sub.status === 'under_review') {
@@ -1035,17 +1249,43 @@ export async function reviewPaymentRequest(params: {
       await updateSubscriptionRecord(sub);
     }
     activatedSub = sub;
+    await setServerDoc('businessSubscriptions', req.businessId, sub).catch(() => {});
+    const regBizForReject = await getServerDoc<RegisteredBusinessRecord>(
+      BUSINESSES_COLLECTION,
+      req.businessId
+    ).catch(() => null);
+    const rejectLang: Language =
+      regBizForReject?.language === 'fr' || regBizForReject?.language === 'en'
+        ? (regBizForReject.language as Language)
+        : 'ar';
+    const rejectedTitle =
+      rejectLang === 'ar'
+        ? 'تم رفض إثبات الدفع'
+        : rejectLang === 'fr'
+        ? 'Paiement refusé'
+        : 'Payment Proof Rejected';
+    const rejectedReason =
+      params.adminNotes ||
+      (rejectLang === 'ar'
+        ? 'يرجى رفع إيصال تحويل صالح ورقم مرجع.'
+        : rejectLang === 'fr'
+        ? 'Veuillez téléverser un reçu de virement valide et une référence.'
+        : 'Please upload a valid transfer receipt and transaction reference.');
+    const rejectedBody =
+      rejectLang === 'ar'
+        ? `تم رفض طلب الدفع لباقة "${req.planName}". السبب: ${rejectedReason}`
+        : rejectLang === 'fr'
+        ? `Votre demande de paiement pour "${req.planName}" a été refusée. Motif : ${rejectedReason}`
+        : `Your payment request for "${req.planName}" was rejected. Reason: ${rejectedReason}`;
     await createStoreNotification({
       businessId: req.businessId,
       category: 'subscription',
-      title: 'Payment Proof Rejected',
-      body: `Your payment request for "${req.planName}" was rejected. Reason: ${
-        params.adminNotes || 'Please upload a valid transfer receipt and transaction reference.'
-      }`,
+      title: rejectedTitle,
+      body: rejectedBody,
     });
   }
 
-  await setServerDoc(PAYMENT_REQUESTS_COLLECTION, req.id, req);
+  await setServerDoc(sourceCollection, req.id, req);
 
   await recordAuditLog({
     adminEmail: params.adminEmail,
@@ -1799,6 +2039,24 @@ export async function enforceBusinessSubscription(
       httpStatus: 403,
       reasonCode: 'SUBSCRIPTION_SUSPENDED',
       errorMessage: `Subscription is suspended (${sub.suspendedReason || 'Admin action'}). Please review your account in Billing & Subscriptions.`,
+    };
+  }
+
+  const adminOwned = sub.planId === ADMIN_BYPASS_PLAN_ID || (await isAdminOwnedBusiness(b));
+  if (adminOwned) {
+    const counters = await getBusinessAiUsageCounters(businessId);
+    return {
+      allowed: true,
+      planName: ADMIN_BYPASS_PLAN_NAME,
+      limits: getAdminBypassPlan().aiLimits,
+      usage: {
+        dailyUsed:
+          typeof metrics?.dailyAiUsed === 'number' ? metrics.dailyAiUsed : counters.dailyUsed,
+        dailyLimit: -1,
+        monthlyUsed:
+          typeof metrics?.monthlyAiUsed === 'number' ? metrics.monthlyAiUsed : counters.monthlyUsed,
+        monthlyLimit: -1,
+      },
     };
   }
 

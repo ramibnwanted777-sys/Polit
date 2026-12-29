@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Download,
@@ -37,6 +37,7 @@ import {
   upsertProductInSupabase,
 } from '../services/supabaseClient';
 import { cacheProductsLocally } from '../services/localDb';
+import { createStockAlertEventKey, reportLowStockAfterChange } from '../services/stockAlerts';
 import { Button, Card, InputField, Modal, StatusLabel, ToggleSwitch } from './ui/Primitives';
 
 interface ProductsPageProps {
@@ -45,6 +46,8 @@ interface ProductsPageProps {
   isCloudAuth: boolean;
   isSuspended?: boolean;
   isExpired?: boolean;
+  focusProductId?: string;
+  focusNonce?: number;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
   onStartTour: (section: NavSectionId) => void;
   onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -113,6 +116,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   isCloudAuth,
   isSuspended,
   isExpired,
+  focusProductId,
+  focusNonce,
   onUpdateWorkspace,
   onStartTour,
   onToast,
@@ -158,6 +163,23 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     () => Array.from(new Set(workspace.products.map((p) => p.category).filter(Boolean))),
     [workspace.products]
   );
+
+  useEffect(() => {
+    if (!focusProductId) return;
+    // Make sure the notified product is visible even if a search/filter was open.
+    setSearch('');
+    setCategoryFilter('all');
+    setModalOpen(false);
+    const frame = window.requestAnimationFrame(() => {
+      const target = Array.from(document.querySelectorAll('[data-product-id]')).find(
+        (el) =>
+          el.getAttribute('data-product-id') === focusProductId &&
+          el.getClientRects().length > 0
+      );
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusProductId, focusNonce]);
 
   const filtered = useMemo(() => {
     return workspace.products.filter((p) => {
@@ -403,6 +425,16 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    const previousStock = editingProduct?.stockQuantity;
+    const stockChanged = isNew || previousStock !== product.stockQuantity;
+    const stockAlertEventKey = stockChanged
+      ? createStockAlertEventKey({
+          productId: product.id,
+          previousStock,
+          stockQuantity: product.stockQuantity,
+        })
+      : '';
+
     onUpdateWorkspace((prev) => ({
       ...prev,
       products: isNew
@@ -416,11 +448,22 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           const res = await upsertProductInSupabase(workspace.business.id, product);
           if (!res.ok) {
             onToast(res.error || 'Supabase sync error', 'error');
-          } else if (res.product) {
-            onUpdateWorkspace((prev) => ({
-              ...prev,
-              products: prev.products.map((item) => (item.id === product.id ? res.product! : item)),
-            }));
+          } else {
+            if (res.product) {
+              onUpdateWorkspace((prev) => ({
+                ...prev,
+                products: prev.products.map((item) => (item.id === product.id ? res.product! : item)),
+              }));
+            }
+            if (stockChanged) {
+              await reportLowStockAfterChange({
+                businessId: workspace.business.id,
+                productId: product.id,
+                previousStock,
+                stockQuantity: product.stockQuantity,
+                eventKey: stockAlertEventKey,
+              });
+            }
           }
         } catch (err) {
           onToast(err instanceof Error ? err.message : 'Supabase sync error', 'error');
@@ -429,6 +472,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       } else {
         try {
           await saveProductToFirestore(workspace.business.id, product, isNew);
+          if (stockChanged) {
+            await reportLowStockAfterChange({
+              businessId: workspace.business.id,
+              productId: product.id,
+              previousStock,
+              stockQuantity: product.stockQuantity,
+              eventKey: stockAlertEventKey,
+            });
+          }
         } catch (err) {
           onToast(err instanceof Error ? err.message : 'Firestore sync error', 'error');
         }
@@ -594,6 +646,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       for (const prod of newProducts) {
         try {
           await saveProductToFirestore(workspace.business.id, prod, true);
+          await reportLowStockAfterChange({
+            businessId: workspace.business.id,
+            productId: prod.id,
+            stockQuantity: prod.stockQuantity,
+            eventKey: createStockAlertEventKey({
+              productId: prod.id,
+              stockQuantity: prod.stockQuantity,
+            }),
+          });
         } catch {
           // Non-blocking per item
         }
@@ -616,7 +677,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
     <div className="space-y-6" data-tour-id="products-table">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.products}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -629,7 +690,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           <Button
             size="sm"
             variant="secondary"
-            icon={<FileSpreadsheet className="w-4 h-4 text-[#7C3AED]" />}
+            icon={<FileSpreadsheet className="w-4 h-4 text-[#214FD8]" />}
             onClick={() => setImportOpen(true)}
           >
             {language === 'ar' ? 'استيراد CSV / جدول' : 'Import CSV / Sheet'}
@@ -664,7 +725,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             type="button"
             onClick={() => setCategoryFilter('all')}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-              categoryFilter === 'all' ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+              categoryFilter === 'all' ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
             }`}
           >
             {t.common.all}
@@ -675,7 +736,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               type="button"
               onClick={() => setCategoryFilter(cat)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                categoryFilter === cat ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+                categoryFilter === cat ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
               }`}
             >
               {cat}
@@ -686,8 +747,19 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
 
       {/* Mobile Product Cards */}
       <div className="md:hidden space-y-3">
-        {filtered.map((p) => (
-          <Card key={p.id} padding="md" className="space-y-3">
+        {filtered.map((p) => {
+          const isFocused = focusProductId === p.id;
+          return (
+          <Card
+            key={p.id}
+            padding="md"
+            data-product-id={p.id}
+            className={`space-y-3 ${
+              isFocused
+                ? 'ring-2 ring-[#E5484D] ring-offset-2 ring-offset-white dark:ring-offset-[#0B1220]'
+                : ''
+            }`}
+          >
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-3 min-w-0">
                 <div className="relative w-12 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
@@ -701,13 +773,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                     <Package className="w-5 h-5 text-[#98A2B3]" />
                   )}
                   {(p.images?.length || 0) > 1 && (
-                    <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#101828]/80 text-white text-[9px] font-mono-num">
+                    <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#121A2D]/80 text-white text-[9px] font-mono-num">
                       {p.images?.length}
                     </span>
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-semibold text-sm text-[#121A2D] dark:text-[#F8FAFC]">
                     {p.name}
                   </div>
                   <div className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -743,7 +815,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                 <div className="font-mono-num text-sm flex flex-wrap items-baseline gap-2">
                   {p.salePrice && p.salePrice > 0 ? (
                     <>
-                      <span className="font-bold text-[#7C3AED]">
+                      <span className="font-bold text-[#214FD8]">
                         {p.salePrice.toLocaleString()} {workspace.business.currency}
                       </span>
                       <span className="text-xs line-through text-[#667085]">
@@ -751,7 +823,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                       </span>
                     </>
                   ) : (
-                    <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                       {p.price.toLocaleString()} {workspace.business.currency}
                     </span>
                   )}
@@ -784,7 +856,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               </div>
             </div>
           </Card>
-        ))}
+          );
+        })}
       </div>
 
       {/* Desktop Products Table */}
@@ -803,8 +876,18 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#263247]">
-              {filtered.map((p) => (
-                <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]">
+              {filtered.map((p) => {
+                const isFocused = focusProductId === p.id;
+                return (
+                <tr
+                  key={p.id}
+                  data-product-id={p.id}
+                  className={`hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] ${
+                    isFocused
+                      ? 'bg-[#FEF2F2] dark:bg-[#2A1215] ring-2 ring-inset ring-[#E5484D]'
+                      : ''
+                  }`}
+                >
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
                       <div className="relative w-10 h-10 rounded-lg border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] flex items-center justify-center overflow-hidden shrink-0">
@@ -818,13 +901,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                           <Package className="w-4 h-4 text-[#98A2B3]" />
                         )}
                         {(p.images?.length || 0) > 1 && (
-                          <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#101828]/80 text-white text-[9px] font-mono-num">
+                          <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#121A2D]/80 text-white text-[9px] font-mono-num">
                             {p.images?.length}
                           </span>
                         )}
                       </div>
                       <div>
-                        <div className="font-semibold text-[#172033] dark:text-[#F8FAFC]">{p.name}</div>
+                        <div className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">{p.name}</div>
                         <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
                           {p.sizes.join(' / ')} {p.colors.length ? `· ${p.colors.join(', ')}` : ''}
                         </div>
@@ -836,7 +919,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                   <td className="py-3 px-4 font-mono-num">
                     {p.salePrice && p.salePrice > 0 ? (
                       <div>
-                        <span className="font-bold text-[#7C3AED]">
+                        <span className="font-bold text-[#214FD8]">
                           {p.salePrice.toLocaleString()} {workspace.business.currency}
                         </span>
                         <span className="text-xs line-through text-[#667085] ms-1.5">
@@ -893,7 +976,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -918,7 +1002,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
           <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
-                <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                <div className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar'
                     ? `صور المنتج (${productImages.length}/4)`
                     : `Product Photos (${productImages.length}/4)`}
@@ -930,7 +1014,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                 </div>
               </div>
               {productImages.length < 4 && (
-                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#7C3AED]/15 text-[#7C3AED] text-xs font-semibold cursor-pointer hover:bg-[#7C3AED]/25 transition-colors">
+                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#214FD8]/15 text-[#214FD8] text-xs font-semibold cursor-pointer hover:bg-[#214FD8]/25 transition-colors">
                   <ImagePlus className="w-3.5 h-3.5" />
                   <span>{language === 'ar' ? 'إضافة صور' : 'Add Photos'}</span>
                   <input
@@ -951,7 +1035,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                     key={`${idx}-${imgUrl.slice(0, 24)}`}
                     className={`relative aspect-square rounded-xl overflow-hidden border bg-white dark:bg-[#111C2E] ${
                       idx === 0
-                        ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/30'
+                        ? 'border-[#214FD8] ring-2 ring-[#214FD8]/30'
                         : 'border-[#E5E7EB] dark:border-[#263247]'
                     }`}
                   >
@@ -970,8 +1054,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                       }
                       className={`absolute top-1 start-1 p-1 rounded-md text-[10px] cursor-pointer ${
                         idx === 0
-                          ? 'bg-[#7C3AED] text-white'
-                          : 'bg-black/60 text-white hover:bg-[#7C3AED]'
+                          ? 'bg-[#214FD8] text-white'
+                          : 'bg-black/60 text-white hover:bg-[#214FD8]'
                       }`}
                     >
                       <Star className="w-3 h-3" />
@@ -985,7 +1069,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
                       <X className="w-3 h-3" />
                     </button>
                     {idx === 0 && (
-                      <span className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded bg-[#101828]/80 text-white text-[9px] font-semibold">
+                      <span className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded bg-[#121A2D]/80 text-white text-[9px] font-semibold">
                         {language === 'ar' ? 'رئيسية' : 'Primary'}
                       </span>
                     )}
@@ -1045,7 +1129,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             />
           </div>
           <div className="rounded-xl border border-[#E5E7EB] dark:border-[#263247] p-3 space-y-3">
-            <div className="text-xs font-semibold text-[#172033] dark:text-[#F8FAFC]">
+            <div className="text-xs font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar'
                 ? 'القياسات الفيزيائية (اختياري — لا تُستنتج من دقة الصورة)'
                 : 'Physical measurements (optional — never derived from image resolution)'}
@@ -1148,7 +1232,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
         <div className="space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247]">
             <div>
-              <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+              <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'ارفع ملف CSV أو الصق بيانات الجدول' : 'Upload CSV/TSV or Paste Spreadsheet Rows'}
               </div>
               <div className="text-[#667085] dark:text-[#A8B3C7] mt-0.5">
@@ -1164,12 +1248,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] font-semibold cursor-pointer">
-              <Upload className="w-4 h-4 text-[#7C3AED]" />
+              <Upload className="w-4 h-4 text-[#214FD8]" />
               <span>{language === 'ar' ? 'اختر ملف CSV / TSV من جهازك' : 'Choose CSV / TSV File from Device'}</span>
               <input type="file" accept=".csv,.tsv,.txt" className="hidden" onChange={handleImportFileUpload} />
             </label>
             <label className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#111C2E] font-semibold cursor-pointer">
-              <ImagePlus className="w-4 h-4 text-[#7C3AED]" />
+              <ImagePlus className="w-4 h-4 text-[#214FD8]" />
               <span>
                 {language === 'ar'
                   ? `صور المنتجات من جهازك (${Object.keys(importImages).length})`
@@ -1205,7 +1289,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
             <>
               {/* Column Mapping */}
               <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#263247] space-y-2">
-                <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'مطابقة الأعمدة المكتشفة:' : 'Column Mapping:'}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

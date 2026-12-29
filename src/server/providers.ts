@@ -2,7 +2,10 @@ import { GoogleGenAI } from '@google/genai';
 import {
   classifyProviderHttpError,
   extractRateLimitMetadata,
+  isAccountUnavailableDetail,
   isModelAllowedFree,
+  isModelUnavailableDetail,
+  parseRetryAfterHeader,
   type ProviderErrorClass,
 } from '../shared/aiRouter';
 import type { AiProviderId, AiProviderModel } from '../shared/types';
@@ -25,6 +28,8 @@ export interface ProviderChatResult {
   resetTimeInfo: string;
   errorClass?: ProviderErrorClass;
   errorMessage?: string;
+  /** Milliseconds to wait before retrying, from a Retry-After header. */
+  retryAfterMs?: number;
 }
 
 export interface ProviderDiscoveryResult {
@@ -62,10 +67,13 @@ const PROVIDER_ENV_VAR_BY_ID: Record<AiProviderId, string> = {
   deepseek: 'DEEPSEEK_API_KEY',
   ollama: '',
   nvidia: 'NVIDIA_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
   custom: '',
 };
 
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const ANTHROPIC_BASE_URL = 'https://api.anthropic.com/v1';
+export const ANTHROPIC_VERSION = '2023-06-01';
 
 /**
  * Validates and normalizes the base URL for OpenAI-compatible providers.
@@ -171,11 +179,19 @@ async function readProviderErrorDetail(res: Response): Promise<string> {
   }
 }
 
+function classifyHttpFailure(status: number, detail: string): ProviderErrorClass {
+  // Some providers report a dead model ID as HTTP 400, 403 or 502 in the body
+  // instead of HTTP 404/410. Read the detail so routing can react correctly.
+  if (isModelUnavailableDetail(detail)) return 'MODEL_UNAVAILABLE';
+  if (isAccountUnavailableDetail(detail)) return 'RATE_LIMIT_OR_QUOTA';
+  return classifyProviderHttpError(status);
+}
+
 function describeHttpFailure(providerLabel: string, status: number, detail: string): {
   errorClass: ProviderErrorClass;
   errorMessage: string;
 } {
-  const errorClass = classifyProviderHttpError(status);
+  const errorClass = classifyHttpFailure(status, detail);
   const suffix = detail ? ` (${detail})` : '';
   if (status === 401) {
     return {
@@ -227,8 +243,8 @@ export async function discoverFreeModels(
     return {
       ok: configured,
       models: [
-        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Free Tier)', isFree: true },
-        { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Free Tier)', isFree: true },
+        { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (Free Tier)', isFree: true },
       ],
       remainingQuota: 'Not provided by provider',
       rateLimitInfo: 'Not provided by provider',
@@ -383,6 +399,77 @@ export async function discoverFreeModels(
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
         errorMessage: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  }
+
+  if (providerId === 'anthropic') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'anthropic'));
+    if (!key) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: 'Anthropic API key is required to discover models.',
+      };
+    }
+    try {
+      const res = await fetchWithTimeout(`${ANTHROPIC_BASE_URL}/models?limit=100`, {
+        headers: {
+          'x-api-key': key,
+          'anthropic-version': ANTHROPIC_VERSION,
+        },
+      });
+      if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure('Anthropic', res.status, detail);
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: failure.errorMessage,
+        };
+      }
+      const data = (await res.json()) as {
+        data?: { id?: string; display_name?: string; created_at?: string }[];
+      };
+      const rows = Array.isArray(data.data) ? data.data : [];
+      const models: AiProviderModel[] = rows
+        .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+        .map((m) => ({
+          id: String(m.id).trim(),
+          name: m.display_name ? String(m.display_name) : String(m.id).trim(),
+          isFree: false,
+        }));
+      if (models.length === 0) {
+        return {
+          ok: false,
+          models: [],
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorMessage: 'Anthropic returned an empty model list.',
+        };
+      }
+      return {
+        ok: true,
+        models,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorMessage: describeFetchError('Anthropic', err),
       };
     }
   }
@@ -630,6 +717,7 @@ export type ProviderStreamChunk =
       model: string;
       errorClass: ProviderErrorClass;
       errorMessage: string;
+      retryAfterMs?: number;
     };
 
 function delayMs(ms: number): Promise<void> {
@@ -637,8 +725,9 @@ function delayMs(ms: number): Promise<void> {
 }
 
 function shouldRetryProviderError(errorClass?: ProviderErrorClass): boolean {
+  // A 429 must never be retried against the same provider — callers fall back
+  // to a DIFFERENT configured provider instead.
   return (
-    errorClass === 'RATE_LIMIT_OR_QUOTA' ||
     errorClass === 'PROVIDER_SERVER_ERROR' ||
     errorClass === 'NETWORK_ERROR'
   );
@@ -662,6 +751,29 @@ function buildGeminiContents(
       parts: [{ text: userPrompt }],
     },
   ];
+}
+
+function buildAnthropicMessages(
+  userPrompt: string,
+  history?: { role: 'user' | 'model'; text: string }[]
+): { role: 'user' | 'assistant'; content: string }[] {
+  const messages: { role: 'user' | 'assistant'; content: string }[] = [];
+  const push = (role: 'user' | 'assistant', content: string) => {
+    const clean = content.trim().slice(0, 3000);
+    if (!clean) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) {
+      last.content = `${last.content}\n${clean}`;
+    } else {
+      messages.push({ role, content: clean });
+    }
+  };
+  for (const item of (history ?? []).slice(-10)) {
+    if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
+    push(item.role === 'model' ? 'assistant' : 'user', item.text);
+  }
+  push('user', userPrompt);
+  return messages;
 }
 
 function buildOpenAiMessages(
@@ -768,7 +880,17 @@ async function invokeProviderChatOnce(params: {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini request failed';
-      const isQuota = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      const isQuota =
+        msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || isAccountUnavailableDetail(msg);
+      const errorClass: ProviderErrorClass = isModelUnavailableDetail(msg)
+        ? 'MODEL_UNAVAILABLE'
+        : isQuota
+        ? 'RATE_LIMIT_OR_QUOTA'
+        : /API_KEY_INVALID|API key not valid/i.test(msg)
+        ? 'AUTH_ERROR'
+        : /PERMISSION_DENIED/i.test(msg)
+        ? 'PERMISSION_ERROR'
+        : 'PROVIDER_SERVER_ERROR';
       return {
         ok: false,
         providerId,
@@ -776,8 +898,101 @@ async function invokeProviderChatOnce(params: {
         remainingQuota: 'Not provided by provider',
         rateLimitInfo: 'Not provided by provider',
         resetTimeInfo: 'Reset time unknown',
-        errorClass: isQuota ? 'RATE_LIMIT_OR_QUOTA' : 'PROVIDER_SERVER_ERROR',
+        errorClass,
         errorMessage: msg,
+      };
+    }
+  }
+
+  if (providerId === 'anthropic') {
+    const key = overrideApiKey?.trim() || (await getBusinessProviderKey(businessId, 'anthropic'));
+    if (!key) {
+      return {
+        ok: false,
+        providerId,
+        model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: 'AUTH_ERROR',
+        errorMessage: 'Anthropic API key is not configured.',
+      };
+    }
+    try {
+      const res = await fetchWithTimeout(`${ANTHROPIC_BASE_URL}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': key,
+          'anthropic-version': ANTHROPIC_VERSION,
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 1024,
+          system: systemInstruction,
+          messages: buildAnthropicMessages(userPrompt, conversationHistory),
+        }),
+      });
+      if (!res.ok) {
+        const detail = await readProviderErrorDetail(res);
+        const failure = describeHttpFailure('Anthropic', res.status, detail);
+        return {
+          ok: false,
+          providerId,
+          model,
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorClass: failure.errorClass,
+          errorMessage: failure.errorMessage,
+        };
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        content?: { type?: string; text?: string }[];
+        usage?: { input_tokens?: number; output_tokens?: number };
+      };
+      const text = Array.isArray(json.content)
+        ? json.content
+            .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => String(c.text))
+            .join('\n')
+            .trim()
+        : '';
+      if (!text) {
+        return {
+          ok: false,
+          providerId,
+          model,
+          remainingQuota: 'Not provided by provider',
+          rateLimitInfo: 'Not provided by provider',
+          resetTimeInfo: 'Reset time unknown',
+          errorClass: 'INVALID_RESPONSE',
+          errorMessage: `Invalid or empty response payload from Anthropic for model "${model}".`,
+        };
+      }
+      const totalTokens =
+        (Number(json.usage?.input_tokens) || 0) + (Number(json.usage?.output_tokens) || 0) || undefined;
+      return {
+        ok: true,
+        text,
+        providerId,
+        model,
+        totalTokens,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+      };
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      return {
+        ok: false,
+        providerId,
+        model,
+        remainingQuota: 'Not provided by provider',
+        rateLimitInfo: 'Not provided by provider',
+        resetTimeInfo: 'Reset time unknown',
+        errorClass: name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR',
+        errorMessage: describeFetchError('Anthropic', err),
       };
     }
   }
@@ -844,10 +1059,13 @@ async function invokeProviderChatOnce(params: {
         }),
       });
 
+      const retryAfterHeader = res.headers.get('retry-after');
+      const retryAfterMs = parseRetryAfterHeader(retryAfterHeader);
       const rl = extractRateLimitMetadata({
         'x-ratelimit-remaining-requests': res.headers.get('x-ratelimit-remaining-requests') ?? undefined,
         'x-ratelimit-limit-requests': res.headers.get('x-ratelimit-limit-requests') ?? undefined,
         'x-ratelimit-reset-requests': res.headers.get('x-ratelimit-reset-requests') ?? undefined,
+        'retry-after': retryAfterHeader ?? undefined,
       });
 
       if (!res.ok) {
@@ -858,6 +1076,7 @@ async function invokeProviderChatOnce(params: {
           providerId,
           model,
           ...rl,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           errorClass: failure.errorClass,
           errorMessage: failure.errorMessage,
         };
@@ -1006,6 +1225,7 @@ export async function invokeProviderChat(params: {
     params.providerId === 'groq' ||
     params.providerId === 'deepseek' ||
     params.providerId === 'nvidia' ||
+    params.providerId === 'anthropic' ||
     params.providerId === 'custom';
   if (!overrideApiKey && usesVaultKey) {
     const vaultKey = await getBusinessProviderKey(params.businessId, params.providerId).catch(() => null);
@@ -1134,12 +1354,20 @@ export async function* invokeProviderChatStream(params: {
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini streaming failed';
-      const isQuota = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      const isQuota =
+        msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || isAccountUnavailableDetail(msg);
+      const errorClass: ProviderErrorClass = isModelUnavailableDetail(msg)
+        ? 'MODEL_UNAVAILABLE'
+        : isQuota
+        ? 'RATE_LIMIT_OR_QUOTA'
+        : /PERMISSION_DENIED/i.test(msg)
+        ? 'PERMISSION_ERROR'
+        : 'PROVIDER_SERVER_ERROR';
       yield {
         type: 'error',
         providerId,
         model,
-        errorClass: isQuota ? 'RATE_LIMIT_OR_QUOTA' : 'PROVIDER_SERVER_ERROR',
+        errorClass,
         errorMessage: msg,
       };
       return;
@@ -1185,12 +1413,17 @@ export async function* invokeProviderChatStream(params: {
       );
 
       if (!res.ok || !res.body) {
+        const retryAfterMs = parseRetryAfterHeader(res.headers.get('retry-after'));
+        const detail = res.ok ? '' : await readProviderErrorDetail(res);
+        const label = providerId === 'openrouter' ? 'OpenRouter' : providerId === 'groq' ? 'Groq' : 'DeepSeek';
+        const failure = describeHttpFailure(label, res.status, detail);
         yield {
           type: 'error',
           providerId,
           model,
-          errorClass: classifyProviderHttpError(res.status),
-          errorMessage: `${providerId} returned HTTP ${res.status}`,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          errorClass: failure.errorClass,
+          errorMessage: failure.errorMessage,
         };
         return;
       }
@@ -1288,6 +1521,7 @@ export async function* invokeProviderChatStream(params: {
       type: 'error',
       providerId,
       model,
+      ...(single.retryAfterMs !== undefined ? { retryAfterMs: single.retryAfterMs } : {}),
       errorClass: single.errorClass || 'PROVIDER_SERVER_ERROR',
       errorMessage: single.errorMessage || 'Streaming failed',
     };
@@ -1488,7 +1722,7 @@ export async function analyzeProductImageWithGemini(params: {
     .filter(Boolean)
     .join(' ');
 
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   let lastError = 'Visual analysis failed.';
 
   for (const model of candidateModels) {

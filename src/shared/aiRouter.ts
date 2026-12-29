@@ -11,10 +11,67 @@ export interface RoutingDecision {
   reasonCode: 'OK' | 'NO_CONFIGURED_PROVIDERS' | 'FREE_QUOTA_EXHAUSTED';
 }
 
+// Stores owned by platform admins never pay for a subscription. This plan id
+// marks their effective subscription as active with unlimited quotas.
+export const ADMIN_BYPASS_PLAN_ID = 'admin_unlimited';
+
 export const GEMINI_FREE_TIER_MODELS = new Set<string>([
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  // Legacy IDs kept so already-saved providers still route until they heal.
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
 ]);
+
+// A provider whose model is gone stays parked for a while so one auto-reply
+// does not keep paying latency and subrequests for a dead model.
+export const MODEL_UNAVAILABLE_COOLDOWN_MS = 30 * 60_000;
+export const ACCOUNT_UNAVAILABLE_COOLDOWN_MS = 30 * 60_000;
+
+// IDs that older app versions saved but Google never served. They are kept in
+// the allowlist only so old records still route; calls must use a real model.
+export const RETIRED_VIRTUAL_GEMINI_MODELS = new Set<string>([
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+export function isRetiredVirtualModelId(providerId: AiProviderId, modelId: string): boolean {
+  return providerId === 'gemini' && RETIRED_VIRTUAL_GEMINI_MODELS.has(modelId.trim());
+}
+
+/** True when a provider error says the model ID is dead, unknown or retired. */
+export function isModelUnavailableDetail(text: string | undefined): boolean {
+  const message = String(text || '');
+  if (!message) return false;
+  return (
+    /not a valid model/i.test(message) ||
+    /no endpoints found/i.test(message) ||
+    /model_not_found/i.test(message) ||
+    /unknown model/i.test(message) ||
+    /invalid model/i.test(message) ||
+    /end of life/i.test(message) ||
+    /decommissioned/i.test(message) ||
+    /model[^.]{0,80}(does not exist|is not supported|is not available|no longer available|has been deprecated|is deprecated)/i.test(
+      message
+    ) ||
+    /models\/[^\s"']+\s+is not found/i.test(message) ||
+    /is not found for API version/i.test(message)
+  );
+}
+
+/** True when a provider error says the account or free tier cannot run requests. */
+export function isAccountUnavailableDetail(text: string | undefined): boolean {
+  const message = String(text || '');
+  if (!message) return false;
+  return (
+    /insufficient balance/i.test(message) ||
+    /credit balance is too low/i.test(message) ||
+    /free tier (is not|isn't) available/i.test(message) ||
+    /set up billing/i.test(message) ||
+    /billing (is )?not (enabled|set up|active)/i.test(message) ||
+    /payment required/i.test(message)
+  );
+}
 
 /**
  * Strictly enforces free-only model selection.
@@ -48,13 +105,52 @@ export function isModelAllowedFree(providerId: AiProviderId, modelId: string): b
     return true;
   }
 
-  if (providerId === 'nvidia' || providerId === 'custom') {
-    // OpenAI-compatible providers are added explicitly by the platform admin
-    // with their own key, model, and (for custom) base URL.
+  if (providerId === 'nvidia' || providerId === 'custom' || providerId === 'anthropic') {
+    // Providers added explicitly by the platform admin with their own key,
+    // model, and (for custom) base URL. Never auto-selected unless configured.
     return true;
   }
 
   return false;
+}
+
+export interface ProviderKeyDetection {
+  providerId: AiProviderId | null;
+  ambiguous: boolean;
+  candidates: AiProviderId[];
+  reason: 'prefix' | 'ambiguous_sk' | 'unknown';
+}
+
+/**
+ * Detects the provider type from the API key prefix only. No network request is
+ * made here, so an ambiguous key is never sent to several companies to guess.
+ */
+export function detectProviderFromApiKey(apiKey: string): ProviderKeyDetection {
+  const key = (apiKey || '').trim();
+  if (key.startsWith('gsk_')) {
+    return { providerId: 'groq', ambiguous: false, candidates: ['groq'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-or-')) {
+    return { providerId: 'openrouter', ambiguous: false, candidates: ['openrouter'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-ant-')) {
+    return { providerId: 'anthropic', ambiguous: false, candidates: ['anthropic'], reason: 'prefix' };
+  }
+  if (key.startsWith('AIza') || key.startsWith('AQ.')) {
+    return { providerId: 'gemini', ambiguous: false, candidates: ['gemini'], reason: 'prefix' };
+  }
+  if (key.startsWith('nvapi-')) {
+    return { providerId: 'nvidia', ambiguous: false, candidates: ['nvidia'], reason: 'prefix' };
+  }
+  if (key.startsWith('sk-')) {
+    return {
+      providerId: null,
+      ambiguous: true,
+      candidates: ['openrouter', 'anthropic', 'deepseek'],
+      reason: 'ambiguous_sk',
+    };
+  }
+  return { providerId: null, ambiguous: false, candidates: [], reason: 'unknown' };
 }
 
 /**
@@ -127,11 +223,35 @@ export type ProviderErrorClass =
 
 export function classifyProviderHttpError(status: number): ProviderErrorClass {
   if (status === 401) return 'AUTH_ERROR';
+  if (status === 402) return 'RATE_LIMIT_OR_QUOTA';
   if (status === 403) return 'PERMISSION_ERROR';
   if (status === 404) return 'MODEL_UNAVAILABLE';
+  if (status === 410) return 'MODEL_UNAVAILABLE';
   if (status === 429) return 'RATE_LIMIT_OR_QUOTA';
   if (status >= 500) return 'PROVIDER_SERVER_ERROR';
   return 'INVALID_RESPONSE';
+}
+
+/**
+ * Parses a Retry-After header (seconds or HTTP date) into milliseconds.
+ * Returns undefined when the header is missing or invalid.
+ */
+export function parseRetryAfterHeader(
+  value: string | null | undefined,
+  nowMs: number = Date.now()
+): number | undefined {
+  const raw = String(value ?? '').trim();
+  if (!raw) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw);
+    if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+    return Math.ceil(seconds * 1000);
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - nowMs);
+  }
+  return undefined;
 }
 
 export function extractRateLimitMetadata(headers: Record<string, string | undefined>): {

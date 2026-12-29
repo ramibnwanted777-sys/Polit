@@ -183,3 +183,97 @@ test('conversation memory persists per conversation and never leaks across store
   // A different store cannot read this conversation memory.
   assert.equal(await getConversationMemory('biz_other', 'conv_persist_1'), undefined);
 });
+
+test('conversation memory creates an order draft on order confirmation wording and tells the customer the owner will confirm', () => {
+  const step1 = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_confirm_1',
+    messages: customerMessages([
+      'هل لديكم منتج دمية؟ اريد 9 حبات، اسمي رامي، رقم الهاتف 0796528020، سطيف.',
+    ]),
+    products,
+    deliveryAreas,
+  });
+  assert.equal(step1.memory.selectedProductId, 'prod_doll_atl10');
+  // All details are present, so the draft must exist even with auto-confirm off.
+  assert.ok(step1.memory.orderDraft, 'A complete product + details message must create a draft');
+  assert.equal(step1.memory.orderDraft?.readyForApproval, true);
+
+  const confirmed = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_confirm_1',
+    previous: step1.memory,
+    messages: customerMessages([
+      'هل لديكم منتج دمية؟ اريد 9 حبات، اسمي رامي، رقم الهاتف 0796528020، سطيف.',
+      'نعم و اكد طلبيتي',
+    ]),
+    products,
+    deliveryAreas,
+  });
+  assert.ok(confirmed.memory.orderDraft, 'Confirm wording must create the order draft');
+  assert.equal(confirmed.memory.orderDraft?.productId, 'prod_doll_atl10');
+  assert.equal(confirmed.memory.orderDraft?.quantity, 9);
+  const prompt = buildConversationMemoryPrompt(confirmed.memory);
+  assert.match(prompt, /NEVER ask again/i);
+  assert.match(prompt, /only ONE missing detail/i);
+  assert.match(prompt, /Algerian Darija/i);
+});
+
+test('details-only conversation creates a draft when the AI asks for the name and the customer replies with a name alone', () => {
+  const step = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_details_only',
+    messages: [
+      { senderType: 'customer', text: 'دمية' },
+      { senderType: 'ai', text: 'شسمك؟' },
+      { senderType: 'customer', text: 'أحمد' },
+      { senderType: 'customer', text: '2 حبات' },
+      { senderType: 'customer', text: '0551234567' },
+      { senderType: 'customer', text: 'سطيف' },
+    ],
+    products,
+    deliveryAreas,
+  });
+  assert.equal(step.memory.selectedProductId, 'prod_doll_atl10');
+  assert.equal(step.memory.customerName, 'أحمد');
+  assert.equal(step.memory.quantity, 2);
+  assert.equal(step.memory.quantityProvided, true);
+  assert.equal(step.memory.phone, '0551234567');
+  assert.equal(step.memory.wilaya, 'سطيف');
+  assert.ok(step.memory.orderDraft);
+  assert.equal(step.memory.orderDraft?.readyForApproval, true);
+  assert.equal(step.memory.orderDraft?.total, 2 * 450 + 400);
+});
+
+test('extracts the name from "اسمي هو رامي" and from "اسم رامي رقم الهاتف"', () => {
+  const withHuwa = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_name_huwa',
+    messages: customerMessages(['ظف لها اسمي هو رامي']),
+    products,
+    deliveryAreas,
+  });
+  assert.equal(withHuwa.memory.customerName, 'رامي');
+  const withIsm = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_name_ism',
+    messages: customerMessages(['نحب 9 دمية اسم رامي رقم الهاتف 0796528020 سطيف']),
+    products,
+    deliveryAreas,
+  });
+  assert.equal(withIsm.memory.customerName, 'رامي');
+  assert.equal(withIsm.memory.orderDraft?.readyForApproval, true);
+});
+
+test('a product without quantity or customer details does not create a draft yet and records the reason', () => {
+  const step = deriveConversationMemory({
+    businessId: 'biz_1',
+    conversationId: 'conv_product_only',
+    messages: customerMessages(['شحال سعر دمية؟']),
+    products,
+    deliveryAreas,
+  });
+  assert.equal(step.memory.selectedProductId, 'prod_doll_atl10');
+  assert.equal(step.memory.orderDraft, undefined);
+  assert.equal(step.draftSkipReason, 'no_order_intent');
+});

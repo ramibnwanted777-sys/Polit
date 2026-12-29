@@ -189,6 +189,9 @@ export interface AiSettingsDocPayload {
   dailyMessageLimit: number;
   maxTurns: number;
   requireHumanApproval: boolean;
+  autoConfirmOrders?: boolean;
+  autoConfirmMaxQuantity?: number;
+  autoConfirmMaxTotal?: number;
   recommendProducts: boolean;
   maxRecommendations: number;
   showProductPrices: boolean;
@@ -216,6 +219,9 @@ export function buildAiSettingsDocPayload(settings: AiSettings): AiSettingsDocPa
     dailyMessageLimit: clampNumber(settings.dailyMessageLimit, 1, 100000, 100),
     maxTurns: clampNumber(settings.maxTurns, 1, 100, 15),
     requireHumanApproval: settings.requireHumanApproval !== false,
+    autoConfirmOrders: Boolean(settings.autoConfirmOrders),
+    autoConfirmMaxQuantity: clampNumber(settings.autoConfirmMaxQuantity, 1, 1000, 10),
+    autoConfirmMaxTotal: clampNumber(settings.autoConfirmMaxTotal, 1, 10000000, 50000),
     recommendProducts: settings.recommendProducts !== false,
     maxRecommendations: clampNumber(settings.maxRecommendations, 1, 5, 3),
     showProductPrices: settings.showProductPrices !== false,

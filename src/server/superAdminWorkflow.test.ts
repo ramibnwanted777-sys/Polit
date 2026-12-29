@@ -8,11 +8,13 @@ import {
   enforceBusinessSubscription,
   getAdminDashboardStats,
   getAllAdminRoles,
+  getAdminBypassPlan,
   getAllPaymentRequests,
   getAllPlans,
   getBusinessSubscription,
   getBusinessSubscriptionHistory,
   getPlanById,
+  grantAdminRole,
   getPlatformSubscriptionSettings,
   listStoreNotifications,
   registerOrUpdateBusiness,
@@ -25,6 +27,7 @@ import {
   validatePaymentProofData,
 } from './superAdminSystem';
 import { getAuthorizedAdminEmails } from './adminAuth';
+import { ADMIN_BYPASS_PLAN_ID } from '../shared/aiRouter';
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 
 test('Complete Super Admin & Subscription Management Workflow', async (t) => {
@@ -378,4 +381,92 @@ test('Complete Super Admin & Subscription Management Workflow', async (t) => {
     const history = await getBusinessSubscriptionHistory(testBusinessId);
     assert.ok(history.length >= 3, 'Subscription lifecycle history should record trial, activation, cancel, expire');
   });
+});
+
+test('Admin accounts never pay: admin-owned stores bypass subscription payment and quotas', async () => {
+  resetInMemoryServerStoreForTest();
+  const adminEmail = 'ramimc679@gmail.com';
+  const adminUid = 'uid_admin_owner_test';
+
+  await registerOrUpdateUser({ uid: adminUid, email: adminEmail, displayName: 'Platform Admin' });
+  await registerOrUpdateBusiness({
+    id: 'biz_admin_owned',
+    ownerId: adminUid,
+    ownerEmail: adminEmail,
+    name: 'Admin Store',
+    category: 'Retail',
+    language: 'ar',
+    currency: 'DZD',
+  });
+
+  const sub = await getBusinessSubscription('biz_admin_owned');
+  assert.equal(sub.status, 'active');
+  assert.equal(sub.planId, ADMIN_BYPASS_PLAN_ID);
+  assert.equal(sub.pricePaid, 0);
+  assert.equal(getAdminBypassPlan().priceMonthly, 0);
+  assert.equal((await getPlanById(ADMIN_BYPASS_PLAN_ID))?.aiLimits.messagesPerMonth, -1);
+
+  for (const feature of [
+    'ai_reply',
+    'add_product',
+    'add_team_member',
+    'channel_connect',
+    'active_conversation',
+  ] as const) {
+    const check = await enforceBusinessSubscription('biz_admin_owned', feature, {
+      currentProductCount: 99999,
+      currentTeamCount: 99999,
+      currentChannelCount: 99999,
+      activeConversationsCount: 99999,
+      dailyAiUsed: 999999,
+      monthlyAiUsed: 9999999,
+    });
+    assert.equal(check.allowed, true, `admin store must be allowed for ${feature}`);
+    assert.equal(check.usage?.dailyLimit, -1);
+  }
+
+  // A granted platform admin also works without payment.
+  const grantedEmail = 'granted_admin_test@example.com';
+  await grantAdminRole({
+    email: grantedEmail,
+    role: 'platform_admin',
+    grantedByEmail: adminEmail,
+    grantedByUid: 'super_admin_test_uid',
+  });
+  await registerOrUpdateBusiness({
+    id: 'biz_granted_admin',
+    ownerId: 'uid_granted_admin',
+    ownerEmail: grantedEmail,
+    name: 'Granted Admin Store',
+    category: 'Retail',
+    language: 'ar',
+    currency: 'DZD',
+  });
+  assert.equal((await enforceBusinessSubscription('biz_granted_admin', 'ai_reply')).allowed, true);
+
+  // Normal stores still must pay.
+  await registerOrUpdateBusiness({
+    id: 'biz_normal_user',
+    ownerId: 'uid_normal_user',
+    ownerEmail: 'normal_user@example.com',
+    name: 'Normal Store',
+    category: 'Retail',
+    language: 'ar',
+    currency: 'DZD',
+  });
+  const blocked = await enforceBusinessSubscription('biz_normal_user', 'ai_reply');
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.reasonCode, 'PAYMENT_REQUIRED');
+
+  // An explicit admin suspension still blocks the admin store.
+  await setBusinessSuspension({
+    businessId: 'biz_admin_owned',
+    suspended: true,
+    reason: 'Test suspension',
+    adminEmail,
+    adminUid,
+  });
+  const suspended = await enforceBusinessSubscription('biz_admin_owned', 'ai_reply');
+  assert.equal(suspended.allowed, false);
+  assert.equal(suspended.reasonCode, 'BUSINESS_SUSPENDED');
 });

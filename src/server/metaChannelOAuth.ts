@@ -31,8 +31,20 @@ const META_CHANNEL_SPECS: Record<MetaOAuthChannel, MetaChannelSpec> = {
   messenger: {
     channel: 'messenger',
     label: 'Facebook Page & Messenger',
-    scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
-    requiredPermissions: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
+    scopes: [
+      'pages_show_list',
+      'pages_messaging',
+      'pages_manage_metadata',
+      'pages_read_engagement',
+      'business_management',
+    ],
+    requiredPermissions: [
+      'pages_show_list',
+      'pages_messaging',
+      'pages_manage_metadata',
+      'pages_read_engagement',
+      'business_management',
+    ],
     accountTypeLabel: 'Facebook Page',
   },
   instagram: {

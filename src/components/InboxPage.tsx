@@ -22,7 +22,8 @@ import {
   UserCircle2,
   Volume2,
 } from 'lucide-react';
-import type { AiProviderId, ChannelType, Conversation, Language, Message, NavSectionId } from '../shared/types';
+import type { AiProviderId, ChannelType, Conversation, Language, Message, NavSectionId, Order } from '../shared/types';
+import { isSupabaseConfigured, upsertOrderInSupabase } from '../services/supabaseClient';
 import type { WorkspaceState } from '../data/workspaceTemplates';
 import {
   extractOrderDraftFromConversation,
@@ -30,6 +31,7 @@ import {
 } from '../shared/autopilot';
 import { detectCustomerDialect } from '../shared/darijaEngine';
 import { validateOrderDraftForSave } from '../shared/aiRouter';
+import { MESSENGER_MAX_AUTO_REPLIES } from '../shared/messengerReplyReasons';
 import { getTranslations } from '../shared/i18n';
 import {
   isVoiceRecordingSupported,
@@ -46,6 +48,7 @@ interface InboxPageProps {
   workspace: WorkspaceState;
   language: Language;
   isCloudAuth?: boolean;
+  initialConversationId?: string;
   getIdToken?: () => Promise<string | null>;
   onRefreshInbox?: () => Promise<void>;
   onUpdateWorkspace: (updater: (prev: WorkspaceState) => WorkspaceState) => void;
@@ -57,6 +60,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   workspace,
   language,
   isCloudAuth = false,
+  initialConversationId,
   getIdToken,
   onRefreshInbox,
   onUpdateWorkspace,
@@ -68,6 +72,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(workspace.conversations[0]?.id || '');
+
+  useEffect(() => {
+    if (!initialConversationId) return;
+    if (!workspace.conversations.some((c) => c.id === initialConversationId)) return;
+    setSelectedId(initialConversationId);
+    setMobilePane('chat');
+  }, [initialConversationId, workspace.conversations]);
   const [composerText, setComposerText] = useState('');
   const [composerMode, setComposerMode] = useState<'reply' | 'internal_note'>('reply');
   const [suggestedReply, setSuggestedReply] = useState<{
@@ -131,6 +142,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const activeCustomer = workspace.customers.find(
     (cust) => cust.id === activeConv?.customerId
   );
+
+  // The real failure detail is shown directly in the banner, not only collapsed.
+  const activeErrorDetail = (() => {
+    const full = String(activeConv?.lastError || '');
+    const marker = ' — التفصيل:';
+    const idx = full.indexOf(marker);
+    if (idx >= 0) return full.slice(idx + marker.length).trim();
+    return String(activeConv?.processingError || '').trim();
+  })();
 
   const activeDialect = useMemo(() => {
     if (!activeConv) return null;
@@ -608,11 +628,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         }));
       }
       if (!res.ok || !data.ok) {
+        const rawError = data.error || '';
         onToast(
-          data.error ||
-            (language === 'ar'
-              ? 'تعذر إرسال الرد التلقائي الآن. حاول مرة أخرى.'
-              : 'Could not send the automatic reply now. Try again.'),
+          /already in progress/i.test(rawError)
+            ? language === 'ar'
+              ? 'معالجة الرد التلقائي قيد التنفيذ بالفعل. انتظر قليلاً.'
+              : 'The automatic reply is already being processed. Please wait.'
+            : rawError ||
+                (language === 'ar'
+                  ? 'تعذر إرسال الرد التلقائي الآن. حاول مرة أخرى.'
+                  : 'Could not send the automatic reply now. Try again.'),
           'error'
         );
         return;
@@ -724,6 +749,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         : 'Extracted from conversation — ready for owner review & approval.';
 
     const nowIso = new Date().toISOString();
+    const draftOrderId =
+      existingDraftOrder?.id || `ord_conv_${activeConv.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    const draftOrderCreatedAt = existingDraftOrder?.createdAt || nowIso;
     const orderBase = {
       businessId: workspace.business.id,
       orderCode: code,
@@ -743,6 +771,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       aiConfidenceNote: missingNote,
       updatedAt: nowIso,
     };
+    const savedDraftOrder: Order = {
+      ...orderBase,
+      id: draftOrderId,
+      createdAt: draftOrderCreatedAt,
+    };
 
     onUpdateWorkspace((prev) => ({
       ...prev,
@@ -750,15 +783,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         ? prev.orders.map((o) =>
             o.id === existingDraftOrder.id ? { ...o, ...orderBase, orderCode: o.orderCode, createdAt: o.createdAt } : o
           )
-        : [
-            {
-              ...orderBase,
-              id: `ord_${Date.now()}`,
-              createdAt: nowIso,
-            },
-            ...prev.orders,
-          ],
+        : [savedDraftOrder, ...prev.orders],
     }));
+    if (isSupabaseConfigured()) {
+      void upsertOrderInSupabase(workspace.business.id, savedDraftOrder).catch(() => {});
+    }
     onToast(
       existingDraftOrder
         ? language === 'ar'
@@ -783,7 +812,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         }`}
       >
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.inbox}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -830,7 +859,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             <div className="flex items-center gap-2.5 text-xs min-w-0">
               <Facebook className="w-4 h-4 text-[#1877F2] shrink-0" />
               <div className="min-w-0">
-                <span className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <span className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {messengerIntegration.accountName || 'Facebook Page'}
                 </span>
                 <span className="text-[#667085] dark:text-[#A8B3C7] ms-2">
@@ -875,14 +904,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:min-h-[620px]">
         {/* Left: Conversation List */}
         <Card
-          className={`lg:col-span-3 flex-col max-h-[calc(100dvh-260px)] lg:max-h-[640px] ${
+          className={`lg:col-span-3 flex-col max-h-[640px] ${
             mobilePane === 'list' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"
         >
           <div className="p-3.5 border-b border-[#E5E7EB] dark:border-[#263247] space-y-2.5">
             <div className="relative">
-              <Search className="w-4 h-4 text-[#667085] absolute top-3 ltr:left-3 rtl:right-3" />
+              <Search className="w-4 h-4 text-[#667085] absolute top-1/2 -translate-y-1/2 ltr:left-3 rtl:right-3 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -900,7 +929,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => setChannelFilter(ch)}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                     channelFilter === ch
-                      ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                      ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                       : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                   }`}
                 >
@@ -912,7 +941,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 onClick={() => setUnreadOnly(!unreadOnly)}
                 className={`px-2.5 py-1 text-[11px] font-medium rounded-lg cursor-pointer ${
                   unreadOnly
-                    ? 'bg-[#7C3AED] text-white'
+                    ? 'bg-[#214FD8] text-white'
                     : 'text-[#667085] dark:text-[#A8B3C7] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                 }`}
               >
@@ -932,16 +961,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   onClick={() => handleSelectConversation(conv.id)}
                   className={`w-full text-start p-3.5 transition-colors cursor-pointer ${
                     activeConv?.id === conv.id
-                      ? 'bg-[#F5F3FF]/70 dark:bg-[#7C3AED]/10'
+                      ? 'bg-[#EEF3FF]/70 dark:bg-[#214FD8]/10'
                       : 'hover:bg-[#F8FAFC] dark:hover:bg-[#18243A]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <span className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {conv.customerName}
                     </span>
                     {conv.unreadCount > 0 && (
-                      <span className="font-mono-num text-[11px] font-bold text-[#7C3AED]">
+                      <span className="font-mono-num text-[11px] font-bold text-[#214FD8]">
                         {conv.unreadCount}
                       </span>
                     )}
@@ -960,7 +989,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
         {/* Middle: Messages Stream + Composer */}
         <Card
-          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[calc(100dvh-185px)] lg:max-h-[640px] ${
+          className={`lg:col-span-6 flex-col min-h-[420px] max-h-[640px] ${
             mobilePane === 'chat' ? 'flex' : 'hidden'
           } lg:flex`}
           padding="none"
@@ -983,7 +1012,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     type="button"
                     onClick={() => setMobilePane('list')}
                     aria-label={language === 'ar' ? 'الرجوع للمحادثات' : 'Back to conversations'}
-                    className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#172033] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
+                    className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-[#E5E7EB] dark:border-[#263247] flex items-center justify-center text-[#121A2D] dark:text-[#F8FAFC] hover:bg-[#F8FAFC] dark:hover:bg-[#18243A] cursor-pointer"
                   >
                     {language === 'ar' ? (
                       <ArrowRight className="w-4 h-4" />
@@ -992,7 +1021,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     )}
                   </button>
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC] truncate">
+                    <div className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC] truncate">
                       {activeConv.customerName}
                     </div>
                     <div className="text-xs text-[#667085] dark:text-[#A8B3C7] truncate">
@@ -1000,7 +1029,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       {activeDialect ? (
                         <>
                           {' · '}
-                          <span className="font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                          <span className="font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                             {activeDialect.dialect === 'darija'
                               ? language === 'ar'
                                 ? 'دارجة جزائرية'
@@ -1080,8 +1109,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           isNote
                             ? 'bg-[#FEF3C7] dark:bg-[#F5A623]/20 text-[#92400E] dark:text-[#FCD34D] border border-[#F5A623]/30'
                             : isCustomer
-                            ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#172033] dark:text-[#F8FAFC]'
-                            : 'bg-[#101828] dark:bg-[#7C3AED] text-white'
+                            ? 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#121A2D] dark:text-[#F8FAFC]'
+                            : 'bg-[#121A2D] dark:bg-[#214FD8] text-white'
                         }`}
                       >
                         <div className="text-[11px] opacity-75 mb-1 font-medium">
@@ -1150,7 +1179,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         <button
                           type="button"
                           onClick={() => void handlePlayMessageTts(m.id, m.text)}
-                          className="inline-flex items-center gap-1 hover:text-[#7C3AED] cursor-pointer"
+                          className="inline-flex items-center gap-1 hover:text-[#214FD8] cursor-pointer"
                           title={
                             playingMessageId === m.id
                               ? language === 'ar'
@@ -1162,7 +1191,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           }
                         >
                           {playingMessageId === m.id ? (
-                            <Square className="w-3 h-3 text-[#7C3AED]" />
+                            <Square className="w-3 h-3 text-[#214FD8]" />
                           ) : (
                             <Volume2 className="w-3 h-3" />
                           )}
@@ -1191,7 +1220,87 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ? 'لم يُرسل الرد التلقائي لهذه الرسالة بعد'
                             : 'The automatic reply was not sent for this message yet'}
                         </div>
-                        <div className="text-[11px] break-words opacity-90">{activeConv.lastError}</div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {String(activeConv.lastError || '').split(' — التفصيل:')[0]}
+                        </div>
+                        {activeErrorDetail && (
+                          <div className="text-[11px] mt-1 break-words font-medium text-[#B42318] dark:text-[#FDA29B]">
+                            {language === 'ar' ? 'السبب الفعلي: ' : 'Actual reason: '}
+                            {activeErrorDetail}
+                          </div>
+                        )}
+                        {activeConv.autoReplyNextAttemptAt &&
+                          new Date(activeConv.autoReplyNextAttemptAt).getTime() > Date.now() && (
+                            <div className="text-[11px] mt-1 font-medium text-[#92400E] dark:text-[#FCD34D]">
+                              {language === 'ar'
+                                ? `إعادة المحاولة التلقائية مجدولة (محاولة ${activeConv.autoReplyRetries || 1} من ${MESSENGER_MAX_AUTO_REPLIES})…`
+                                : `Automatic retry scheduled (attempt ${activeConv.autoReplyRetries || 1} of ${MESSENGER_MAX_AUTO_REPLIES})…`}
+                            </div>
+                          )}
+                        {activeConv.processingStep === 'failed' && (
+                          <div className="text-[11px] mt-1 font-medium text-[#92400E] dark:text-[#FCD34D]">
+                            {language === 'ar'
+                              ? `توقفت المحاولات التلقائية بعد ${MESSENGER_MAX_AUTO_REPLIES} محاولات. يمكنك الضغط على «إعادة إرسال الرد بالذكاء».`
+                              : `Automatic retries stopped after ${MESSENGER_MAX_AUTO_REPLIES} attempts. You can press Retry AI reply.`}
+                          </div>
+                        )}
+                        <details className="mt-1 text-[10px] opacity-80">
+                          <summary className="cursor-pointer select-none">
+                            {language === 'ar' ? 'التفاصيل (للإدارة)' : 'Details (admins)'}
+                          </summary>
+                          <pre className="whitespace-pre-wrap break-words mt-1 max-h-32 overflow-auto">
+                            {activeConv.lastError}
+                          </pre>
+                        </details>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={retryingAi}
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRetryMessengerAi()}
+                    >
+                      {language === 'ar' ? 'إعادة إرسال الرد بالذكاء' : 'Retry AI reply'}
+                    </Button>
+                  </div>
+                )}
+
+              {/* Messenger processing-in-progress / interrupted banner */}
+              {activeConv.channel === 'messenger' &&
+                !activeConv.lastError &&
+                activeConv.processingStep &&
+                activeConv.processingStep !== 'completed' &&
+                activeConv.messages[activeConv.messages.length - 1]?.senderType === 'customer' && (
+                  <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#2A1F0F] border border-[#F5A623]/40 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 text-[#92400E] dark:text-[#FCD34D] min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">
+                          {language === 'ar'
+                            ? 'معالجة الرد التلقائي قيد التنفيذ أو انقطعت'
+                            : 'Automatic reply processing is in progress or was interrupted'}
+                        </div>
+                        <div className="text-[11px] break-words opacity-90">
+                          {language === 'ar' ? 'آخر خطوة: ' : 'Last step: '}
+                          {activeConv.processingStep}
+                          {activeConv.processingUpdatedAt
+                            ? ` · ${new Date(activeConv.processingUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                            : ''}
+                        </div>
+                        {(activeConv.processingError || activeErrorDetail) && (
+                          <div className="text-[11px] mt-1 break-words font-medium text-[#B42318] dark:text-[#FDA29B]">
+                            {language === 'ar' ? 'السبب الفعلي: ' : 'Actual reason: '}
+                            {activeConv.processingError || activeErrorDetail}
+                          </div>
+                        )}
+                        {activeConv.autoReplyNextAttemptAt && (
+                          <div className="text-[11px] mt-1 opacity-90">
+                            {language === 'ar'
+                              ? `حماية تلقائية: ستتم إعادة المحاولة تلقائياً (محاولة ${activeConv.autoReplyRetries || 1} من ${MESSENGER_MAX_AUTO_REPLIES}) إن لم يبدأ الرد.`
+                              : `Automatic protection: the reply is retried automatically (attempt ${activeConv.autoReplyRetries || 1} of ${MESSENGER_MAX_AUTO_REPLIES}) if it does not start.`}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <Button
@@ -1208,9 +1317,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {/* AI Suggested Reply Banner */}
               {suggestedReply && (
-                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#7C3AED]/15 border border-[#7C3AED]/30 text-xs space-y-1.5">
+                <div className="mx-4 mb-2 p-3 rounded-xl bg-[#EEF3FF] dark:bg-[#214FD8]/15 border border-[#214FD8]/30 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#7C3AED]">
+                    <span className="font-semibold text-[#214FD8]">
                       {language === 'ar'
                         ? 'رد مقترح من الموظف الذكي'
                         : 'Suggested AI Reply'}
@@ -1221,7 +1330,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         onClick={() =>
                           void handlePlayMessageTts('suggested_reply', suggestedReply.text)
                         }
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         {playingMessageId === 'suggested_reply' ? (
                           <Square className="w-3 h-3" />
@@ -1239,7 +1348,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowExplanation(!showExplanation)}
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         <Info className="w-3.5 h-3.5" />
                         {language === 'ar' ? 'شرح الرد' : 'Explain'}
@@ -1247,7 +1356,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <button
                         type="button"
                         onClick={handleGenerateAiSuggestion}
-                        className="inline-flex items-center gap-1 text-[#172033] dark:text-white underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#121A2D] dark:text-white underline cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         {language === 'ar' ? 'إعادة التوليد' : 'Regenerate'}
@@ -1281,7 +1390,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       onClick={() => setComposerMode('reply')}
                       className={`px-2.5 py-1 text-xs font-medium rounded-lg cursor-pointer ${
                         composerMode === 'reply'
-                          ? 'bg-[#101828] text-white dark:bg-[#7C3AED]'
+                          ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]'
                           : 'text-[#667085]'
                       }`}
                     >
@@ -1314,7 +1423,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       size="sm"
                       variant="outline"
                       loading={generatingAi}
-                      icon={<Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />}
+                      icon={<Sparkles className="w-3.5 h-3.5 text-[#214FD8]" />}
                       onClick={handleGenerateAiSuggestion}
                     >
                       {language === 'ar' ? 'توليد رد مقترح بالذكاء' : 'Generate AI Reply'}
@@ -1342,7 +1451,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         ? 'اكتب ردك هنا أو ولّد رداً مقترحاً...'
                         : 'Type your reply or generate an AI suggestion...'
                     }
-                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
+                    className="flex-1 w-full rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-white dark:bg-[#0B1220] p-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#214FD8]/40"
                   />
                   <div className="flex sm:flex-col justify-end gap-2">
                     <Button
@@ -1390,13 +1499,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           padding="md"
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-sm font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'ملف العميل والتحكم' : 'Customer & Actions'}
             </h2>
             <button
               type="button"
               onClick={() => setMobilePane('chat')}
-              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#7C3AED] cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#214FD8] cursor-pointer"
             >
               {language === 'ar' ? (
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -1412,7 +1521,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 <div className="text-[#667085] dark:text-[#A8B3C7]">
                   {language === 'ar' ? 'الاسم الكامل' : 'Customer'}
                 </div>
-                <div className="text-sm font-semibold text-[#172033] dark:text-[#F8FAFC] mt-0.5">
+                <div className="text-sm font-semibold text-[#121A2D] dark:text-[#F8FAFC] mt-0.5">
                   {activeConv.customerName}
                 </div>
               </div>
@@ -1461,7 +1570,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {activeConv.orderDraft && (
                 <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-1.5">
-                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="flex items-center gap-1.5 font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {activeConv.orderDraft.readyForApproval ? (
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#16A36A] shrink-0" />
                     ) : (
@@ -1481,7 +1590,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     {activeConv.orderDraft.quantity}
                     {activeConv.orderDraft.variant ? ` · ${activeConv.orderDraft.variant}` : ''}
                     {' · '}
-                    <span className="font-mono-num font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                    <span className="font-mono-num font-semibold text-[#121A2D] dark:text-[#F8FAFC]">
                       {activeConv.orderDraft.total} {workspace.business.currency}
                     </span>
                   </div>
@@ -1511,7 +1620,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
               {lastExtraction && (
                 <div className="p-3 rounded-xl border border-[#E5E7EB] dark:border-[#263247] bg-[#F8FAFC] dark:bg-[#0B1220] space-y-2">
-                  <div className="flex items-center gap-1.5 font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="flex items-center gap-1.5 font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     {lastExtraction.missingFields.length > 0 ? (
                       <AlertTriangle className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
                     ) : (

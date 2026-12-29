@@ -5,6 +5,7 @@ import { setTokenVerifierForTest } from './adminAuth';
 import { resetInMemoryServerStoreForTest } from './firestoreRest';
 import { resetPlatformAiForTest } from './platformAiManager';
 import { resetMessengerServiceForTest } from './messengerService';
+import { activateSubscriptionManual } from './superAdminSystem';
 import { getMerchantCorrectionsPrompt } from './merchantAiInsights';
 
 test('Merchant AI feedback, detailed usage tracking, self-service onboarding, and Super Admin provider controls', async (t) => {
@@ -137,6 +138,18 @@ test('Merchant AI feedback, detailed usage tracking, self-service onboarding, an
         }),
       });
       assert.equal(ctxRes.status, 200);
+
+      // Test setup: new stores start on pending_payment by design, so activate the
+      // plan here (same as a Super Admin approving payment) to test paid AI routes.
+      await activateSubscriptionManual({
+        businessId: m.businessId,
+        businessName: m.name,
+        ownerEmail: m.email,
+        planId: 'pro',
+        durationDays: 30,
+        adminEmail: 'ramimc679@gmail.com',
+        adminUid: 'uid_super_ai_features',
+      });
     }
   });
 

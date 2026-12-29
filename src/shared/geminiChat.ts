@@ -30,6 +30,26 @@ export interface FreeGeminiChatModelOption {
 
 export const FREE_GEMINI_CHAT_MODELS: FreeGeminiChatModelOption[] = [
   {
+    id: 'gemini-2.5-flash',
+    name: 'Gemini 2.5 Flash (Free)',
+    description: {
+      ar: 'سريع ومجاني للدردشة التجارية والردود الذكية.',
+      fr: 'Rapide et gratuit pour les réponses commerciales.',
+      en: 'Fast free-tier model for commerce chat and drafting.',
+    },
+    isFree: true,
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    name: 'Gemini 2.5 Flash Lite (Free)',
+    description: {
+      ar: 'خفيف ومناسب للاستجابات القصيرة والسريعة.',
+      fr: 'Léger et rapide pour les tâches courtes.',
+      en: 'Lightweight free-tier model for low-latency replies.',
+    },
+    isFree: true,
+  },
+  {
     id: 'gemini-4-hydrogen',
     name: 'Gemini 4 Hydrogen (Free)',
     description: {

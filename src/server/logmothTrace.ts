@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import process from 'node:process';
 
 export const LOGMOTH_NAMESPACE = 'agent_traces';
 
@@ -135,7 +134,8 @@ interface BatchReceiptEntry {
 }
 
 function readEnv(key: string): string | undefined {
-  const value = process.env[key];
+  const nodeProcess = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  const value = nodeProcess?.env?.[key];
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;

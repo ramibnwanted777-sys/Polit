@@ -103,7 +103,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.analytics}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -120,7 +120,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                 type="button"
                 onClick={() => setRange(r)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                  range === r ? 'bg-[#101828] text-white dark:bg-[#7C3AED]' : 'text-[#667085]'
+                  range === r ? 'bg-[#121A2D] text-white dark:bg-[#214FD8]' : 'text-[#667085]'
                 }`}
               >
                 {r.toUpperCase()}
@@ -163,7 +163,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {language === 'ar' ? 'معدل التحويل' : 'Conversion Rate'}
           </div>
-          <div className="font-mono-num text-2xl font-bold text-[#7C3AED] mt-2">
+          <div className="font-mono-num text-2xl font-bold text-[#214FD8] mt-2">
             {analytics.conversionRate}%
           </div>
           <p className="text-[11px] text-[#667085] mt-2">

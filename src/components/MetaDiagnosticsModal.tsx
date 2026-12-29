@@ -84,7 +84,7 @@ export const MetaDiagnosticsModal: React.FC<MetaDiagnosticsModalProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs text-[#667085] dark:text-[#A8B3C7]">
             {isAr ? 'الحالة العامة:' : 'Overall Status:'}{' '}
-            <strong className="text-[#172033] dark:text-[#F8FAFC]">
+            <strong className="text-[#121A2D] dark:text-[#F8FAFC]">
               {report?.overallStatus || (loading ? '...' : '—')}
             </strong>
           </div>
@@ -121,7 +121,7 @@ export const MetaDiagnosticsModal: React.FC<MetaDiagnosticsModalProps> = ({
                   <ShieldAlert className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
                 )}
                 <div className="space-y-0.5 min-w-0">
-                  <div className="font-bold text-[#172033] dark:text-[#F8FAFC]">
+                  <div className="font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                     [{chk.code}] {chk.title || chk.label || chk.category}
                   </div>
                   {chk.detail && (
@@ -130,7 +130,7 @@ export const MetaDiagnosticsModal: React.FC<MetaDiagnosticsModalProps> = ({
                     </div>
                   )}
                   {chk.actionHint && (
-                    <div className="text-[#7C3AED] font-medium">{chk.actionHint}</div>
+                    <div className="text-[#214FD8] font-medium">{chk.actionHint}</div>
                   )}
                 </div>
               </div>

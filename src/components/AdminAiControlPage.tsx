@@ -24,6 +24,7 @@ import type {
   NavSectionId,
 } from '../shared/types';
 import { getTranslations } from '../shared/i18n';
+import { detectProviderFromApiKey } from '../shared/aiRouter';
 import { Button, Card, InputField, Modal, SelectField, StatusLabel } from './ui/Primitives';
 
 interface AdminAiControlPageProps {
@@ -54,7 +55,7 @@ interface BusinessAiAssignmentRow {
 
 const ASSIGNMENT_DEFAULT_MODELS: Record<AssignmentProviderId, string> = {
   openrouter: 'openrouter/free',
-  groq: 'llama-3.3-70b-versatile',
+  groq: 'openai/gpt-oss-120b',
   deepseek: 'deepseek-chat',
   nvidia: 'meta/llama-3.3-70b-instruct',
   custom: '',
@@ -85,6 +86,15 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   const [formEndpoint, setFormEndpoint] = useState('');
   const [formCapabilities, setFormCapabilities] = useState<AiProviderCapability[]>(['chat']);
   const [saving, setSaving] = useState(false);
+
+  // Quick add: API key only (provider detected from key prefix)
+  const [quickKey, setQuickKey] = useState('');
+  const [quickProvider, setQuickProvider] = useState<string>('');
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickResult, setQuickResult] = useState<{
+    tone: 'green' | 'red' | 'warning';
+    text: string;
+  } | null>(null);
 
   // Per-account dedicated AI provider & key
   const [assignments, setAssignments] = useState<BusinessAiAssignmentRow[]>([]);
@@ -149,6 +159,78 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const quickDetection = detectProviderFromApiKey(quickKey);
+  const quickNeedsChoice = quickKey.trim().length >= 8 && !quickDetection.providerId;
+  const quickOptions = quickDetection.ambiguous
+    ? quickDetection.candidates
+    : (['groq', 'openrouter', 'gemini', 'nvidia', 'anthropic', 'deepseek'] as const);
+  const providerNameAr = (id: string) =>
+    id === 'groq'
+      ? 'Groq'
+      : id === 'openrouter'
+      ? 'OpenRouter'
+      : id === 'gemini'
+      ? 'Google Gemini'
+      : id === 'nvidia'
+      ? 'NVIDIA'
+      : id === 'anthropic'
+      ? 'Anthropic'
+      : id === 'deepseek'
+      ? 'DeepSeek'
+      : id;
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = quickKey.trim();
+    if (key.length < 8) {
+      setQuickResult({ tone: 'red', text: '❌ أدخل مفتاح API صالحاً أولاً.' });
+      return;
+    }
+    const chosen = quickDetection.providerId || quickProvider;
+    if (!chosen) {
+      setQuickResult({
+        tone: 'warning',
+        text: quickDetection.ambiguous
+          ? '⚠️ المفتاح يبدأ بـ sk- ولا يكفي لتحديد المزود. اختر المزود أولاً. لن يُرسل المفتاح إلى أي شركة قبل اختيارك.'
+          : '⚠️ لم أتعرف على نوع المزود من شكل المفتاح. اختر المزود أولاً.',
+      });
+      return;
+    }
+    setQuickBusy(true);
+    setQuickResult(null);
+    try {
+      const res = await authFetch('/api/admin/ai/providers/auto-add', {
+        method: 'POST',
+        body: JSON.stringify({ apiKey: key, providerId: chosen }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: 'green' | 'red' | 'needs_choice';
+        messageAr?: string;
+        error?: string;
+      };
+      if (data.ok && data.status === 'green') {
+        setQuickResult({ tone: 'green', text: data.messageAr || '✅ تمت إضافة المزود بنجاح.' });
+        setQuickKey('');
+        setQuickProvider('');
+        await loadData();
+        onToast(data.messageAr || '✅ تمت إضافة المزود بنجاح.', 'success');
+      } else if (data.status === 'needs_choice') {
+        setQuickResult({ tone: 'warning', text: data.messageAr || '⚠️ اختر المزود أولاً.' });
+      } else {
+        setQuickResult({
+          tone: 'red',
+          text: data.messageAr || data.error || '❌ فشلت إضافة المزود. تحقق من المفتاح.',
+        });
+        onToast(data.messageAr || data.error || 'Failed to add provider.', 'error');
+      }
+    } catch {
+      setQuickResult({ tone: 'red', text: '❌ تعذر الاتصال بالخادم. أعد المحاولة.' });
+    } finally {
+      setQuickBusy(false);
+    }
+  };
 
   const handleSaveAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -456,7 +538,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           <ShieldAlert className="w-5 h-5" />
           <span>{language === 'ar' ? 'وصول مقيّد لمديري المنصة فقط' : 'Restricted Administrator Access'}</span>
         </div>
-        <p className="text-xs text-[#172033] dark:text-[#F8FAFC]">{accessError}</p>
+        <p className="text-xs text-[#121A2D] dark:text-[#F8FAFC]">{accessError}</p>
       </Card>
     );
   }
@@ -473,11 +555,11 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold text-[#7C3AED] flex items-center gap-1.5">
+          <div className="text-[11px] font-bold text-[#214FD8] flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{language === 'ar' ? 'صلاحية مسؤول المنصة الموثق' : 'VERIFIED PLATFORM ADMIN ONLY'}</span>
           </div>
-          <h1 className="text-[23px] md:text-[28px] font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h1 className="text-[23px] md:text-[28px] font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {t.nav.admin_ai_control}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -552,6 +634,87 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
         </Card>
       </div>
 
+      {/* Quick Add Provider: API key only */}
+      <Card padding="lg" className="space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
+            {language === 'ar' ? 'إضافة مزود سريعة بمفتاح API فقط' : 'Quick Add Provider with API Key Only'}
+          </h2>
+          <p className="text-xs text-[#667085] dark:text-[#A8B3C7] mt-1">
+            {language === 'ar'
+              ? 'ألصق المفتاح فقط. يتم التعرف على المزود من بادئة المفتاح: gsk_ = Groq، sk-or- = OpenRouter، AIza أو AQ. = Gemini، nvapi- = NVIDIA، sk-ant- = Anthropic. إذا كان المفتاح يبدأ بـ sk- فقط فسيُطلب منك اختيار المزود قبل إرساله لأي شركة. بعدها نجلب قائمة النماذج ونختبرها ونختار نموذجاً يعمل تلقائياً.'
+              : 'Paste only the API key. The provider is detected from the prefix: gsk_ = Groq, sk-or- = OpenRouter, AIza or AQ. = Gemini, nvapi- = NVIDIA, sk-ant- = Anthropic. A generic sk- key asks you to choose before any request is sent. Then models are listed, tested, and the first working one is saved.'}
+          </p>
+        </div>
+        <form onSubmit={handleQuickAdd} className="space-y-3 text-xs">
+          <InputField
+            label={language === 'ar' ? 'مفتاح API' : 'API Key'}
+            type="password"
+            value={quickKey}
+            onChange={(e) => {
+              setQuickKey(e.target.value);
+              setQuickResult(null);
+            }}
+            placeholder="gsk_... / sk-or-... / sk-ant-... / sk-... / AIza... / AQ.... / nvapi-..."
+          />
+          {quickKey.trim().length >= 8 && (
+            <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7]">
+              {quickDetection.providerId ? (
+                <span className="text-[#067647] dark:text-[#6CE9A6]">
+                  {language === 'ar'
+                    ? `تم التعرف على المزود من المفتاح: ${providerNameAr(quickDetection.providerId)}`
+                    : `Detected provider from key: ${quickDetection.providerId}`}
+                </span>
+              ) : quickDetection.ambiguous ? (
+                <span className="text-[#B54708] dark:text-[#FDB022]">
+                  {language === 'ar'
+                    ? 'المفتاح يبدأ بـ sk- ولا يحدد الشركة وحده. اختر المزود:'
+                    : 'Key starts with sk- and is ambiguous. Choose the provider:'}
+                </span>
+              ) : (
+                <span className="text-[#B54708] dark:text-[#FDB022]">
+                  {language === 'ar'
+                    ? 'بادئة المفتاح غير معروفة. اختر المزود:'
+                    : 'Unknown key prefix. Choose the provider:'}
+                </span>
+              )}
+            </div>
+          )}
+          {quickNeedsChoice && (
+            <SelectField
+              label={language === 'ar' ? 'اختر المزود' : 'Choose Provider'}
+              value={quickProvider}
+              onChange={(e) => setQuickProvider(e.target.value)}
+            >
+              <option value="">{language === 'ar' ? '— اختر —' : '— Select —'}</option>
+              {quickOptions.map((id) => (
+                <option key={id} value={id}>
+                  {providerNameAr(id)}
+                </option>
+              ))}
+            </SelectField>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="primary" loading={quickBusy}>
+              {language === 'ar' ? 'إضافة وفحص تلقائي' : 'Add & Test Automatically'}
+            </Button>
+          </div>
+          {quickResult && (
+            <div
+              className={`rounded-xl border px-3 py-2.5 text-xs font-medium ${
+                quickResult.tone === 'green'
+                  ? 'border-[#16A36A] bg-[#ECFDF3] text-[#067647] dark:bg-[#16A36A]/10 dark:text-[#6CE9A6]'
+                  : quickResult.tone === 'warning'
+                  ? 'border-[#F79009] bg-[#FFFAEB] text-[#B54708] dark:bg-[#F79009]/10 dark:text-[#FDB022]'
+                  : 'border-[#E5484D] bg-[#FEF3F2] text-[#B42318] dark:bg-[#E5484D]/10 dark:text-[#FDA29B]'
+              }`}
+            >
+              {quickResult.text}
+            </div>
+          )}
+        </form>
+      </Card>
+
       {/* Providers List */}
       {loading ? (
         <Card padding="lg" className="text-center text-xs text-[#667085]">
@@ -564,11 +727,11 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#F5F3FF] text-[#7C3AED] dark:bg-[#7C3AED]/20">
+                    <span className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-md bg-[#EEF3FF] text-[#214FD8] dark:bg-[#214FD8]/20">
                       #{p.priority}
                     </span>
-                    <Cpu className="w-4 h-4 text-[#7C3AED]" />
-                    <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">{p.name}</h2>
+                    <Cpu className="w-4 h-4 text-[#214FD8]" />
+                    <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">{p.name}</h2>
                   </div>
                   <div className="text-[11px] text-[#667085] dark:text-[#A8B3C7] mt-0.5 font-mono-num break-all">
                     {p.providerId} · {p.maskedKey || (p.hasCredentials ? 'Configured' : 'No Key')}
@@ -639,7 +802,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               </div>
 
               <div>
-                <label className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+                <label className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                   {language === 'ar' ? 'النموذج المختار' : 'Selected Model'}
                 </label>
                 <select
@@ -742,7 +905,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       {/* Per-Account Dedicated AI Provider & Key */}
       <Card padding="lg" className="space-y-4">
         <div>
-          <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+          <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
             {language === 'ar'
               ? 'ذكاء خاص ومفتاح خاص لكل حساب'
               : 'Dedicated AI Provider & Key per Account'}
@@ -852,7 +1015,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
 
       {/* Per-Store Usage Monitoring Table */}
       <Card padding="lg" className="space-y-3">
-        <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+        <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
           {language === 'ar' ? 'مراقبة استهلاك المتاجر اليومي (منع استنزاف المنصة)' : 'Per-Store Daily Quota Usage'}
         </h2>
         {usageRows.length === 0 ? (
@@ -864,7 +1027,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             {usageRows.map((row) => (
               <div key={row.businessId} className="py-2.5 flex items-center justify-between gap-2">
                 <span className="font-mono-num font-semibold">{row.businessId}</span>
-                <span dir="ltr" className="font-mono-num font-bold text-[#172033] dark:text-[#F8FAFC]">
+                <span dir="ltr" className="font-mono-num font-bold text-[#121A2D] dark:text-[#F8FAFC]">
                   {row.dailyUsed} / {row.dailyLimit}
                 </span>
               </div>
@@ -877,7 +1040,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
       <Card padding="lg" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-[#172033] dark:text-[#F8FAFC]">
+            <h2 className="text-base font-bold text-[#121A2D] dark:text-[#F8FAFC]">
               {language === 'ar' ? 'تتبع استخدام الذكاء الاصطناعي التفصيلي' : 'Detailed AI Usage Tracking'}
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#A8B3C7]">
@@ -973,12 +1136,16 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               const id = e.target.value as AiProviderId;
               setFormProviderId(id);
               if (id === 'openrouter') setFormModel('openrouter/free');
-              else if (id === 'gemini') setFormModel('gemini-4-hydrogen');
-              else if (id === 'groq') setFormModel('llama-3.3-70b-versatile');
+              else if (id === 'gemini') setFormModel('gemini-2.5-flash');
+              else if (id === 'groq') setFormModel('openai/gpt-oss-120b');
               else if (id === 'deepseek') setFormModel('deepseek-chat');
               else if (id === 'nvidia') {
                 setFormModel('meta/llama-3.3-70b-instruct');
                 setFormName('Platform NVIDIA');
+                setFormEndpoint('');
+              } else if (id === 'anthropic') {
+                setFormModel('claude-sonnet-4-5');
+                setFormName('Platform Anthropic');
                 setFormEndpoint('');
               } else if (id === 'custom') {
                 setFormModel('');
@@ -992,6 +1159,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
             <option value="groq">Groq Free Tier</option>
             <option value="deepseek">DeepSeek (operator key, disabled by default)</option>
             <option value="nvidia">NVIDIA (OpenAI-compatible API)</option>
+            <option value="anthropic">Anthropic (Claude API)</option>
             <option value="custom">Custom OpenAI-compatible provider</option>
             <option value="ollama">Self-Hosted Ollama</option>
           </SelectField>
@@ -1034,7 +1202,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
           />
           {formProviderId !== 'ollama' && (
             <div className="space-y-1.5">
-              <div className="text-xs font-medium text-[#172033] dark:text-[#F8FAFC]">
+              <div className="text-xs font-medium text-[#121A2D] dark:text-[#F8FAFC]">
                 {language === 'ar' ? 'القدرات المدعومة' : 'Supported Capabilities'}
               </div>
               <div className="flex flex-wrap gap-3 text-xs">
@@ -1078,7 +1246,7 @@ export const AdminAiControlPage: React.FC<AdminAiControlPageProps> = ({
               type="password"
               value={formApiKey}
               onChange={(e) => setFormApiKey(e.target.value)}
-              placeholder="nvapi-... / sk-... / AIza... / gsk_..."
+              placeholder="nvapi-... / sk-... / sk-ant-... / AIza... / AQ.... / gsk_..."
             />
           )}
           <div className="flex justify-end gap-2">
