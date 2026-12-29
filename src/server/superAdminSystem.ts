@@ -4,6 +4,7 @@ import type {
   AdminUserRecord,
   BusinessSubscriptionRecord,
   Currency,
+  Language,
   NotificationItem,
   PaymentInstructionsConfig,
   PaymentRequest,
@@ -595,6 +596,26 @@ export async function getBusinessSubscription(
         notes: 'Subscription period ended; store data preserved safely.',
       });
     }
+    // Keep the client Firestore subscription record in sync with the server so
+    // the two stores never disagree (the server is the source of truth).
+    void (async () => {
+      try {
+        const clientRecord = await getServerDoc<BusinessSubscriptionRecord>(
+          'businessSubscriptions',
+          businessId
+        );
+        if (
+          clientRecord &&
+          (clientRecord.status !== found.status ||
+            clientRecord.expiresAt !== found.expiresAt ||
+            clientRecord.planId !== found.planId)
+        ) {
+          await setServerDoc('businessSubscriptions', businessId, found);
+        }
+      } catch {
+        // Best effort: never block subscription reads on client sync.
+      }
+    })();
     return found;
   }
 
@@ -716,6 +737,8 @@ export async function activateSubscriptionManual(params: {
   };
 
   await updateSubscriptionRecord(subRecord);
+  // Keep the client Firestore record aligned with the authoritative server record.
+  await setServerDoc('businessSubscriptions', params.businessId, subRecord).catch(() => {});
 
   await recordSubscriptionHistory({
     businessId: params.businessId,
@@ -1170,13 +1193,37 @@ export async function reviewPaymentRequest(params: {
       notes: `Approved payment request ${req.id}. Ref: ${req.referenceNumber || 'N/A'}. ${params.adminNotes || ''}`,
     });
     req.activatedSubscriptionId = activatedSub.id;
+    const regBizForLang = await getServerDoc<RegisteredBusinessRecord>(
+      BUSINESSES_COLLECTION,
+      req.businessId
+    ).catch(() => null);
+    const businessLang: Language =
+      regBizForLang?.language === 'fr' || regBizForLang?.language === 'en'
+        ? (regBizForLang.language as Language)
+        : 'ar';
+    const approvedTitle =
+      businessLang === 'ar'
+        ? 'تم تأكيد الدفع وتفعيل الاشتراك'
+        : businessLang === 'fr'
+        ? 'Paiement approuvé'
+        : 'Subscription Payment Approved';
+    const approvedBody =
+      businessLang === 'ar'
+        ? `تمت الموافقة على دفعك لباقة "${req.planName}" (${req.amount} ${req.currency}). الاشتراك فعال حتى ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`
+        : businessLang === 'fr'
+        ? `Votre paiement pour "${req.planName}" (${req.amount} ${req.currency}) a été approuvé. L'abonnement est actif jusqu'au ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`
+        : `Your payment for "${req.planName}" (${req.amount} ${req.currency}) was approved. Plan is active until ${new Date(
+            activatedSub.expiresAt
+          ).toLocaleDateString()}.`;
     await createStoreNotification({
       businessId: req.businessId,
       category: 'subscription',
-      title: 'Subscription Payment Approved',
-      body: `Your payment for "${req.planName}" (${req.amount} ${req.currency}) was approved. Plan is active until ${new Date(
-        activatedSub.expiresAt
-      ).toLocaleDateString()}.`,
+      title: approvedTitle,
+      body: approvedBody,
     });
   } else if (params.status === 'UNDER_REVIEW') {
     const sub = await getBusinessSubscription(req.businessId);
@@ -1186,6 +1233,7 @@ export async function reviewPaymentRequest(params: {
       await updateSubscriptionRecord(sub);
     }
     activatedSub = sub;
+      await setServerDoc('businessSubscriptions', req.businessId, sub).catch(() => {});
   } else if (params.status === 'REJECTED') {
     const sub = await getBusinessSubscription(req.businessId);
     if (sub.status === 'payment_submitted' || sub.status === 'under_review') {
@@ -1195,13 +1243,39 @@ export async function reviewPaymentRequest(params: {
       await updateSubscriptionRecord(sub);
     }
     activatedSub = sub;
+    await setServerDoc('businessSubscriptions', req.businessId, sub).catch(() => {});
+    const regBizForReject = await getServerDoc<RegisteredBusinessRecord>(
+      BUSINESSES_COLLECTION,
+      req.businessId
+    ).catch(() => null);
+    const rejectLang: Language =
+      regBizForReject?.language === 'fr' || regBizForReject?.language === 'en'
+        ? (regBizForReject.language as Language)
+        : 'ar';
+    const rejectedTitle =
+      rejectLang === 'ar'
+        ? 'تم رفض إثبات الدفع'
+        : rejectLang === 'fr'
+        ? 'Paiement refusé'
+        : 'Payment Proof Rejected';
+    const rejectedReason =
+      params.adminNotes ||
+      (rejectLang === 'ar'
+        ? 'يرجى رفع إيصال تحويل صالح ورقم مرجع.'
+        : rejectLang === 'fr'
+        ? 'Veuillez téléverser un reçu de virement valide et une référence.'
+        : 'Please upload a valid transfer receipt and transaction reference.');
+    const rejectedBody =
+      rejectLang === 'ar'
+        ? `تم رفض طلب الدفع لباقة "${req.planName}". السبب: ${rejectedReason}`
+        : rejectLang === 'fr'
+        ? `Votre demande de paiement pour "${req.planName}" a été refusée. Motif : ${rejectedReason}`
+        : `Your payment request for "${req.planName}" was rejected. Reason: ${rejectedReason}`;
     await createStoreNotification({
       businessId: req.businessId,
       category: 'subscription',
-      title: 'Payment Proof Rejected',
-      body: `Your payment request for "${req.planName}" was rejected. Reason: ${
-        params.adminNotes || 'Please upload a valid transfer receipt and transaction reference.'
-      }`,
+      title: rejectedTitle,
+      body: rejectedBody,
     });
   }
 

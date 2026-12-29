@@ -30,7 +30,6 @@ import {
   getDefaultSubscriptionPlans,
   getFirebaseAuthHeaders,
   loadBusinessPaymentRequestsFromFirestore,
-  loadBusinessSubscriptionFromFirestore,
   loadPlatformSubscriptionSettingsFromFirestore,
   loadSubscriptionHistoryFromFirestore,
   loadSubscriptionPlansFromFirestore,
@@ -170,26 +169,15 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         });
       }
       if (currentUser && isCloudAuth) {
-        const [subState, reqsList, fsHistory] = await Promise.all([
-          loadBusinessSubscriptionFromFirestore(workspace.business.id, {
-            ownerId: workspace.business.ownerId,
-            businessName: workspace.business.name,
-            ownerEmail: currentUser.email || workspace.subscription.billingEmail,
-          }).catch(() => null),
+        const [reqsList, fsHistory] = await Promise.all([
           loadBusinessPaymentRequestsFromFirestore(currentUser.uid, workspace.business.id).catch(
             () => []
           ),
           loadSubscriptionHistoryFromFirestore(workspace.business.id).catch(() => []),
         ]);
+        // Server is the only source of truth for subscription status.
         const serverSub = (apiSubRes?.subscription as BusinessSubscriptionRecord | undefined) || null;
-        if (serverSub?.planId === ADMIN_BYPASS_PLAN_ID) {
-          // Admin accounts never pay: the server marks their store active.
-          setLiveSub(serverSub);
-          setDaysRemaining(apiSubRes?.daysRemaining ?? null);
-        } else if (subState?.subscription) {
-          setLiveSub(subState.subscription);
-          setDaysRemaining(subState.daysRemaining);
-        } else if (serverSub) {
+        if (serverSub) {
           setLiveSub(serverSub);
           setDaysRemaining(apiSubRes?.daysRemaining ?? null);
         }

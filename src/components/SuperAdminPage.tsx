@@ -735,6 +735,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        request?: PaymentRequest;
+        subscription?: BusinessSubscriptionRecord;
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(
@@ -746,6 +748,38 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         return;
       }
 
+      // Update local state immediately from the server response (no reload).
+      const approvedRequest = reviewData.request || {
+        ...approvalModalRequest,
+        status: 'APPROVED' as PaymentRequest['status'],
+        adminNotes: notes,
+        reviewedBy: adminProfile?.email || 'admin',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setPaymentRequests((prev) =>
+        prev.map((r) => (r.id === approvalModalRequest.id ? approvedRequest : r))
+      );
+      if (reviewData.subscription) {
+        const activated = reviewData.subscription;
+        setSubscriptions((prev) => {
+          const idx = prev.findIndex((s) => s.businessId === approvalModalRequest.businessId);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = activated;
+            return next;
+          }
+          return [activated, ...prev];
+        });
+        setBusinesses((prev) =>
+          prev.map((b) =>
+            b.id === approvalModalRequest.businessId
+              ? { ...b, subscription: activated, isSuspended: false }
+              : b
+          )
+        );
+      }
+
       // Server is authoritative. Do not mirror to Firestore or report success on failure.
       onToast(
         language === 'ar'
@@ -755,7 +789,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       );
       setApprovalModalRequest(null);
       setApprovalNotes('');
-      void refreshDashboard();
     } catch {
       onToast(
         language === 'ar' ? 'تعذر تأكيد الدفع وتحديث الاشتراك.' : 'Error approving payment request.',
@@ -799,17 +832,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const reviewData = (await reviewRes.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        request?: PaymentRequest;
       };
       if (!reviewRes.ok || reviewData.ok === false) {
         onToast(reviewData.error || 'Failed to reject payment request.', 'error');
         void refreshDashboard();
         return;
       }
+      const rejectedRequest = reviewData.request || {
+        ...rejectionModalRequest,
+        status: 'REJECTED' as PaymentRequest['status'],
+        adminNotes: rejectionNotes.trim(),
+        reviewedBy: adminProfile?.email || 'admin',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setPaymentRequests((prev) =>
+        prev.map((r) => (r.id === rejectionModalRequest.id ? rejectedRequest : r))
+      );
 
       onToast(language === 'ar' ? 'تم رفض طلب الدفع مع تسجيل السبب.' : 'Payment request rejected.', 'info');
       setRejectionModalRequest(null);
       setRejectionNotes('');
-      void refreshDashboard();
     } catch {
       onToast('Error updating payment status.', 'error');
       void refreshDashboard();

@@ -62,7 +62,6 @@ import {
   loadBusinessConversationsAndIntegrationsFromFirestore,
   loadBusinessOrdersFromFirestore,
   loadBusinessProductsFromFirestore,
-  loadBusinessSubscriptionFromFirestore,
   loadBusinessWorkspaceExtrasFromFirestore,
   loadUserBusinessesFromFirestore,
   logoutFirebaseUser,
@@ -1523,20 +1522,7 @@ export function AppContent() {
       let nextExpired = false;
       const incomingNotifs: WorkspaceState['notifications'] = [];
 
-      if (firebaseUser && !supabaseUser) {
-        try {
-          const subState = await loadBusinessSubscriptionFromFirestore(workspace.business.id, {
-            ownerId: firebaseUser.uid,
-            businessName: workspace.business.name,
-            ownerEmail: firebaseUser.email || '',
-          });
-          nextSuspended = subState.isSuspended;
-          nextExpired = subState.isExpired;
-        } catch {
-          // Fall back to backend endpoint below
-        }
-      }
-
+      // Server is the only source of truth for subscription status.
       try {
         const token = await getIdToken();
         if (token) {
@@ -1548,12 +1534,12 @@ export function AppContent() {
           );
           if (res.ok) {
             const data = await res.json();
-            nextSuspended = nextSuspended || Boolean(data.isSuspended);
+            nextSuspended = Boolean(data.isSuspended);
             if (data?.subscription?.planId === ADMIN_BYPASS_PLAN_ID) {
               // Admin-owned stores never pay: never show the expired banner.
               nextExpired = false;
             } else {
-              nextExpired = nextExpired || Boolean(data.isExpired);
+              nextExpired = Boolean(data.isExpired);
             }
             if (Array.isArray(data.notifications)) {
               for (const n of data.notifications) {
